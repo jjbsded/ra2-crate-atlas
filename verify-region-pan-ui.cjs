@@ -96,9 +96,9 @@ const qa=path.resolve('output/region-wide-qa'),summary=a=>{const s=a.slice().sor
   await page.locator('#viewMode').click();checks.opacity=await pixels('transparency');
   const plan=await page.evaluate(()=>JSON.parse(panRegions.selection()));
   await page.locator('#regionToggle').click();await page.locator('#regionClear').click();await page.locator('#viewMode').click();checks.clear=await pixels('clear region');
-  await page.locator('#regionToggle').click();await page.locator('#regionUndo').click();await page.locator('#viewMode').click();checks.undo=await pixels('undo region edit');
+  await page.locator('#regionToggle').click();await page.locator('#editUndo').click();await page.locator('#viewMode').click();checks.undo=await pixels('undo region edit');
   assert.deepEqual(await page.evaluate(()=>JSON.parse(panRegions.selection()).regions),plan.regions);
-  await page.locator('#regionToggle').click();await page.locator('#regionRedo').click();await page.locator('#viewMode').click();checks.redo=await pixels('redo region edit');
+  await page.locator('#regionToggle').click();await page.locator('#editRedo').click();await page.locator('#viewMode').click();checks.redo=await pixels('redo region edit');
   const region=plan.regions.find(r=>r.cells.length>20000);region.cells=region.cells.slice(0,1000);
   const fixture={mapSha256:await page.evaluate(()=>CrateMapViewer.state.data.metadata.sourceSha256),selection:plan};
   await page.locator('#regionToggle').click();

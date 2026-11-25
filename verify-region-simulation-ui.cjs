@@ -15,7 +15,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||(toy?'http:
  await p.goto(base+(toy?'index.html':'maps.html?result=/output/region-simulation-qa/result.json'));
  const ready=()=>p.waitForFunction(()=>{const v=window.CrateMapViewer;return v?.simulation.model&&!v.state.busy&&!v.simulation.computing&&!v.simulation.waiting;},null,{timeout:120000});await ready();
  if(toy){await p.locator('#version').selectOption('yr');await p.locator('#mapFile').setInputFiles(path.join(out,'source.yrm'));await p.waitForFunction(()=>CrateMapViewer.state.data.metadata.filename==='source.yrm'&&!CrateMapViewer.state.busy,null,{timeout:120000});await ready();}
- await p.waitForFunction(()=>document.getElementById('regionAutoProgress').hidden,null,{timeout:120000});await p.locator('#minimap').uncheck();
+ await p.waitForFunction(()=>document.getElementById('regionAutoProgress').hidden,null,{timeout:120000});await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});
  const run=async(label,{east,mine,hut})=>{
   if(await p.locator('#regionToggle').getAttribute('aria-pressed')!=='true')await p.locator('#regionToggle').click();
   await p.waitForFunction(()=>document.getElementById('regionAutoProgress').hidden);await p.evaluate(()=>window.regionSimPartition=null);await p.locator('#regionAutoQuick').click();
@@ -28,7 +28,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||(toy?'http:
  await p.locator('#simulationPlaceTab').click();await p.locator('#simulationBridges').click();await run('broken bridge, immediately partition',broken);
  if(!toy)assert(rows.at(-1).waiting,'Automatic partition uses current probability/navigation before delayed art finishes');await ready();
  // Automatic partition and layout edits share history; first undo the partition.
- await p.locator('#simulationUndo').click();await p.locator('#simulationUndo').click();await run('undo bridge',original);
+ await p.locator('#editUndo').click();await p.locator('#editUndo').click();await run('undo bridge',original);
  const tool=async value=>{await p.locator('#simulationPlaceTab').click();await p.locator('#simulationTool').selectOption(value,{force:true});await p.locator('#simulationPlaceShape').selectOption('brush',{force:true});};
  const click=async(x,y)=>{await p.locator('#map').scrollIntoViewIfNeeded();const point=await p.evaluate(([x,y])=>{const v=CrateMapViewer,s=v.state,c=s.lookup.get(x+','+y),a=v.area;s.scale=2;s.x=a.x+a.w/2-c.px*2;s.y=a.y+a.h/2-c.py*2;v.draw();const r=document.getElementById('map').getBoundingClientRect(),k=r.width/v.viewport.width;return[r.x+(a.x+a.w/2)*k,r.y+(a.y+a.h/2)*k];},[x,y]);await p.mouse.click(...point);};
  await tool('magnet');await click(14,19);await run('magnetic drill removal',{east:true,mine:true,hut:false});

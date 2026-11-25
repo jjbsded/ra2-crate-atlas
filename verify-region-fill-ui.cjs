@@ -10,7 +10,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),{chrom
   const context=await browser.newContext(mobile?{...devices['iPhone 13'],locale:'zh-CN'}:{viewport:{width:1440,height:1000},locale:'zh-CN'}),page=await context.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   const ready=async()=>{await page.waitForFunction(()=>window.CrateMapViewer?.state.data&&!CrateMapViewer.state.busy,null,{timeout:60000});};
-  await page.goto(url);await ready();await page.waitForFunction(()=>{const d=JSON.parse(localStorage.getItem('crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256)||'null');return d?.autoHandled;},null,{timeout:120000});
+  await page.goto(url);await ready();await page.waitForFunction(()=>document.querySelector('#regionAutoStatus').textContent.includes('自动划分完成'),null,{timeout:120000});
   const sample=await page.evaluate(()=>{
    const R=CrateRegionStatistics,s=CrateMapViewer.state,valid=c=>c&&R.canSelect(c,s.data.rendering)&&c.surfaceVisibility===1&&c.cameraCoverage===1&&c.slope===0&&c.land===0;
    const a=s.cells.find(c=>valid(c)&&valid(s.lookup.get(`${c.x+1},${c.y}`))),b=s.lookup.get(`${a.x+1},${a.y}`),far=s.cells.find(c=>valid(c)&&Math.abs(c.x-a.x)+Math.abs(c.y-a.y)>20),d=R.defaults();
@@ -25,8 +25,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),{chrom
   await page.waitForFunction(()=>document.getElementById('regionActionStatus').textContent.includes('并入'));await page.waitForTimeout(450);
   const read=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256)));
   const after=await read();assert.deepEqual(after.regions[1].cells.sort((a,b)=>a-b),sample.keys.sort((a,b)=>a-b));assert.deepEqual(after.regions[0].cells,[sample.far]);
-  await page.locator('#regionUndo').click();await page.waitForTimeout(450);assert.equal((await read()).regions[1].cells.length,0);
-  await page.locator('#regionRedo').click();await page.waitForTimeout(450);assert.equal((await read()).regions[1].cells.length,2);
+  await page.locator('#editUndo').click();await page.waitForTimeout(450);assert.equal((await read()).regions[1].cells.length,0);
+  await page.locator('#editRedo').click();await page.waitForTimeout(450);assert.equal((await read()).regions[1].cells.length,2);
   assert.deepEqual(errors,[]);results.push({name,connectedCells:2,isolatedCellPreserved:true,undoRedo:true,icons:labels.length});await context.close();
  }}finally{await browser.close();}
  await fs.mkdir('output/tile-art-qa',{recursive:true});await fs.writeFile('output/tile-art-qa/fill-ui.json',JSON.stringify(results,null,2));console.log('PASS',results);

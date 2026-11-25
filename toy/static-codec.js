@@ -95,5 +95,14 @@
   value.commands=arrays.slice(0,3);value.layers=arrays.slice(3,7);const n=arrays[7].length/5;
   value.assets=Array.from({length:n},(_,i)=>Array.from({length:5},(_,j)=>arrays[7][i+j*n]));return value;
  }
- const api={ratio,report,search,artwork};root.CrateStaticCodec=api;if(typeof module!=='undefined')module.exports=api;
+ function applyVisual(cells,visual){
+  if(cells.length!==visual.count)throw Error('Official artwork cell count mismatch');
+  for(const [name,column] of Object.entries(visual.columns)){
+   const values=columnValues(column,cells.length);
+   for(let i=0;i<cells.length;i++){
+    if(values.present(i))cells[i][name]=values.get(i);else delete cells[i][name];
+   }
+  }
+ }
+ const api={ratio,report,search,artwork,applyVisual};root.CrateStaticCodec=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

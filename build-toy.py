@@ -1,7 +1,7 @@
 """Build a static Toy edition. Python/game resources are build-time only."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 import gzip
@@ -9,21 +9,26 @@ import hashlib
 import io
 import json
 import multiprocessing
+import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import tempfile
 import zipfile
+import zlib
+from map_storage import atomic_bytes, read_json
 from toy_codec import columns, compact_report, compact_search, dumps, expand_search, probability_recipe, selections, zipped
 
 ROOT = Path(__file__).resolve().parent
 _artwork_lock = None
 _artwork_cache = None
-FRONTEND = '''finite-retry.js app.js asset-data.js i18n-en.js i18n.js model.js timing.js scene.js
-edit-history.js display-modes.js probability-index.js probability.js probability-display.js occupancy-overlay.js
-minimap.js transfer-origins.js player-starts.js map-artwork.js map-raster-background.js interaction-priority.js raster-refinement.js raster-preview-cache.js transfer-columns.js transfer-overlay.js map-renderer.js map-image-export.js
-selection-keyboard.js numeric-input.js map-coordinates.js map-display-controls.js map-navigation.js official-map-names.js official-maps-ui.js region-statistics.js region-auto.js region-overlay-cache.js region-label-layout.js region-title-controls.js region-refresh-queue.js region-table-controls.js region-thumbnails.js region-statistics-ui.js buff-reference.js unit-buff.js buff-source.js buff-weight-kernel.js buff-expectation.js buff-kernel-pool.js buff-kernel-worker.js buff-field-cache.js map-label-cache.js buff-expectation-ui.js buff-expectation-worker.js
-map-results.js risk-pagination.js selection-probability.js sea-land-connections.js map-details.js map-exports.js mineral-layouts.js simulation-assets.js simulation-visual.js simulation-bridges.js simulation-model.js simulation-session.js simulation-publication.js simulation-placement.js simulation-ui.js simulation.css local-api.js map-import-version.js realmap-ui.js
-realmap-ui.css page-navigation.css official-maps.css region-statistics.css terrain3d.js terrain3d.css'''.split()
+FRONTEND = '''shipyard-rules.js crate-generation.js finite-retry.js app.js crate-demo.css asset-data.js i18n-en.js i18n.js model.js timing.js scene.js
+edit-history.js display-modes.js probability-index.js probability.js probability-display.js map-legend.js threshold-scale.js opening-probability.js opening-probability-worker.js probability-policy.js occupancy-overlay.js region-formation.js region-formation-worker.js formation-rally.js
+minimap.js transfer-origins.js player-starts.js map-artwork.js map-raster-background.js interaction-priority.js raster-refinement.js raster-preview-cache.js transfer-columns.js transfer-overlay.js object-annotations.js map-renderer.js map-image-export.js
+selection-keyboard.js numeric-input.js aside-scrollbar.js map-measurements.js map-coordinates.js map-display-controls.js map-navigation.js right-scroll.js map-cursor.js navigation-controls.js official-map-names.js official-maps-ui.js region-statistics.js region-auto.js region-overlay-cache.js region-label-layout.js region-title-controls.js region-refresh-queue.js region-table-controls.js region-thumbnails.js region-statistics-ui.js buff-reference.js unit-buff.js buff-source.js buff-weight-kernel.js buff-expectation.js buff-kernel-pool.js buff-kernel-worker.js buff-field-cache.js map-label-cache.js buff-expectation-ui.js buff-expectation-worker.js
+map-results.js cell-list-order.js cell-rankings.js cell-ranking-worker.js risk-pagination.js selection-probability.js sea-land-connections.js map-details.js map-exports.js simulation-assets.js simulation-visual.js simulation-bridges.js simulation-model.js simulation-session.js simulation-publication.js simulation-placement.js simulation-ui.js simulation.css map-edit-cache.js local-api.js map-import-version.js realmap-ui.js
+realmap-ui.css page-navigation.css official-maps.css region-statistics.css terrain3d.js terrain3d.css cliff-demo.js cliff-demo.css'''.split()
 
 
 def dump(path, value):
@@ -161,7 +166,7 @@ def package_report(folder, report, target, max_image, fingerprint, artwork, qual
         report['rendering'][field] = '../../../art/'+images[digest]
     # All integer fractions, geometry and transfer records stay unchanged.
     # Original MIX/map files, native tools and development audits are excluded.
-    for key in ['resourceFingerprint', 'resourceRoot', 'resourceFiles', 'mineralPreviousResult']:
+    for key in ['resourceFingerprint', 'resourceRoot', 'resourceBaseRoot', 'resourceSelection', 'resourceFiles', 'mineralPreviousResult']:
         report['metadata'].pop(key, None)
     for key in ['audit', 'objectAudit']:
         report['rendering'].pop(key, None)
@@ -208,7 +213,7 @@ def _init_packaging(lock, art_cache):
 def _refresh_navigation(task):
     path, folder = task
     from region_navigation import for_report
-    original = json.loads((folder/'result.json').read_text('utf-8'))
+    original = read_json(folder/'result.json')
     report = json.loads(gzip.decompress(path.read_bytes()))
     assert all(original['metadata'][k] == report['metadata'][k]
                for k in ('sourceSha256', 'version', 'mineralsEnabled')), 'Navigation source does not match baked report'
@@ -219,7 +224,7 @@ def _refresh_navigation(task):
 def _refresh_artwork(task):
     path, folder = task
     from toy_artwork import scene
-    original = json.loads((folder/'result.json').read_text('utf-8'))
+    original = read_json(folder/'result.json')
     report = json.loads(gzip.decompress(path.read_bytes()))
     report['rendering']['simplified'] = scene(original, folder)
     path.write_bytes(zipped(report))
@@ -292,27 +297,52 @@ def package_entries(entries, cache, fingerprint, output, max_image, jobs, art_ca
                 yield future.result()
 
 
-def page(source, demo=False):
+def page(source, demo=False, cliff=False):
     text = source.read_text('utf-8')
-    title = '概率演示 · 低清简化版（非完整版）' if demo else '红警2地图箱子概率计算器'
+    title = ('高地屏蔽演示' if cliff else '箱子生成演示' if demo else '红警2地图箱子概率计算器')+'·Toy简略版(建议使用电脑端)'
     text = re.sub(r'<title>.*?</title>', '<title>'+title+'</title>', text)
     text = re.sub(r'<script src="language-settings\.js[^\"]*"></script>', '', text)
     text = text.replace('<script src="i18n.js', '<script src="toy-boot.js"></script><script src="i18n.js', 1)
     text = text.replace('</head>', '<link rel="stylesheet" href="toy.css?v='+hashlib.sha256((ROOT/'toy/toy.css').read_bytes()).hexdigest()[:12]+'"></head>')
-    text = text.replace('<body>', '<body class="toy">')
+    text = re.sub(r'<body\b', '<body class="toy"', text, count=1)
     text = re.sub(r'href="/research[^\"]*"', 'href="about.html"', text)
     # Toy names the repository beside local documentation, without an external link.
     text = re.sub(r'<a\b[^>]*id="githubRepository"[^>]*>.*?</a>',
                   '<span id="githubRepository">GitHub: jjbsded/ra2-crate-atlas</span>', text)
-    text = re.sub(r'<a\b[^>]*href="cliff-demo\.html"[^>]*>.*?</a>', '', text)
-    if not demo:
+    if not demo and not cliff:
         text = text.replace('href="index.html"', 'href="demo.html"')
         text = re.sub(r'<script src="resource-ui\.js[^\"]*"></script>', '', text)
+        text = re.sub(r'<script src="local-maps-ui\.js[^\"]*"></script>', '', text)
+        text = re.sub(r'<button id="loadLocalMap"[^>]*>.*?</button>', '', text)
         text = text.replace('<script src="realmap-ui.js', '<script src="terrain-symbols.js"></script><script src="terrain-artwork.js"></script><script src="terrain3d-patch.js"></script><script src="original-artwork.js"></script><script src="terrain-variants.js"></script><script src="original-terrain3d.js"></script><script src="static-codec.js"></script><script src="toy-platform.js"></script><script src="realmap-ui.js', 1)
     else:
         text = text.replace('href="maps.html"', 'href="index.html"')
-    text = text.replace('</body>', '<script src="toy-page.js?v='+hashlib.sha256((ROOT/'toy/toy-page.js').read_bytes()).hexdigest()[:12]+'"></script></body>')
+        if cliff:
+            text = text.replace('data-page="demo" href="index.html"', 'data-page="demo" href="demo.html"')
+    if not cliff:
+        text = text.replace('</body>', '<script src="toy-page.js?v='+hashlib.sha256((ROOT/'toy/toy-page.js').read_bytes()).hexdigest()[:12]+'"></script></body>')
     return text
+
+
+def cliff_frontend(output, asset_version):
+    # The teaching scene is self-contained. Reuse Toy's existing Three.js and
+    # decompress the small example locally rather than calling the full API.
+    import base64
+    from PIL import Image
+    bundle = json.loads((ROOT/'examples/cliff-demo.json').read_text('utf8'))
+    for key, uri in bundle['real']['textures'].items():
+        image = Image.open(io.BytesIO(base64.b64decode(uri.split(',', 1)[1])))
+        encoded = io.BytesIO()
+        image.save(encoded, format='WEBP', lossless=True, method=6, exact=True)
+        webp = 'data:image/webp;base64,'+base64.b64encode(encoded.getvalue()).decode('ascii')
+        if len(webp) < len(uri):
+            bundle['real']['textures'][key] = webp
+    examples = output/'examples'
+    examples.mkdir(exist_ok=True)
+    (examples/'cliff-demo.json.gz').write_bytes(gzip.compress(json.dumps(bundle, ensure_ascii=False, separators=(',', ':')).encode('utf8'), 9, mtime=0))
+    html = page(ROOT/'cliff-demo.html', cliff=True).replace('data-scene="single"', 'data-scene="single" data-demo-source="examples/cliff-demo.json.gz"')
+    html = re.sub(r'(src|href)="([^"?]+\.(?:js|css))(?:\?[^\"]*)?"', asset_version, html)
+    (output/'cliff-demo.html').write_text(html, 'utf8')
 
 
 def frontend(output):
@@ -354,16 +384,71 @@ def frontend(output):
         if json.loads((output/'catalog.json').read_text('utf8')).get('artwork',{}).get('style')=='original':
             text=text.replace('低清简化版（非完整版）','原版贴图轻量版（非完整版）')
         (output/name).write_text(text, 'utf-8')
+    cliff_frontend(output, asset_version)
     (output/'docs').mkdir(exist_ok=True)
     for name in ['random-crate-generation.md', 'random-crate-generation.en.md', 'simulation-mode.md', 'incremental-probability.md', 'probability-model.md', 'buff-expectation-performance.md']:
         shutil.copy2(ROOT/'docs'/name, output/'docs'/name)
 
 
+@contextmanager
+def publication_lock():
+    # Independent build processes can share a site or an upload ZIP. Lock only
+    # the short installation step. Closing the descriptor releases the OS lock.
+    with (Path(tempfile.gettempdir())/'crate-atlas-toy-publication.lock').open('a+b') as stream:
+        stream.seek(0)
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+def publish_files(changes, *, expected_manifest=None):
+    """Install staged files on their destination volumes, restoring earlier changes on failure."""
+    with publication_lock(), ExitStack() as cleanup, ExitStack() as rollback:
+        if expected_manifest is not None:
+            path, previous = expected_manifest
+            if path.read_bytes() != previous:
+                raise RuntimeError('Published Toy build changed during refresh')
+        backups = {}
+        for staged, target in changes:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            original = None
+            if target.exists():
+                if target.parent not in backups:
+                    backups[target.parent] = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=target.parent)))
+                original = backups[target.parent]/target.name
+                shutil.copy2(target, original)
+            if staged is None:
+                target.unlink()
+            else:
+                staged.replace(target)
+            if original is None:
+                rollback.callback(target.unlink, missing_ok=True)
+            else:
+                rollback.callback(original.replace, target)
+        rollback.pop_all()
+
+
 def finalize(output, manifest, archive=None, *, make_archive=True):
+    from package_resources import complete_documentation, prune
+    prune(output, 'toy')
     manifest['internalBuild'] = manifest.get('edition') != 'toy'
+    if not manifest['internalBuild']:
+        complete_documentation(ROOT, output, toy=True)
     if any(output.rglob('*.tmp')):
         raise ValueError('Incomplete artwork remains in the build directory')
-    if manifest.get('transportCodec') in (1, 2, 3):
+    catalog_path = output/'catalog.json'
+    catalog = json.loads(catalog_path.read_bytes()) if catalog_path.is_file() else {}
+    live_official = catalog.get('liveOfficial')
+    if live_official:
+        manifest['officialAnalysis']='browser'
+        manifest['maps']=[dict(id=e['id'],version=v,sourceSha256=a['inputSha256']) for e in catalog['maps'] for v,a in e['variants'].items()]
+        for name in ('officialPrecomputedModelSha256','officialCacheVerifiedAt','probabilityColumnsShared'):
+            manifest.pop(name,None)
+    elif manifest.get('transportCodec') in (1, 2, 3):
         for row in manifest['maps']:
             path = output/f'data/{row["id"]}-{row["version"]}/{"ore" if row["minerals"] else "clear"}/result.json.gz'
             report = json.loads(gzip.decompress(path.read_bytes()))
@@ -378,21 +463,57 @@ def finalize(output, manifest, archive=None, *, make_archive=True):
             row['downloadBytes'] = sum(file.stat().st_size for file in {path.resolve(),*((path.parent/name).resolve() for name in references)})
     manifest['files'] = {str(p.relative_to(output)).replace('\\', '/'):hashlib.sha256(p.read_bytes()).hexdigest()
                          for p in sorted(output.rglob('*')) if p.is_file() and p.name != 'build-manifest.json'}
-    dump(output/'build-manifest.json', manifest)
+    manifest_path = output/'build-manifest.json'
+    manifest_bytes = json.dumps(manifest, ensure_ascii=False, separators=(',', ':')).encode('utf8')
     if manifest['internalBuild'] or not make_archive:
+        atomic_bytes(manifest_path, manifest_bytes)
         print(json.dumps(dict(output=str(output), internalBuild=manifest['internalBuild'], reports=len(manifest['maps']), archiveCreated=False), ensure_ascii=False), flush=True)
         return
     archive = Path(archive) if archive is not None else Path(str(output)+'.zip')
     if archive.resolve().is_relative_to(output.resolve()):
         raise ValueError('ZIP output must be outside the site directory')
     archive.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
-        for path in sorted(output.rglob('*')):
-            if path.is_file():
-                zipped.write(path, str(path.relative_to(output)).replace('\\', '/'))
-    archive.with_suffix('.zip.sha256').write_text(hashlib.sha256(archive.read_bytes()).hexdigest()+'  '+archive.name+'\n', encoding='utf-8')
-    if manifest.get('zipBudgetBytes') and archive.stat().st_size > manifest['zipBudgetBytes']:
-        raise ValueError(f'ZIP exceeds budget: {archive.stat().st_size} > {manifest["zipBudgetBytes"]}. Optimize artwork/data packing; preserve exact probability data.')
+    with tempfile.TemporaryDirectory(dir=archive.parent) as temporary, tempfile.TemporaryDirectory(dir=output.parent) as site_work:
+        packed = Path(temporary)/archive.name
+        staged_manifest = Path(site_work)/manifest_path.name
+        staged_manifest.write_bytes(manifest_bytes)
+        with zipfile.ZipFile(packed, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
+            for path in sorted(set(output.rglob('*')) | {manifest_path}):
+                source = staged_manifest if path == manifest_path else path
+                if source.is_file():
+                    # Already-compressed images and data can grow under raw DEFLATE.
+                    compression = zipfile.ZIP_DEFLATED
+                    if source.suffix.lower() in {'.png', '.webp', '.gz'}:
+                        raw = source.read_bytes()
+                        if len(zlib.compress(raw, level=9, wbits=-15)) >= len(raw):
+                            compression = zipfile.ZIP_STORED
+                    zipped.write(source, path.relative_to(output).as_posix(), compress_type=compression, compresslevel=9)
+        budget = manifest.get('zipBudgetBytes')
+        if budget and packed.stat().st_size > budget:
+            sevenzip = shutil.which('7z') or Path(os.environ.get('ProgramFiles', ''))/'7-Zip/7z.exe'
+            if Path(sevenzip).is_file():
+                # Recompress only the largest text assets. Standard Deflate keeps
+                # browser compatibility and preserves every shipped byte.
+                members = sorted(p for p in output.rglob('*') if p.suffix in {'.js', '.json', '.md', '.css', '.html'}
+                                 and p.name != manifest_path.name and p.stat().st_size > 8192)
+                names = [p.relative_to(output).as_posix() for p in members]
+                if names:
+                    for command in (['d'], ['a', '-tzip', '-mm=Deflate', '-mx=9', '-mfb=258', '-mpass=12']):
+                        subprocess.run([sevenzip, *command, '-bd', str(packed.resolve()), *names],
+                                       cwd=output, check=True, stdout=subprocess.DEVNULL)
+                    with zipfile.ZipFile(packed) as archive_check:
+                        for name in names:
+                            if hashlib.sha256(archive_check.read(name)).hexdigest() != manifest['files'][name]:
+                                raise ValueError(f'ZIP member verification failed: {name}')
+        size = packed.stat().st_size
+        if budget and size > budget:
+            raise ValueError(f'ZIP exceeds budget: {size} > {manifest["zipBudgetBytes"]}. Optimize artwork/data packing; preserve exact probability data.')
+        checksum = packed.with_suffix('.zip.sha256')
+        with packed.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        checksum.write_text(digest+'  '+archive.name+'\n', encoding='utf-8')
+        publish_files([(packed, archive), (checksum, archive.with_suffix('.zip.sha256')),
+                       (staged_manifest, manifest_path)])
     print(json.dumps(dict(output=str(output), zip=str(archive), bytes=archive.stat().st_size,
                           reports=len(manifest['maps'])), ensure_ascii=False), flush=True)
 
@@ -419,7 +540,9 @@ def build(output, cache, ids=None, max_image=640, modes=None, jobs=1, art_cache=
         packaged_variants += 1
         print(f'Packaging [{packaged_variants}/{variant_count}] {entry["label"]} / {result["version"]}', flush=True)
         variant = entry['variants'][result['version']]
-        variant.clear()
+        # Keep catalog semantics/advisories beside the baked report paths.
+        for key in ('path','archive','sha256','crateFingerprint'):
+            variant.pop(key,None)
         variant.update(file=result['file'], reports=result['reports'])
         summary.extend(result['summary'])
     data = dict(schemaVersion=1, precomputed=True, maps=entries,

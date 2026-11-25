@@ -60,5 +60,27 @@
   const styleKey=()=>key+'|'+JSON.stringify(style);
   return {max,bounds,get key(){return styleKey();},valid,get,point,paint:(...args)=>paint(...args),configure,clipTerrain,snapshot(){geometry();return {key:styleKey(),bounds:{...bounds},paint,clipTerrain};},getKey:key=>{const[x,y]=key.split(',').map(Number);return get(x,y);}};
  }
- const api={create,defaults,hitTest};root.CrateMapCoordinates=api;if(typeof module!=='undefined')module.exports=api;
+ // Follow every outer tile edge, including ramps and changes in elevation.
+ function boxOutline(state,x,y,width,height){
+  const sides=[[],[],[],[]],path=new Path2D(),[ox,oy]=state.data.rendering.origin;
+  function edge(cx,cy,side){
+   const c=state.lookup.get(cx+','+cy),heights=root.CrateRegionAuto?.ramps[c?.slope];
+   const px=c?.px??(ox+30*(cx-cy)),py=c?.py??(oy+15*(cx+cy));
+   const points=sides[side];
+   for(const i of [side,(side+1)%4]){
+    const [dx,dy]=diamond[i],a=px+dx,b=py+dy-15*(heights?.[i]||0),last=points.at(-1);
+    if(last&&last.x===a&&last.y===b)continue;
+    if(!side&&!points.length)path.moveTo(a,b);else path.lineTo(a,b);
+    points.push({x:a,y:b});
+   }
+  }
+  const right=x+width-1,bottom=y+height-1;
+  for(let cx=x;cx<=right;cx++)edge(cx,y,0);
+  for(let cy=y;cy<=bottom;cy++)edge(right,cy,1);
+  for(let cx=right;cx>=x;cx--)edge(cx,bottom,2);
+  for(let cy=bottom;cy>=y;cy--)edge(x,cy,3);
+  path.closePath();
+  return {path,sides};
+ }
+ const api={create,defaults,hitTest,boxOutline};root.CrateMapCoordinates=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

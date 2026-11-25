@@ -16,10 +16,24 @@
     if(upgraded)throw Error(_t('分析结果需要重新计算'));
     const current=await upgrade(url,{signal});signal?.throwIfAborted();return read(current,{signal,upgraded:true,onMetadata});
    }
-   // Legacy previews / approximate reports may predate local risk recovery.
-   // Retry their readable source once. Failure retains the existing view.
-   if(upgrade&&!upgraded&&(data.metadata?.previewOnly||data.metadata?.approximate&&!data.metadata.riskPredictionVersion)){
-    try{const current=await upgrade(url,{signal});signal?.throwIfAborted();return await read(current,{signal,upgraded:true,onMetadata});}
+   // v35 replaces the previous reference lighting on maps saved with map lighting off.
+   const oldReferenceLighting=data.metadata?.useMapLighting===false&&data.rendering?.version<35;
+   const artwork=data.rendering?.objects;
+   const hasStructures=artwork?.categories?.STRUCTURES||artwork?.missing?.some(o=>o.id?.startsWith('STRUCTURES/'))||
+    artwork?.hidden?.some(o=>o.id?.startsWith('STRUCTURES/'));
+   const oldStructureArtwork=data.rendering?.version<37&&hasStructures;
+   const oldSpriteWarnings=data.rendering?.version<38&&(
+    artwork?.warnings?.some(s=>s.includes('缺少贴图 '))||artwork?.missing?.some(o=>o.reason?.includes('缺少贴图 ')));
+   const oldTanks=upgrade&&data.rendering?.version<39&&data.metadata?.simulationPlan?.placements?.filter(o=>o.type==='MTNK'&&!o.onBridge);
+   const tankCells=oldTanks?.length?new Set(oldTanks.map(o=>o.x+','+o.y)):null;
+   const upgradeTanks=tankCells&&data.cells?.some(c=>c.slope&&tankCells.has(c.x+','+c.y));
+   const needsAnalysis=upgradeTanks||data.metadata?.previewOnly||data.metadata?.approximate&&!data.metadata.riskPredictionVersion;
+   if(upgrade&&!upgraded&&(needsAnalysis||oldReferenceLighting||oldStructureArtwork||oldSpriteWarnings)){
+    try{
+     const current=await upgrade(url,{signal,lightingOnly:!needsAnalysis,useMapLighting:data.metadata?.useMapLighting!==false});
+     signal?.throwIfAborted();
+     return await read(current,{signal,upgraded:true,onMetadata});
+    }
     catch(error){if(signal?.aborted||error.name==='AbortError')throw error;data={...data,metadata:{...data.metadata,recoveryError:error.message,loadIssues:[...(data.metadata.loadIssues||[]),{message:_t('恢复分析失败，保留已读取的内容：')+error.message,count:1,cells:[]}]}};}
    }
    const base=url.slice(0,url.lastIndexOf('/')+1);
@@ -34,7 +48,7 @@
     await image.decode();return image;
    }
    let im,objectImage;
-   const artworkIssue=(error,layer)=>{if(signal?.aborted||error.name==='AbortError')throw error;data={...data,metadata:{...data.metadata,loadIssues:[...(data.metadata.loadIssues||[]),{message:_t('贴图加载失败，保留可读地图和计算结果：')+layer+' · '+error.message,count:1,cells:[]}]}};};
+   const artworkIssue=(error,layer)=>{if(signal?.aborted||error.name==='AbortError')throw error;data={...data,metadata:{...data.metadata,loadIssues:[...(data.metadata.loadIssues||[]),{message:_t('贴图加载失败：')+layer+' · '+error.message,category:'artwork',count:1,cells:[]}]}};};
    if(data.rendering.original){
     try{if(!root.CrateToyOriginal||!readJSON)throw Error('Original Toy artwork loader is unavailable');({im,objectImage}=await root.CrateToyOriginal.create(data,base,readJSON,{signal}));}catch(error){artworkIssue(error,'atlas');im=fallbackArtwork(data);if(!im)throw error;}
    }else if(data.rendering.simplified){

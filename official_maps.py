@@ -9,8 +9,21 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT/'official-maps'
 VERSIONS = {'ra2': '原版', 'yr': '尤里'}
-MODES = {'standard': '作战', 'megawealth': '巨富', 'duel': '抢地盘',
-         'meatgrind': '生死斗', 'navalwar': '海战', 'teamgame': '小队联盟', 'cooperative': '合作'}
+MODES = {'standard': '作战', 'teamgame': '小队联盟', 'navalwar': '海战', 'megawealth': '巨富',
+         'duel': '抢地盘', 'meatgrind': '生死斗', 'cooperative': '合作'}
+MODE_ORDER = {mode:index for index,mode in enumerate(MODES)}
+
+
+def menu_versions(entry):
+    """Official menu membership is separate from compatible analysis engines."""
+    sources = entry.get('sources') or [dict(s, version=v) for v, s in entry['variants'].items()]
+    return [v for v in VERSIONS if any(s['version']==v and s.get('nativeMenu', True) for s in sources)]
+
+
+def menu_label(entry):
+    versions = menu_versions(entry)
+    suffix = '' if len(versions)==2 else '['+VERSIONS[versions[0]]+']'
+    return entry['name']+suffix+''.join('['+name+']' for name in entry['modeNames'])
 
 
 def display_name(name):
@@ -21,30 +34,64 @@ def display_name(name):
 def group_maps(sources):
     groups = {}
     for source in sources:
-        for mode in source['modes']:
-            if mode not in MODES:
-                continue
-            # Unsupported model inputs must never be guessed equivalent.
-            fingerprint = source.get('crateFingerprint') or source['version']+':'+source['file']
-            group = (source['name'].casefold(), mode, fingerprint)
-            groups.setdefault(group, []).append(source)
-    entries = []
-    for (name, mode, fingerprint), members in groups.items():
-        # Do not merge two distinct same-version variants into one selectable map.
-        by_version = {}
+        # A mode label is not a physical difference. Unknown inputs remain separate.
+        fingerprint = source.get('crateFingerprint') or source['version']+':'+source['file']
+        groups.setdefault((fingerprint, tuple(source['players'])), []).append(source)
+    # Keep the established visual-scene equivalence, then join same-name
+    # groups only after every original search origin/frame is proved equal.
+    parents={key:key for key in groups}
+    def find(key):
+        while parents[key]!=key:
+            parents[key]=parents[parents[key]];key=parents[key]
+        return key
+    matched={}
+    for key,members in groups.items():
         for source in members:
-            by_version.setdefault(source['version'], []).append(source)
-        for i in range(max(map(len, by_version.values()))):
-            variants = {v: items[i] for v, items in by_version.items() if i < len(items)}
-            representative = variants.get('yr') or variants['ra2']
-            version_tag = '' if len(variants) == 2 else '['+VERSIONS[next(iter(variants))]+']'
-            identity = '|'.join([name, mode, fingerprint]+[v+':'+s['file'] for v,s in sorted(variants.items())])
-            entries.append(dict(id=hashlib.sha256(identity.encode()).hexdigest()[:20],
-                name=representative['name'], label=representative['name']+version_tag+'['+MODES[mode]+']',
-                mode=mode, modeName=MODES[mode], variants=variants,
-                shared=len(variants)==2, players=representative['players'],
-                size=representative['size'], theater=representative['theater']))
-    return sorted(entries, key=lambda e:(e['name'], list(MODES).index(e['mode']), e['label'],e['id']))
+            probability=source.get('probabilityFingerprint')
+            if not probability or source.get('unsupportedReason'):continue
+            candidate=(source['name'],probability,tuple(source['players']))
+            if candidate in matched:parents[find(key)]=find(matched[candidate])
+            else:matched[candidate]=key
+    joined={}
+    for key,members in groups.items():joined.setdefault(find(key),[]).extend(members)
+    groups={}
+    for members in joined.values():
+        scenes={s.get('crateFingerprint') or s['version']+':'+s['file'] for s in members}
+        fingerprint=next(iter(scenes)) if len(scenes)==1 else 'probability:'+next(s['probabilityFingerprint'] for s in members if s.get('probabilityFingerprint'))+':names:'+'|'.join(sorted({s['name'] for s in members}))
+        groups[fingerprint,tuple(members[0]['players'])]=members
+    entries = []
+    for (fingerprint, players), members in groups.items():
+        modes = sorted({m for s in members for m in s['modes'] if m in MODES}, key=lambda m:(MODE_ORDER[m], list(MODES).index(m)))
+        if not modes:
+            continue
+        mode = modes[0]
+        # Prefer the native registration for each engine, then its menu order.
+        members = sorted(members, key=lambda s:(not s.get('nativeMenu', True), s.get('menuOrder', 0), s['file']))
+        variants = {}
+        for source in members:
+            variants.setdefault(source['version'], source)
+        representative = variants.get('yr') or variants['ra2']
+        name=representative['name'].casefold()
+        identity = '|'.join([name, fingerprint])
+        if sum(key[0]==fingerprint for key in groups)>1:
+            identity+='|players:'+','.join(map(str,players))
+        entries.append(dict(id=hashlib.sha256(identity.encode()).hexdigest()[:20],
+            name=representative['name'], englishName=representative.get('englishName'), mode=mode, modeName=MODES[mode], modes=modes,
+            names=sorted({s['name'] for s in members}),
+            variants=variants, shared=len(variants)==2, players=representative['players'],
+            size=representative['size'], theater=representative['theater'],
+            menuOrder=representative.get('menuOrder', 0),
+            menuNative=representative.get('nativeMenu', True),
+            probabilityEquivalent=len({s.get('crateFingerprint') for s in members})>1,
+            sources=[dict(s) for s in members]))
+    # Hide a redundant mode only if no map needs it as a distinct menu entry.
+    redundant = {m for m in ('meatgrind', 'navalwar') if not any(e['mode'] == m for e in entries)}
+    for entry in entries:
+        entry['modes'] = [m for m in entry['modes'] if m not in redundant]
+        entry['modeNames'] = [MODES[m] for m in entry['modes']]
+        entry['menuVersions'] = menu_versions(entry)
+        entry['label'] = menu_label(entry)
+    return sorted(entries, key=lambda e:(MODE_ORDER[e['mode']], e['menuOrder'], e['name'],e['id']))
 
 
 @lru_cache(maxsize=2)
@@ -67,7 +114,7 @@ def catalog():
 def select(map_id, version):
     if version not in VERSIONS:
         raise ValueError('官方地图只支持原版或尤里的复仇')
-    entry = next((e for e in catalog()['maps'] if e['id'] == map_id), None)
+    entry = next((e for e in catalog()['maps'] if e['id'] == map_id or map_id in e.get('aliases', [])), None)
     if entry is None or version not in entry['variants']:
         raise ValueError('地图或版本不在官方地图目录中，请重新选择')
     source = entry['variants'][version]
@@ -84,5 +131,8 @@ def select(map_id, version):
     if hashlib.sha256(raw).hexdigest() != source['sha256']:
         raise ValueError('官方地图校验失败，请重新完整解压工具包')
     return raw, source['file'], dict(id=entry['id'], label=entry['label'], name=entry['name'],
-        mode=entry['mode'], modeName=entry['modeName'], version=version, shared=entry['shared'],
-        sourceArchive=source['archive'], sourceSha256=source['sha256'])
+        mode=entry['mode'], modeName=entry['modeName'], modes=entry.get('modes', [entry['mode']]),
+        modeNames=entry.get('modeNames', [entry['modeName']]), version=version, shared=entry['shared'],
+        menuVersions=menu_versions(entry),
+        sourceArchive=source['archive'], sourceSha256=source['sha256'],
+        crateGeneration=source.get('crateGeneration'))

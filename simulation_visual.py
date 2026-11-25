@@ -120,6 +120,7 @@ class Scene:
         self.opaque_parts = {}
         self.background = None
         self.cells = cells
+        self.wall_art = theater.get('wallArt', {})
         self.events = self.original_events = self.index_events(self.object_events(cells, theater))
         for point, cell in cells.items():
             x, y = self.anchor(cell)
@@ -187,14 +188,12 @@ class Scene:
         self.flat_tiles = ByteLRU(128*1024*1024, lambda k,v: v[0].width*v[0].height*4+v[1].nbytes+128)
         self.ground_encodings = ByteLRU(32*1024*1024, lambda k,v: len(v)+128)
         weight = lambda k,v: len(v['patch'].get('ground',''))+len(v['patch']['objects'])+len(repr(k))*2+256
-        self.painted_tiles = ByteLRU(32*1024*1024, weight)
-        self.tile_history = ByteLRU(64*1024*1024, weight)
+        self.painted_tiles = ByteLRU(64*1024*1024, weight)
         self.encoder = None
 
     def tile_signature(self, tile, events, bridge_flags):
-        if not hasattr(self, 'assets'):
-            return None
-        sprites = tuple((p,self.cells[p]['overlayName'],self.cells[p]['overlayData'],self.cells[p]['terrain'],bool(self.cells[p].get('simulationOverlay')))
+        sprites = tuple((p,self.cells[p]['overlayName'],self.cells[p]['overlayData'],self.cells[p]['terrain'],bool(self.cells[p].get('simulationOverlay')),
+                         tuple(self.cells[p].get('visualOverlay', ())))
                         for p in sorted(self.sprites.get(tile, ())))
         parts = tuple((*event[:5],image_token(event[5]['image']),image_token(event[5]['shadow']),
                        event[5]['x'],event[5]['y'],event[5].get('shadowX'),event[5].get('shadowY')) for event in events)
@@ -272,14 +271,15 @@ class Scene:
         changed = {tile for tile in candidates
                    if self.events.get(tile) is not events.get(tile) and
                    tuple(map(signature, self.events.get(tile, ()))) != tuple(map(signature, events.get(tile, ())))}
-        visual_fields = ('overlayName', 'overlayData', 'terrain', 'simulationOverlay')
-        for point in dirty:
+        visual_fields = ('overlayName', 'overlayData', 'terrain', 'simulationOverlay', 'visualOverlay')
+        wall_art = theater.get('wallArt', self.wall_art)
+        for point in set(dirty) | self.wall_art.keys() | wall_art.keys():
             previous, current = self.cells[point], cells[point]
             if any(previous.get(field) != current.get(field) for field in visual_fields):
                 changed.update(self.update_sprites(point, current, theater))
         for tile in changed:
             self.tile_revisions[tile] = revision
-        self.cells, self.events = cells, events
+        self.cells, self.events, self.wall_art = cells, events, wall_art
 
     def update_tanks(self, cells, theater):
         """Reuse unchanged native object groups in the validated clear-land path.
@@ -344,7 +344,7 @@ class Scene:
         """
         from PIL import Image
         import numpy as np
-        from realmap_render import apply_shadow
+        from realmap_render import apply_shadows
         if self.background is None or tile in self.original_sprite_tiles or self.sprites.get(tile):
             return None
         x,y,w,h = box
@@ -384,10 +384,10 @@ class Scene:
             scene.alpha_composite(image, at)
             bodies.paste(255, (*at,at[0]+image.width,at[1]+image.height), image.getchannel('A'))
         levels = np.array([-32768,level],dtype=np.int16)
-        for _,_,cx,cy,_,part in events:
-            if (shadow := part['shadow']) is not None:
-                sx,sy = round(cx+part.get('shadowX',part['x']))-x,round(cy+part.get('shadowY',part['y']))-y
-                apply_shadow(scene, shadow, sx, sy, level, owners, levels, bodies)
+        shadows = ((part['shadow'], round(cx+part.get('shadowX',part['x']))-x,
+                    round(cy+part.get('shadowY',part['y']))-y, level)
+                   for _,_,cx,cy,_,part in events if part['shadow'] is not None)
+        apply_shadows(scene, shadows, owners, levels, bodies)
         return ground, scene
 
     def paint(self, theater, base_revision, *, limit=None, offset=0, focus=None, known_ground=()):
@@ -426,17 +426,11 @@ class Scene:
             w, h = min(TILE, self.width-x), min(TILE, self.height-y)
             box = [x,y,w,h]
             tile_events = self.events.get(tile, ())
-            cached = self.painted_tiles.get(tile)
             signature = self.tile_signature(tile,tile_events,(bool(bridge_names & HIGH_NAMES),bool(bridge_names)))
-            if (not cached or cached['revision'] != self.tile_revisions[tile]) and signature is not None:
-                previous = self.tile_history.get(signature)
-                if previous is not None:
-                    cached = dict(previous,revision=self.tile_revisions[tile])
-                    self.tile_history.move_to_end(signature)
-                    self.painted_tiles[tile] = cached
-            if cached and cached['revision'] == self.tile_revisions[tile]:
+            cached = self.painted_tiles.get(signature)
+            if cached is not None:
                 item = dict(cached['patch'])
-                self.painted_tiles.move_to_end(tile)
+                self.painted_tiles.move_to_end(signature)
                 tile_reused += 1
                 if item.get('groundKey') in known_ground:
                     item.pop('ground', None)
@@ -478,9 +472,7 @@ class Scene:
             elif flat:self.ground_encodings.move_to_end(tile)
             item=dict(box=box,objects=objects,ground=ground)
             if flat:item['groundKey']=f'{self.ground_epoch}:{tile[0]},{tile[1]}'
-            cached=dict(revision=self.tile_revisions[tile],patch=item,flat=int(flat))
-            self.painted_tiles[tile]=cached
-            if signature is not None:self.tile_history[signature]=cached
+            self.painted_tiles[signature] = dict(patch=item,flat=int(flat))
             output=dict(item)
             if output.get('groundKey') in known_ground:
                 output.pop('ground',None);ground_reused+=1
@@ -505,13 +497,14 @@ class Scene:
             self.background.close()
         if self.painter.voxels is not None:
             self.painter.voxels.close()
-        for name in ('flat_tiles','ground_encodings','painted_tiles','tile_history'):
+        for name in ('flat_tiles','ground_encodings','painted_tiles'):
             getattr(self,name,{}).clear()
 
 
 def patch(payload):
     from map_results import result_path, load_report, source_bytes, source_ini, resource_context
     from realmap_simulation import validate, apply
+    from realmap_refresh import rebuild_overlay_art
     from realmap_parser import object_records
     from realmap_render import render
     from realmap_bridges import initialize as initialize_bridges
@@ -529,7 +522,7 @@ def patch(payload):
     if x < 0 or y < 0 or x+w > r['width'] or y+h > r['height']:
         raise ValueError('Artwork patch outside map')
     res, theater = resource_context(report, path)
-    content = deepcopy(source_ini(data))
+    content = deepcopy(source_ini(data, report['metadata'].get('version') in ('directory','shikong')))
     rules = dict(theater['effectiveRules'])
     rules['COLORS'] = dict(rules.get('COLORS', {}))
     cells = {(c['x'], c['y']):dict(c) for c in report['cells']}
@@ -545,6 +538,9 @@ def patch(payload):
     theater['mapObjects'].extend(object_records({'STRUCTURES':dict(rubble)}))
     theater['emptyFoundationObjectIds'] = [o['id'] for o in report['metadata'].get('emptyFoundationObjects',[])]
     theater['mapHouses'] = {o['house']:content[o['house']] for o in theater['mapObjects'] if o['house'] in content}
+    # Resolve converted buildings and their connections from the edited map
+    # before cropping. Report cells still carry the original wall sprites.
+    rebuild_overlay_art(cells, theater, res.art)
     ox,oy = r['origin']
     # Context retains neighbouring foundations, overhanging sprites and shadows.
     margin = 360

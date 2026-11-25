@@ -14,6 +14,7 @@ import subprocess
 import sys
 import zipfile
 import runtime_bootstrap
+import package_resources
 
 ROOT = Path(__file__).resolve().parent
 APPLICATION_MODULES = (
@@ -23,17 +24,19 @@ APPLICATION_MODULES = (
     'realmap_3d.py', 'terrain_depth.py', 'realmap_objects.py', 'realmap_voxel.py',
     'realmap_voxel_lighting.py', 'realmap_voxel_normals.py', 'realmap_voxel_light_tables.py', 'realmap_palette_lighting.py',
     'realmap_voxel_shadow.py', 'realmap_terrain_variants.py',
-    'realmap_mod.py', 'realmap_approx.py', 'original_resources.py',
-    'official_maps.py', 'directory_picker.py', 'runtime_bootstrap.py', 'i18n_settings.py',
+    'realmap_mod.py', 'mod_resource_profile.py', 'realmap_approx.py', 'original_resources.py',
+    'crate_generation.py', 'shipyard_rules.py', 'official_maps.py', 'local_game_maps.py', 'directory_picker.py', 'runtime_bootstrap.py', 'i18n_settings.py',
     'official_precomputed.py', 'official_render_cache.py', 'toy_codec.py',
-    'map_storage.py', 'map_images.py', 'simulation_visual.py', 'simulation_live.py',
+    'map_output_cache.py', 'map_storage.py', 'map_images.py', 'map_preview.py', 'simulation_visual.py', 'simulation_live.py',
 )
 EXTRA_FILES = ('exact-kernel-worker.cjs', 'voxel-worker.cs', 'realmap-search.c', 'requirements.txt', 'export.cjs')
 DATA_FILES = (
     'assets/urban-trees/sprites.zip', 'assets/urban-trees/provenance.json',
     'docs/rendering-porting-guide.md',
+    'docs/mod-directory-compatibility.md',
     'docs/simulation-mode.md', 'docs/incremental-probability.md', 'docs/buff-expectation-performance.md', 'docs/bulk-edit-performance.md',
     'docs/probability-model.md',
+    'docs/right-scroll.md',
     'docs/deployed-art.md',
     'docs/voxel-lighting.md',
     'docs/vehicle-brightness-native.md',
@@ -54,7 +57,7 @@ DATA_FILES = (
 )
 
 
-DATA_FILES += tuple(p.relative_to(ROOT).as_posix() for p in sorted((ROOT/'simulation-assets').glob('*')) if p.is_file())
+DATA_FILES += tuple('simulation-assets/'+name for name in package_resources.simulation_asset_names(ROOT))
 
 def checksum(path):
     with path.open('rb') as stream:
@@ -69,7 +72,7 @@ def require_file(path):
 def frontend_files():
     # The Toy launcher needs a separately generated static map package. Do not
     # expose a non-working entry in the ordinary Windows portable installation.
-    source_only = {'启动Toy网页版.cmd'}
+    source_only = {'启动Toy网页版.cmd', *package_resources.SOURCE_ONLY}
     return sorted({p for pattern in ('*.js', '*.html', '*.css', '*.md', '*.cmd')
                    for p in ROOT.glob(pattern) if p.name not in source_only})
 
@@ -252,6 +255,8 @@ def build(target, node, ffmpeg, node_license, version='unreleased', archive_form
     (target/'portable-build.json').write_text(json.dumps({'version':version, 'builtAt':datetime.now(timezone.utc).isoformat(),
         'platform':'Windows x64','python':sys.version, **runtime_versions,
         'packages':versions,'resourcesIncluded':True,'voxelRendererIncluded':True},indent=2),encoding='utf-8')
+    package_resources.prune(target, 'full')
+    package_resources.complete_documentation(ROOT, target)
     manifest = {p.relative_to(target).as_posix(): {'size':p.stat().st_size, 'sha256':checksum(p)}
                 for p in sorted(target.rglob('*')) if p.is_file()}
     (target/'release-files.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False), 'utf8')

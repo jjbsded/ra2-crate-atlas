@@ -30,9 +30,10 @@ for(let length=1;length<=chain.length;length++){
 assert.equal(sample([chain[1]],overlayIndex(wall.type)),wall.type,'Wall overlay beats tree');
 assert.equal(sample([chain[3]],overlayIndex(wall.type)),building.type,'Building beats wall');
 assert.equal(sample([chain[4]],overlayIndex(ore.type)), 'MTNK','Land infantry beats ore');
-assert.equal(sample([chain[4]],255,chain[1]),'MTNK','Pixel-picked tree cannot override a unit in the cell');
-assert.equal(sample([chain[1]],255,chain[6]),'YHVR','Pixel-picked unit joins the same priority comparison');
-assert.equal(sample([object('STRUCTURES',building.type,{isRubble:true})]),null,'Rubble is not an intact selectable building');
+assert.equal(sample([chain[4]],255,chain[1]),'MTNK','Same-cell tree cannot override a unit');
+assert.equal(sample([chain[1]],255,chain[6]),'YHVR','Same-cell candidate joins the priority comparison');
+assert.equal(sample([chain[1]],255,{...chain[6],x:31}),tree.type,'Candidate outside the cell cannot override a tree');
+assert.equal(m.choice(sample([object('STRUCTURES',building.type,{isRubble:true})])).category,'RUBBLE','Legacy preset sampling maps a ruin to a rubble preset');
 assert(!m.choices.some(c=>c.type==='E2'),'Sampling infantry must not reenable infantry placement');
 assert.equal(m.count,0);assert.deepEqual(m.plan,M.empty(source),'Sampling never changes the plan');
 
@@ -50,4 +51,4 @@ const cm=M.create(custom);
 for(const [type,target]of [['CUSTOMSWIM','HYD'],['CUSTOMAMPH','YHVR'],['CUSTOMFLY','YHVR'],['CUSTOMNAVALFLAG','MTNK'],['TANY','HYD']])assert.equal(cm.sampleObject(object('INFANTRY',type)).type,target,type);
 const landOnly=structuredClone(custom);landOnly.rules.WATER.AMPHIBIOUS='0%';
 assert.equal(M.create(landOnly).sampleObject(object('INFANTRY','CUSTOMAMPH')).type,'MTNK','Embedded terrain passage costs apply');
-console.log('PASS eyedropper: stock/embedded land, naval, amphibious and flying units, infantry, pixel hits, all object priorities, no edits');
+console.log('PASS eyedropper: stock/embedded land, naval, amphibious and flying units, infantry, same-cell hits, all object priorities, no edits');

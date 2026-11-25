@@ -49,10 +49,11 @@
     tiles.set(id,{top,wall});
    }
    const tile=tiles.get(id),d={...c,corners:[...shape],texture:tile.top,wallTexture:tile.wall,walls:{},decorations:[],higher:(c.higher||[]).map(p=>[...p]),affected:(affected.get(key(c))||[]),canPlace:!!(enabled&&c.riskKnown!==false&&Number.isInteger(c.postLand)&&c.status==='crate'&&c.probability>0&&c.overlay===255&&!c.occupied)};
-   for(const[name,overlay,f]of [[c.terrain,0,0],[c.overlayName,1,frame(c)]]){
+   for(const[name,overlay,f]of [[c.terrain,0,0],[c.visualOverlay?.[0]??c.overlayName,1,c.visualOverlay?.[1]??frame(c)]]){
     if(!name||high.has(name)||/^LOBRD[GB]/.test(name))continue;
-    const ref=scene.data.sprites[`${overlay}/${name}/${f}`];if(!ref)continue;
-    const id=`sprite:${overlay}/${name}/${f}`,s=source([ref]);
+    const spriteId=((overlay?c.simulationOverlay:c.simulationTerrain)?'manual/':'')+overlay+'/'+name+'/'+f;
+    const ref=scene.data.sprites[spriteId];if(!ref)continue;
+    const id='sprite:'+spriteId,s=source([ref]);
     if(overlay&&/^(TIB|GEM)\d+/.test(name))d.decorations.push({flat:true,texture:sample('flat:'+id,s,64,64,(u,v)=>[30*(u-v),15*(u+v-1-h(shape,u,v))],false)});
     else{textures[id]||=s.image;d.decorations.push({texture:id,width:s.w,height:s.h,offset:[s.left+s.w/2,s.top+s.h/2]});}
    }

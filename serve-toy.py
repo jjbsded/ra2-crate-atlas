@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import mimetypes
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,6 +19,8 @@ class StaticServer(ThreadingHTTPServer):
     request_queue_size = 128
 
     def server_bind(self):
+        # SimpleHTTPRequestHandler otherwise loads the OS table on each racing first request.
+        mimetypes.guess_type('maps.html')
         # Windows SO_REUSEADDR may otherwise allow duplicate preview servers.
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)

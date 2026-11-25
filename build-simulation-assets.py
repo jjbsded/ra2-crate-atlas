@@ -99,6 +99,21 @@ def build_tool_icons(result,out,color_map=None):
     palette=palname,paletteArchive=palette_archive,paletteSha256=hashlib.sha256(palraw).hexdigest()))
   if tool=='chrono':result['toolIcons'][tool]['source']['remap']={**reference,'indices':[16,31]}
 
+def object_labels(rules,chinese,english_names,strings):
+ labels={}
+ for registry in ('VEHICLETYPES','INFANTRYTYPES','AIRCRAFTTYPES','BUILDINGTYPES','TERRAINTYPES','OVERLAYTYPES'):
+  for kind in rules.get(registry,{}).values():
+   kind=kind.strip().upper()
+   cfg=rules.get(kind,{})
+   label=cfg.get('UINAME','').casefold()
+   def localized(table):
+    rows=table.get(label)
+    return rows[0]['strings'][0]['text'] if rows and rows[0]['strings'] else cfg.get('NAME',kind)
+   en=localized(english_names)
+   if any('\u3400'<=c<='\u9fff' for c in en):en=cfg.get('NAME',kind)
+   labels[kind]={'zh-CN':strings.simplified(localized(chinese)),'en':en}
+ return labels
+
 def build(game,tool_color_map=None):
  out=ROOT/'simulation-assets';out.mkdir(exist_ok=True);result=dict(version=1,scopes={},icons={},localizedIcons={'en':{}},labels={},menuIcons={})
  strings=importlib.import_module('build-map-catalog')
@@ -121,15 +136,10 @@ def build(game,tool_color_map=None):
    if path.is_file():chinese.update(strings.parse_csf(path.read_bytes())['labels'])
    for archive in reversed(languages):
     if name in archive:english_names.update(strings.parse_csf(archive[name])['labels'])
-  labels={};result['labels'][version]=labels
+  result['labels'][version]=object_labels(res.rules,chinese,english_names,strings)
   colors=palette(res.get(['cachemd.mix','cache.mix'],'cameo.pal'))
   for kind in ['MTNK','E2','HYD','YHVR',*res.rules['BUILDINGTYPES'].values()]:
    kind=kind.upper();cfg=res.rules.get(kind,{});art=res.art.get(cfg.get('IMAGE',kind).upper(),{});name=art.get('CAMEO','').lower()
-   label=cfg.get('UINAME','').casefold()
-   def localized(table):
-    value=table.get(label)
-    return value[0]['strings'][0]['text'] if value and value[0]['strings'] else cfg.get('NAME',kind)
-   labels[kind]={'zh-CN':strings.simplified(localized(chinese)),'en':localized(english_names)}
    if not name:continue
    filename=name if '.' in name else name+'.shp'
    data=next((archive[filename] for archive in cameos if filename in archive),None)
@@ -186,3 +196,5 @@ if __name__=='__main__':
  else:
   if args.game is None:parser.error('--game is required unless --tools-only is set')
   build(args.game,args.tool_color_map)
+ from package_resources import prune
+ prune(ROOT, 'source')

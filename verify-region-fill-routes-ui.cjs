@@ -21,7 +21,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||(toy?'http:
  const ready=()=>p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});await ready();
  if(toy){await p.locator('#version').selectOption('yr');await p.locator('#mapFile').setInputFiles(path.resolve('output/selection-contacts-qa/source.yrm'));await p.waitForFunction(()=>CrateMapViewer.state.data.metadata.filename==='source.yrm'&&!CrateMapViewer.state.busy,null,{timeout:120000});await ready();}
  assert(!(await p.locator('#selectionTuning').isVisible()));assert.deepEqual(await p.evaluate(()=>CrateMapViewer.selectionTuning.settings),{badgeOpacity:.85,badgeNearOpacity:0,badgeFadeEnabled:true,badgeFadeRadius:25,badgeGap:20,badgeAvoidance:0});
- await p.locator('#minimap').uncheck();await p.locator('#map').scrollIntoViewIfNeeded();
+ await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});await p.locator('#map').scrollIntoViewIfNeeded();
  const mode=async key=>{await p.evaluate(()=>document.activeElement?.blur());await p.keyboard.press(key);};
  const move=async cell=>{await p.locator('#map').scrollIntoViewIfNeeded();const point=await p.evaluate(c=>{
   const v=CrateMapViewer,s=v.state,a=v.area,cell=c&&s.lookup.get(c.x+','+c.y),world=cell||{px:-2000,py:-2000};s.scale=1.4;s.x=a.x+a.w/2-world.px*s.scale;s.y=a.y+a.h/2-world.py*s.scale;v.draw();
@@ -32,7 +32,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||(toy?'http:
   const chain=await p.evaluate(kind=>fillQA.setup(kind),kind);await mode('3');if(await p.locator('#regionColorOverlay').getAttribute('aria-pressed')!=='true')await p.locator('#regionColorOverlay').click();await p.locator('#regionTool').selectOption('fill');const point=await move(chain[seed]);
   await p.mouse.click(...point);await p.waitForFunction(()=>!document.getElementById('regionActionStatus').textContent.includes('正在填充'),null,{timeout:10000});await p.waitForTimeout(50);
   assert.equal(await p.evaluate(()=>fillQA.read()),count,kind+' seed '+seed);
-  if(count){await p.locator('#regionUndo').click();await p.waitForFunction(()=>fillQA.read()===0);await p.locator('#regionRedo').click();await p.waitForFunction(n=>fillQA.read()===n,count);}
+  if(count){await p.locator('#editUndo').click();await p.waitForFunction(()=>fillQA.read()===0);await p.locator('#editRedo').click();await p.waitForFunction(n=>fillQA.read()===n,count);}
   result.push({kind,seed,count});
  }
  await p.evaluate(()=>fillQA.setup('land'));const cancelled=await p.evaluate(()=>fillQA.cancelFill());assert.equal(cancelled.count,0);assert(!cancelled.status.includes('正在填充'),'Cancelled fills cannot leave a stuck pending message');

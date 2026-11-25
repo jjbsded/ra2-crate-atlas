@@ -1,5 +1,6 @@
 """Synthetic, relocatable discovery tests; no particular Mod installation."""
 import json
+import os
 from pathlib import Path
 import struct
 import tempfile
@@ -72,7 +73,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertTrue(mod.status()['ready'])
             self.assertFalse((self.root/'profiles/local.json').exists())
             saved = mod.profile_path().read_bytes()
-            self.assertEqual(json.loads(saved), {'root': str(game)})
+            self.assertEqual(json.loads(saved), {'root': str(game), 'baseSource':'auto', 'baseRoot':''})
             with self.assertRaises(ValueError):
                 mod.configure(str(self.root/'missing'))
             self.assertEqual(saved, mod.profile_path().read_bytes())
@@ -90,6 +91,96 @@ class DiscoveryTests(unittest.TestCase):
         self.write('artmd.ini', b'[IMAGE]\nVoxel=yes')
         with self.assertRaisesRegex(ValueError, '已变化'):
             mod.root_for_report(meta)
+
+    def test_nonstandard_mix_keeps_physical_bounds(self):
+        from ra2mod import Resources
+        raw = mix({'rules.ini': b'[GENERAL]\nCrateMinimum=3', 'art.ini': b'[IMAGE]\nVoxel=no'})
+        count, size = struct.unpack_from('<HI', raw)
+        # Common nonstandard indices contain sentinel entries and an unreliable
+        # body-size field. Valid entries still point into the physical payload.
+        damaged = struct.pack('<IHI', 0, count+1, 1)+raw[6:6+12*count]+struct.pack('<III',mix_id('unreadable.dat'),0xffffffff,0xffffffff)+raw[6+12*count:]
+        self.write('custom-assets.mix', damaged)
+        with self.assertRaisesRegex(ValueError, 'entry exceeds body'):
+            Resources(self.root, ['custom-assets.mix'])
+        resource = mod.ModResources(self.root, None)
+        self.assertEqual(resource.rules['GENERAL']['CRATEMINIMUM'], '3')
+        self.assertTrue(any('实际文件边界' in issue for issue in resource.discovery['issues']))
+        with self.assertRaisesRegex(ValueError, 'outside the file'):
+            resource.get([], 'unreadable.dat')
+
+    def test_renderer_profile_names_order_theaters_and_multiple_roots(self):
+        self.write('base.mix', mix({'rulesmd.ini':b'[TYPE]\nValue=stock','artmd.ini':b'[OLD]\nVoxel=no'}))
+        self.write('low-assets.mix', mix({'rulesx.ini':b'[TYPE]\nValue=low','artx.ini':b'[OLD]\nImage=OLD'}))
+        self.write('high-assets.mix', mix({'rulesx.ini':b'[TYPE]\nValue=high','artx.ini':b'[OLD]\nImage=OLD\n[NEW] : Inline title\nImage=NEW\n[CHILD]:[OLD]\nImage=CHILD'}))
+        self.write('extra.ini', b'[TYPE]\nExtra=yes')
+        self.write('surface.ini', b'[TileSet0000]\nTilesInSet=1\nFileName=custom\nSetName=Land')
+        for name in ('ground-a.pal','ground-b.pal','unit-a.pal'):
+            self.write(name, bytes(768))
+        config = b'<ModConfig><Engine>YurisRevenge</Engine><Directories><string>../</string></Directories><ExtraMixes><string>high-assets.mix</string><string>low-assets.mix</string></ExtraMixes><CustomRulesIniFiles><string>rulesx.ini</string><string>extra.ini</string></CustomRulesIniFiles><CustomArtIniFiles><string>artx.ini</string></CustomArtIniFiles><Theaters><TheaterSettings><Type>Temperate</Type><TheaterIni>surface.ini</TheaterIni><Extension>.tem</Extension><IsoPaletteName>ground-a.pal</IsoPaletteName><UnitPaletteName>unit-a.pal</UnitPaletteName><NewTheaterChar>90</NewTheaterChar></TheaterSettings></Theaters></ModConfig>'
+        self.write('Renderer/example.xml', config)
+        resource = mod.ModResources(self.root, None)
+        self.assertEqual(resource.rules['TYPE'], {'VALUE':'high','EXTRA':'yes'})
+        self.assertEqual(resource.art['OLD']['IMAGE'], 'OLD')
+        self.assertEqual(resource.art['NEW']['IMAGE'], 'NEW')
+        self.assertTrue(any(e['code']=='unsupported-inheritance-or-list-syntax' for e in resource.context.issues))
+        theater = resource.theater('TEMPERATE')
+        self.assertEqual(theater['configFile'], 'surface.ini')
+        self.assertEqual(theater['newTheaterChar'], 'z')
+        self.assertEqual(theater['palettes']['unit'], 'unit-a.pal')
+        from realmap_objects import ObjectPainter
+        theater['effectiveRules']=resource.rules
+        theater['palettes']=dict(theater['palettes'],unit='Unit-A.PAL')
+        painter=ObjectPainter(resource,theater,self.root/'preview')
+        self.assertEqual(painter.colors({},'Neutral')[1], 'unit-a.pal')
+        self.write('explicit.pal', bytes(768))
+        self.assertEqual(painter.colors({'PALETTE':'explicit.pal'},'Neutral')[1], 'explicit.pal')
+        from map_results import _dependency_names
+        self.assertIn('extra.ini', _dependency_names(resource))
+        profile = self.root/'Renderer/example.xml';stat=profile.stat();before=resource.discovery['fingerprint']
+        profile.write_bytes(config.replace(b'ground-a.pal',b'ground-b.pal'));os.utime(profile,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+        self.assertNotEqual(before, mod.discover(self.root)['fingerprint'], 'Small XML profiles are hashed even with preserved size/mtime')
+
+    def test_profile_selection_and_unsafe_paths(self):
+        from mod_resource_profile import profile_for_root,parse_profile
+        self.write('rulesmd.ini', b'[GENERAL]\nValue=stock')
+        template='<ModConfig><Engine>YurisRevenge</Engine><Directories><string>../</string></Directories><CustomRulesIniFiles><string>{}</string></CustomRulesIniFiles><CustomArtIniFiles><string>artx.ini</string></CustomArtIniFiles></ModConfig>'
+        self.write('Renderer/a.xml', template.format('rulesa.ini').encode())
+        self.write('Renderer/b.xml', template.format('rulesb.ini').encode())
+        profile,warnings=profile_for_root(self.root);self.assertIsNone(profile);self.assertTrue(warnings)
+        self.write('Renderer/gui_settings.xml',b'<configuration><setting name="modconfig">True</setting><setting name="modconfigfile">b.xml</setting></configuration>')
+        self.assertEqual(profile_for_root(self.root)[0]['rules'],['rulesb.ini'])
+        absolute=(self.root/'Renderer/B.XML').as_posix()
+        self.write('Renderer/gui_settings.xml',f'<configuration><setting name="modconfig"><value>True</value></setting><setting name="modconfigfile"><value>{absolute}</value></setting></configuration>'.encode())
+        self.assertEqual(profile_for_root(self.root)[0]['rules'],['rulesb.ini'])
+        with self.assertRaises(ValueError):
+            parse_profile(template.format('../outside.ini').encode(),self.root/'Renderer/b.xml',self.root)
+        with self.assertRaises(ValueError):
+            parse_profile(b'<!DOCTYPE x><ModConfig/>',self.root/'Renderer/b.xml',self.root)
+
+    def test_map_appends_and_repeated_rule_sections_keep_structural_checks(self):
+        from realmap_format import ini
+        raw=b'[SuperWeaponTypes]\n+=A\n+=B\n[TEST]\nValue=one\n[TEST]\nOther=yes\nValue=two\n'
+        with self.assertRaises(ValueError):ini(raw,True)
+        duplicates=[];parsed=ini(raw,True,append_lists=True,relaxed_sections={'TEST','SUPERWEAPONTYPES'},rule_duplicates=duplicates)
+        self.assertEqual(list(parsed['SUPERWEAPONTYPES'].values()),['A','B'])
+        self.assertEqual(parsed['TEST'],{'VALUE':'two','OTHER':'yes'});self.assertEqual(len(duplicates),2)
+        for section in ('Map','Basic','Waypoints','Structures','IsoMapPack5'):
+            with self.assertRaises(ValueError):ini(f'[{section}]\nValue=one\n[{section}]\nValue=two',True,relaxed_sections={section.upper()})
+
+    def test_map_context_does_not_reapply_append_indices_over_base_list(self):
+        import hashlib
+        from map_results import resource_context
+        self.write('rulesmd.ini',b'[VehicleTypes]\n0=BASE\n[BASE]\nImage=BASE\n')
+        self.write('artmd.ini',b'[BASE]\nVoxel=yes')
+        self.write('snowmd.ini',b'[General]\nName=Snow')
+        self.write('isosno.pal',bytes(768))
+        raw=b'[Basic]\nName=Append fixture\n[Map]\nSize=0,0,20,20\nLocalSize=1,1,18,18\nTheater=SNOW\n[VehicleTypes]\n+=FIRST\n+=SECOND\n[FIRST]\nImage=BASE\n[SECOND]\nImage=BASE\n'
+        self.write('source.map',raw);resource=mod.ModResources(self.root,self.root/'source.map')
+        theater=resource.theater('SNOW');meta=dict(version='directory',sourceSha256=hashlib.sha256(raw).hexdigest(),resourceRoot=str(self.root),
+            resourceFingerprint=resource.discovery['fingerprint'],theater='SNOW',theaterSha256=theater['configSha256'],
+            rulesSha256=hashlib.sha256(resource.rules_bytes).hexdigest(),artSha256=resource.art_hash)
+        _,loaded=resource_context(dict(metadata=meta),self.root/'result.json')
+        self.assertEqual(list(loaded['effectiveRules']['VEHICLETYPES'].values()),['BASE','FIRST','SECOND'])
 
 
 if __name__ == '__main__':

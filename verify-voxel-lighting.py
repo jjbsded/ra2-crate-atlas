@@ -83,9 +83,18 @@ class LightingChecks(unittest.TestCase):
             with self.assertRaises(ValueError): light.vpl_tables(bad)
         for bad in (b'',raw[:-1],voxel(mode=0)):
             with self.assertRaises(ValueError): light.shade_vxl(bad,24,tables)
-        for offset, data in ((802+28,b'\xff\xff\xff\x7f'), (base-1,b'\xff'),(base+8,b'\x00')):
+        for offset, data in ((802+28,b'\xff\xff\xff\x7f'), (base-1,b'\xff')):
             bad=bytearray(raw);bad[offset:offset+len(data)]=data
             with self.assertRaises(ValueError): light.shade_vxl(bytes(bad),24,tables)
+
+    def test_redundant_count_is_normalized_without_changing_voxel_data(self):
+        tables=np.tile(np.arange(256,dtype=np.uint8),(32,1));raw=voxel();bad=bytearray(raw)
+        duplicate=802+28+8+2+8;bad[duplicate]=0
+        self.assertEqual(light.shade_vxl(bytes(bad),24,tables),light.shade_vxl(raw,24,tables))
+        self.assertEqual(bad[duplicate],0,'Do not mutate the input or game assets')
+        for offset,value in ((802+28+8,255),(802+28+8+1,255)):
+            invalid=bytearray(bad);invalid[offset]=value
+            with self.assertRaises(ValueError):light.shade_vxl(bytes(invalid),24,tables)
 
     @unittest.skipUnless(INTEGRATION, 'Pass --integration for bundled DLL and stock maps')
     def test_stock_models_and_map_invariants(self):

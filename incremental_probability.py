@@ -27,9 +27,9 @@ _lock = threading.RLock()
 
 
 @contextmanager
-def session(force=False, publish=None, defer_render=False):
+def session(force=False, publish=None, defer_render=False, preview=None):
     previous = getattr(_local, 'options', None)
-    _local.options = dict(force=force, publish=publish, defer_render=defer_render)
+    _local.options = dict(force=force, publish=publish, defer_render=defer_render, preview=preview)
     try:
         yield
     finally:
@@ -48,6 +48,18 @@ def publish_probability(cells, computed, metadata):
     options = getattr(_local, 'options', None)
     if options and options.get('publish'):
         options['publish'](dict(metadata=metadata, cells=list(cells.values()), **computed))
+
+
+def publish_terrain_preview(cells, res, theater, tmps, metadata):
+    options = getattr(_local, 'options', None)
+    if options and options.get('preview'):
+        # A thumbnail is optional display data. Failure must not discard a
+        # valid native-resolution map or change its analysis inputs.
+        try:
+            options['preview'](cells, res, theater, tmps, metadata)
+        except (ValueError, OSError, IndexError, KeyError) as error:
+            import logging
+            logging.getLogger(__name__).warning('Terrain loading preview skipped: %s', error)
 
 
 @lru_cache(maxsize=1)
@@ -397,14 +409,16 @@ def cached(grid, statuses, maximum, folder, meta, full_search, progress, *, kind
     status_bytes = bytearray(262144)
     for position, value in statuses.items():
         status_bytes[position] = {'crate':1, 'ghost':2}.get(value, 0)
+    plan = meta.get('simulationPlan') or {}
+    edited = any(plan.get(field) for field in ('objects', 'overlays', 'placements'))
     started = time.perf_counter()
     with _lock:
         value = _memory.pop(key, None); source = 'memory'
-        if value is not None and (not path.is_file() or value.stamp != file_stamp(path)):
+        if value is not None and value.stamp is not None and (not path.is_file() or value.stamp != file_stamp(path)):
             value = None
         if options['force']:
             value = None; source = 'forced-full'
-        if value is None and path.is_file() and not options['force']:
+        if edited and value is None and path.is_file() and not options['force']:
             try:
                 value = Store.load(path, identity); source = 'disk'
             except (sqlite3.Error, ValueError, OSError, struct.error):
@@ -424,12 +438,21 @@ def cached(grid, statuses, maximum, folder, meta, full_search, progress, *, kind
             rows, stats = value.update(grid, status_bytes, full_search)
         try:
             result = value.calculate(progress) if kind == 'current' else None
-            persisted = True
-            if rows is None or stats['changedInputCells']:
+            persisted = False
+            if edited:
                 try:
-                    value.save(path, identity, rows)
+                    if value.stamp is None or rows is None or stats['changedInputCells']:
+                        value.save(path, identity, rows)
+                    else:
+                        # The DB mtime identifies changes by other writers. Track
+                        # reuse independently so their in-memory copies stay valid.
+                        path.with_suffix('.used').touch()
+                    persisted = True
                 except (OSError, sqlite3.Error):
-                    persisted = False
+                    value.stamp = value.revision = None
+            elif stats['changedInputCells']:
+                # Memory now holds the baseline, not the last committed edit.
+                value.stamp = value.revision = None
             (folder/('search.bin' if kind == 'current' else 'clearance-search.bin')).write_bytes(value.export())
             _memory[key] = value
             while len(_memory) > 4:
@@ -440,12 +463,51 @@ def cached(grid, statuses, maximum, folder, meta, full_search, progress, *, kind
         stats.update(source=source, persisted=persisted, coefficientsReused=bool(value.kernel.get('coefficientsReused')),
                      evaluatedDestinations=value.kernel.get('evaluatedDestinations', 0),
                      seconds=time.perf_counter()-started, storageBytes=path.stat().st_size if path.is_file() else 0)
-        # Bound persistent snapshots as well: two maps, each with current and
-        # fully cleared searches. Check only this dedicated cache directory.
-        for old in sorted(path.parent.glob('*.sqlite'), key=lambda p:p.stat().st_mtime_ns, reverse=True)[4:]:
-            if old != path:
-                try:
-                    old.unlink()
-                except OSError:
-                    pass
+        if persisted:
+            trim_snapshots(path.parent)
         return result, stats
+
+
+def trim_snapshots(directory, budget=128*1024*1024, *, drop_obsolete=False):
+    """Keep the most recently used exact snapshots that fit the byte budget."""
+    import re
+    sizes = []
+    if not directory.is_dir() or directory.is_symlink() or getattr(directory.lstat(), 'st_file_attributes', 0) & 0x400:
+        return
+    for file in directory.glob('*.sqlite'):
+        if not re.fullmatch(r'[0-9a-f]{64}\.sqlite', file.name) or file.is_symlink():
+            continue
+        try:
+            if drop_obsolete:
+                # Older builds also checkpointed pristine maps. Model-specific
+                # snapshots cannot be reused after an engine change.
+                with closing(sqlite3.connect(file.resolve().as_uri()+'?mode=ro', uri=True, timeout=0)) as db:
+                    row = db.execute('SELECT identity FROM state LIMIT 1').fetchone()
+                if row and json.loads(row[0])[:2] != [SCHEMA, model_stamp()]:
+                    file.unlink()
+                    continue
+            info = file.stat()
+            last_used = info.st_mtime_ns
+            marker = file.with_suffix('.used')
+            try:
+                last_used = max(last_used, marker.lstat().st_mtime_ns)
+            except FileNotFoundError:
+                pass
+            sizes.append((last_used, file, info.st_size))
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            continue
+    used = 0
+    for _, file, size in sorted(sizes, reverse=True):
+        if used+size <= budget:
+            used += size
+        else:
+            try:
+                file.unlink(missing_ok=True)
+            except OSError:
+                pass
+    for marker in directory.glob('*.used'):
+        if re.fullmatch(r'[0-9a-f]{64}\.used', marker.name) and not marker.with_suffix('.sqlite').exists():
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError:
+                pass

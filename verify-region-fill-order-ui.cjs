@@ -23,7 +23,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||(toy?'http:
  if(!(await p.locator('#officialMapAnalysisVersion').isDisabled()))await p.locator('#officialMapAnalysisVersion').selectOption('yr');await p.locator('#officialMapAnalyze').click();
   await p.waitForFunction(id=>{const v=window.CrateMapViewer;return v?.simulation.model&&v.state.data.metadata.officialMap?.id===id&&!v.state.busy;},toy?'1557d2f6b8e380c95042':'b4987fde81252cd0e583',{timeout:180000});
   await p.waitForFunction(()=>{const v=CrateMapViewer,s=v.state;return !v.simulation.waiting&&!v.simulation.computing&&!s.regionPending&&!s.unitBuffPending&&!v.buffExpectation.status.pending;},null,{timeout:120000});
- await p.locator('#minimap').uncheck();const rows=[],jobCount=jobs.length;
+ await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});const rows=[],jobCount=jobs.length;
  const signature=()=>p.evaluate(()=>JSON.stringify(CrateMapViewer.state.data.probability.exact));const before=await signature();
  for(const [x,y]of [[103,66],[109,91]]){
   const reference=await p.evaluate(([x,y])=>fillOrderQA.reset(x,y),[x,y]);assert(reference.ordersDiffer);assert(reference.keys.length>5000);assert.equal(reference.wrong,0,'The old painter-order bug is reproduced at the user coordinate');
@@ -31,7 +31,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||(toy?'http:
   const point=await p.evaluate(([x,y])=>{const v=CrateMapViewer,s=v.state,c=s.lookup.get(x+','+y),a=v.area;s.scale=1.5;s.x=a.x+a.w/2-c.px*s.scale;s.y=a.y+a.h/2-c.py*s.scale;v.draw();const rect=document.getElementById('map').getBoundingClientRect(),k=rect.width/v.viewport.width;return [rect.x+(a.x+a.w/2)*k,rect.y+(a.y+a.h/2)*k];},[x,y]);
   await p.mouse.click(...point);await p.waitForFunction(()=>!fillOrderQA.read().pending&&fillOrderQA.read().keys.length>0,null,{timeout:10000}).catch(async error=>{console.error('Fill UI diagnostics',await p.evaluate(()=>({read:fillOrderQA.read(),mode:CrateMapViewer.state.editMode,status:document.getElementById('regionActionStatus').textContent,tool:document.getElementById('regionTool').value,pressed:document.getElementById('regionColorOverlay').getAttribute('aria-pressed'),error:document.getElementById('error')?.textContent,errors:document.getElementById('status')?.textContent})));await p.screenshot({path:path.join(out,'failure-'+(toy?'toy':'full')+'.png')});throw error;});
   const actual=await p.evaluate(()=>fillOrderQA.read().keys);assert.deepEqual(actual.sort((a,b)=>a-b),reference.keys.sort((a,b)=>a-b));assert(actual.includes(103*1024+66)&&actual.includes(109*1024+91));
-  await p.locator('#regionUndo').click();await p.waitForFunction(()=>fillOrderQA.read().keys.length===0);await p.locator('#regionRedo').click();await p.waitForFunction(n=>fillOrderQA.read().keys.length===n,actual.length);
+  await p.locator('#editUndo').click();await p.waitForFunction(()=>fillOrderQA.read().keys.length===0);await p.locator('#editRedo').click();await p.waitForFunction(n=>fillOrderQA.read().keys.length===n,actual.length);
   rows.push({x,y,slope:reference.slope,filled:actual.length,oldOrderFilled:reference.wrong});
  }
  // Unexpected capture loss before pointerup must still cancel an unfinished

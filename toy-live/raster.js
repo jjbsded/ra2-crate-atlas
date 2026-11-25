@@ -11,7 +11,8 @@
   reset();owner=scene;const token=generation;
   worker=new Worker(new URL('live/raster-worker.js?v='+root.CrateWebConfig.liveVersion,document.baseURI));
   worker.onmessage=({data})=>{const job=pending.get(data.id);if(!job){for(const image of data.images||[])image.close();return;}pending.delete(data.id);data.error?job.reject(Error(data.error)):job.resolve(data);};
-  worker.onerror=()=>{if(token===generation){disabled=true;reset();}};
+  const failed=()=>{if(token===generation){disabled=true;reset();}};
+  worker.onerror=failed;worker.addEventListener('messageerror',failed);
   ready=(async()=>{
    const images=[],pixelPages={};let slice=performance.now();
    try{
@@ -77,7 +78,7 @@
   clearTimeout(idle);users++;
   item.ready=(async()=>{try{
    const image=await thumbnails.thumbnail(...args);
-   if(source!==scene){image?.close();throw new DOMException('Superseded thumbnail','AbortError');}
+   if(source!==scene||cache.get(key)!==item){image?.close();throw new DOMException('Superseded thumbnail','AbortError');}
    if(image){item.image=image;pixels+=image.width*image.height;
     for(const [k,old]of cache){if(pixels<=4*1048576&&cache.size<=128)break;if(old===item||!old.image)continue;
      pixels-=old.image.width*old.image.height;old.image.close();cache.delete(k);}

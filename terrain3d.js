@@ -5,6 +5,33 @@
  const _t=_i18n?.t||((s,...v)=>Array.isArray(s)?s.reduce((a,p,i)=>a+(i?v[i-1]:'')+p,''):s);
  const modes=root.CrateDisplayModes||(typeof require==='function'?require('./display-modes.js'):null);
  const H=1/Math.sqrt(6),key=c=>`${c.x},${c.y}`;
+ const relationDefaults={enabled:true,color:'#bc85ff',width:2,opacity:.8,dashed:true,dashLength:12,dashGap:15,dashOffset:0,outline:true,outlineColor:'#10212b',outlineWidth:.4,outlineOpacity:.6,occludedFactor:.3,arcHeight:.85,endpointHeight:0};
+ // Walk only the cells crossed by the ray towards the orthographic camera.
+ // Bilinear slopes become quadratics on each interval, so endpoints plus the
+ // quadratic maximum detect obstruction without raycasting detailed TMP meshes.
+ function relationOccluded(p,d,lookup,center,baseLevel,bounds,ceiling){
+  const gx=p.x+center[0]+.5,gy=p.z+center[1]+.5,epsilon=.012;
+  let enter=0,exit=d.y>0?(ceiling-p.y+epsilon)/d.y:Infinity;
+  for(const [origin,delta,min,max]of [[gx,d.x,bounds[0],bounds[2]+1],[gy,d.z,bounds[1],bounds[3]+1]]){
+   if(Math.abs(delta)<1e-12){if(origin<min||origin>max)return false;continue;}
+   const a=(min-origin)/delta,b=(max-origin)/delta;enter=Math.max(enter,Math.min(a,b));exit=Math.min(exit,Math.max(a,b));
+  }
+  if(!(exit>enter))return false;
+  let t=enter,x=Math.floor(gx+d.x*(t+1e-8)),y=Math.floor(gy+d.z*(t+1e-8));
+  const sx=Math.sign(d.x),sy=Math.sign(d.z),stepX=sx?Math.abs(1/d.x):Infinity,stepY=sy?Math.abs(1/d.z):Infinity;
+  let nextX=sx?(x+(sx>0?1:0)-gx)/d.x:Infinity,nextY=sy?(y+(sy>0?1:0)-gy)/d.z:Infinity;
+  while(t<exit){
+   const end=Math.min(nextX,nextY,exit),c=lookup.get(`${x},${y}`);
+   if(c&&end>t){
+    const difference=at=>(height(c,gx+d.x*at-x,gy+d.z*at-y)-baseLevel)*H-p.y-d.y*at;
+    const a=difference(t),z=difference(end),mid=difference((t+end)/2),q=2*(a+z-2*mid),b=z-a-q;
+    let maximum=Math.max(a,z);if(q<0){const s=-b/(2*q);if(s>0&&s<1)maximum=Math.max(maximum,a+b*s+q*s*s);}
+    if(maximum>epsilon)return true;
+   }
+   if(nextX<=end+1e-9){x+=sx;nextX+=stepX;}if(nextY<=end+1e-9){y+=sy;nextY+=stepY;}t=end;
+  }
+  return false;
+ }
  function viewHalfSize(radius,zoom,width,heightPx){const size=radius*1.15+2,horizontal=(2*radius+1)*Math.SQRT2/2+1;return Math.max(size*.68,horizontal/(Math.max(1,width)/Math.max(1,heightPx)))/zoom;}
  function height(c,u,v){const[a,b,d,e]=c.corners||[0,0,0,0];return c.level+a*(1-u)*(1-v)+b*u*(1-v)+d*u*v+e*(1-u)*v;}
  function decorationSurface(c,d){return d.bridge==='high'?{...c,level:d.level,slope:0,corners:[0,0,0,0]}:c;}
@@ -23,12 +50,12 @@
    const source=lookup.get(key(c));
    if(!source||options.filter!=='all'&&(options.filter==='water'?source.land!==2:source.land===2))return [];
    const value=expectation?{multiplier:placed?unitValues.get(key(c))||0:buff.get(c.x,c.y)}:display.get(source);
-   if(expectation?value.multiplier<(options.threshold||0):!display.meetsThreshold(source,options.threshold||0))return [];
-   if(placed&&!unitValues.has(key(c))||!(value.multiplier>0)&&!options.zeroLayer&&!options.zeroValues)return [];
-   const baseline=expectation?reference.isBaseline(value.multiplier):value.isBaseline;
+   if(expectation?reference.displayed(value.multiplier,options.roundedMultipliers)<(options.threshold||0):!display.meetsThreshold(source,options.threshold||0))return [];
+   if(placed&&!unitValues.has(key(c))||value.multiplier===0&&!options.zeroLayer&&!options.zeroValues)return [];
+   const baseline=!options.difference&&(expectation?reference.isBaseline(value.multiplier,options.rawBaseMultiplier,options.roundedMultipliers):value.isBaseline);
    return [{cell:c,multiplier:value.multiplier,alpha:!value.multiplier&&!options.zeroLayer||placed&&options.heatmap===false||options.baselineLayer===false&&baseline?0:expectation?alpha.alpha((1-options.opacity/100)*opacityAt(value.multiplier),baseline,options.paletteColors?.baselineFactor):display.cellAlpha(source,{opacity:1-options.opacity/100,baselineFactor:options.paletteColors?.baselineFactor,includeZero:options.zeroLayer}),
     color:colors.color(value.multiplier,options.palette,maximum,options.paletteColors),textColor:colors.labelColor(value.multiplier,options.palette,maximum,options.colorText!==false,options.paletteColors),
-    label:(!placed||options.values!==false)&&(value.multiplier>0||options.zeroValues)&&(expectation?options.baselineValues||!baseline:display.showLabel(source,options.baselineValues,options.zeroValues))?(expectation?format(value.multiplier):value.multiplier.toFixed(1)+'×'):null}];
+    label:(!placed||options.values!==false)&&(value.multiplier!==0||options.zeroValues)&&(expectation?options.baselineValues||!baseline:display.showLabel(source,options.baselineValues,options.zeroValues))?(expectation?format(value.multiplier,options.difference,options.roundedMultipliers):(display.format?display.format(value.multiplier):value.multiplier.toFixed(1))+'×'):null}];
   });
  }
  const land=[_t('平地'),_t('道路'),_t('水面'),_t('不可通行地面'),_t('围墙'),_t('矿石'),_t('海滩'),_t('粗糙地面'),_t('冰面'),_t('铁轨'),_t('隧道')];
@@ -65,9 +92,25 @@
  }
  let library;
  function loadLibrary(){
-  if(root.THREE)return Promise.resolve(root.THREE);
-  if(!library)library=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='lib/three-r160.min.js';s.onload=()=>root.THREE?resolve(root.THREE):reject(Error(_t('3D 绘图库未能初始化')));s.onerror=()=>{s.remove();library=null;reject(Error(_t('3D 绘图库缺失，请检查工具文件是否完整')));};document.head.append(s);});
+  if(root.THREE?.WebGLRenderer)return Promise.resolve(root.THREE);
+  if(!library)library=new Promise((resolve,reject)=>{
+   const script=document.createElement('script');script.src='lib/three-r160.min.js';
+   function fail(message){script.remove();library=null;reject(Error(message));}
+   script.onload=()=>root.THREE?.WebGLRenderer?resolve(root.THREE):fail(_t('3D 绘图库未能初始化'));
+   script.onerror=()=>fail(_t('3D 绘图库缺失，请检查工具文件是否完整'));
+   document.head.append(script);
+  });
   return library;
+ }
+ async function decodeTextures(sources){
+  return Promise.all(Object.entries(sources).map(async ([id,source])=>{
+   if(typeof source!=='string')return [id,source];
+   const image=new Image();
+   await new Promise((resolve,reject)=>{
+    image.onload=resolve;image.onerror=()=>reject(Error(_t('部分地形贴图无法解码')));image.src=source;
+   });
+   return [id,image];
+  }));
  }
  async function fetchPatch(context,{radius,signal}){
   const query=new URLSearchParams({result:context.result,x:context.cell.x,y:context.cell.y,radius});
@@ -79,6 +122,16 @@
  function create({getContext,onSelect,loadPatch=fetchPatch,embedded=false}){
   const $=id=>document.getElementById(id),dialog=$('terrain3dDialog'),stage=$('terrain3dStage'),canvas=$('terrain3dCanvas');
   let revision=0,controller=null,view=null,busy=false,probabilityMode='off';
+  const relationSettings={...relationDefaults};
+  const demoImages=new WeakMap();
+  function textureImages(sources){
+   if(!embedded)return decodeTextures(sources);
+   // Both teaching scenes share one immutable texture table.
+   if(!demoImages.has(sources)){
+    demoImages.set(sources,decodeTextures(sources).catch(error=>{demoImages.delete(sources);throw error;}));
+   }
+   return demoImages.get(sources);
+  }
   const controls=['terrain3dRecenter','terrain3dReset','terrain3dLeft','terrain3dRight','terrain3dCrate','terrain3dProbability'];
   function loading(value){busy=value;stage.classList.toggle('is-loading',value);$('terrain3dLoading').hidden=!value;for(const id of controls)$(id).disabled=value;}
   async function show(){
@@ -91,42 +144,63 @@
    try{
     const [T,data]=await Promise.all([loadLibrary(),loadPatch(context,{radius:$('terrain3dRadius').value,signal:controller.signal})]);
     if(ticket!==revision||!dialog.open)return;
-    const next=await makeView(T,data,context,ticket);
-    if(ticket!==revision||!dialog.open){next?.dispose();return;}
-    view=next;loading(false);view.update();
-   }catch(error){if(ticket!==revision||error.name==='AbortError')return;loading(false);$('terrain3dError').textContent=/WebGL/i.test(error.message)?_t('3D 查看需要支持 WebGL 的浏览器。'):error.message;$('terrain3dDetail').textContent=embedded?_t('地形未能载入，可点击“重新加载演示”重试。'):_t('地形未能载入。关闭后可重新打开重试。');for(const id of controls)$(id).disabled=true;}
+    const images=await textureImages(data.textures);
+    if(ticket!==revision||!dialog.open)return;
+    view=makeView(T,data,context,images);loading(false);view.update();
+   }catch(error){
+    if(ticket!==revision||error.name==='AbortError')return;
+    view?.dispose();view=null;loading(false);
+    $('terrain3dError').textContent=/WebGL/i.test(error.message)?_t('3D 查看需要支持 WebGL 的浏览器。'):error.message;
+    $('terrain3dDetail').textContent=embedded?_t('地形未能载入，可点击“重新加载演示”重试。'):_t('地形未能载入。关闭后可重新打开重试。');
+    for(const id of controls)$(id).disabled=true;
+   }
   }
   function close(){++revision;controller?.abort();view?.dispose();view=null;busy=false;$('terrain3dLabels').replaceChildren();document.body.classList.remove('terrain3d-open');}
-  $('terrain3dClose').onclick=()=>dialog.close();dialog.addEventListener('close',close);
+  $('terrain3dClose').onclick=()=>dialog.close();dialog.addEventListener('close',()=>{if(!dialog.open)close();});
   $('terrain3dRadius').onchange=show;$('terrain3dRecenter').onclick=show;
   $('terrain3dReset').onclick=()=>view?.reset();$('terrain3dLeft').onclick=()=>view?.rotate(-Math.PI/6);$('terrain3dRight').onclick=()=>view?.rotate(Math.PI/6);
   $('terrain3dCrate').onclick=()=>view?.toggleCrate();
   modes.reverseToggle($('terrain3dCrate'));
   $('terrain3dMarkers').onchange=()=>view?.update();$('terrain3dDecorations').onchange=()=>view?.update();
   $('terrain3dRelief').onchange=()=>view?.update();
-  modes.bind($('terrain3dProbability'),direction=>{if(view&&!busy){const p=getContext()?.probability,available=modes.order.filter(mode=>mode!=='buff'&&mode!=='units'||mode==='buff'&&p?.buff||mode==='units'&&p?.units);probabilityMode=modes.next(probabilityMode,direction,available);view.update();}});
-  async function makeView(T,data,context,ticket){
+  modes.bind($('terrain3dProbability'),direction=>{if(view&&!busy){const p=getContext()?.probability,available=modes.order.filter(mode=>mode==='crate'||mode==='off'||mode==='buff'&&p?.buff||mode==='units'&&p?.units);probabilityMode=modes.next(probabilityMode,direction,available);view.update();}});
+  function makeView(T,data,context,images){
    const initial=context.cell,hasProbability=!!context.probability&&!data.metadata.previewOnly;
-   const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));renderer.outputColorSpace=T.SRGBColorSpace;
+   const cells=data.cells,lookup=new Map(),bounds=[Infinity,Infinity,-Infinity,-Infinity];
+   let baseLevel=Infinity,topLevel=-Infinity;
+   for(const c of cells){
+    lookup.set(key(c),c);
+    bounds[0]=Math.min(bounds[0],c.x);bounds[1]=Math.min(bounds[1],c.y);
+    bounds[2]=Math.max(bounds[2],c.x);bounds[3]=Math.max(bounds[3],c.y);
+    baseLevel=Math.min(baseLevel,c.level);topLevel=Math.max(topLevel,c.level+Math.max(...(c.corners||[0])));
+   }
+   let selected=lookup.get(key(initial));
+   if(!selected)throw Error(_t('地形读取失败'));
+   const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true});renderer.outputColorSpace=T.SRGBColorSpace;
    const scene=new T.Scene(),terrain=new T.Group(),coarse=new T.Group(),relief=new T.Group(),marks=new T.Group(),decor=new T.Group(),links=new T.Group(),probabilityLayer=new T.Group(),probabilityLabels=new T.Group();scene.add(terrain,coarse,relief,marks,decor,links,probabilityLayer);probabilityLayer.add(probabilityLabels);probabilityLayer.visible=false;probabilityLayer.name='probability';
+   // SVG strokes retain CSS-pixel widths on Windows WebGL implementations
+   // that only support one-pixel GL lines. Existing links ignore depth too.
+   const svgNS='http://www.w3.org/2000/svg',relationOverlay=document.createElementNS(svgNS,'svg');
+   relationOverlay.classList.add('terrain3d-relations');relationOverlay.setAttribute('aria-hidden','true');stage.insertBefore(relationOverlay,$('terrain3dLabels'));
+   let relationPaths=[];
    scene.add(new T.AmbientLight(0xffffff,.85));const sun=new T.DirectionalLight(0xffffff,.65);sun.position.set(-5,15,10);scene.add(sun);
-   const cells=data.cells,lookup=new Map(cells.map(c=>[key(c),c])),baseLevel=Math.min(...cells.map(c=>c.level)),textures={},materials=new Set(),geometries=new Set();
-   let selected=lookup.get(key(initial)),after=false,disposed=false,frame=0,width=1,heightPx=1,yaw=Math.PI/4,pitch=Math.PI/6,zoom=1,labels=[];
+   const textures={},materials=new Set(),geometries=new Set(),terrainCeiling=(topLevel-baseLevel)*H;
+   let after=false,disposed=false,frame=0,width=1,heightPx=1,pixelRatio=0,yaw=Math.PI/4,pitch=Math.PI/6,zoom=1,labels=[];
    const camera=new T.OrthographicCamera(-8,8,8,-8,.1,150),pan=new T.Vector3(),center=data.center;
    const target=new T.Vector3(0,(height(selected,.5,.5)-baseLevel)*H,0),ray=new T.Raycaster(),pickables=[];
    const point=(c,u=.5,v=.5,offset=0)=>new T.Vector3(c.x-center[0]+u-.5,(height(c,u,v)-baseLevel)*H+offset,c.y-center[1]+v-.5);
    const material=options=>{const m=new T.MeshBasicMaterial(options);materials.add(m);return m;};
    const geometry=g=>{geometries.add(g);return g;};
    function cleanupGroup(group){for(const child of [...group.children]){group.remove(child);child.traverse(o=>{if(o.geometry){o.geometry.dispose();geometries.delete(o.geometry);}if(o.material){o.material.dispose();materials.delete(o.material);}});}}
-   function dispose(){if(disposed)return;disposed=true;cancelAnimationFrame(frame);observer?.disconnect();events.abort();for(const g of geometries)g.dispose();for(const m of materials)m.dispose();for(const t of Object.values(textures))t.dispose();renderer.dispose();for(const l of labels)l.node.remove();}
+   function dispose(){if(disposed)return;disposed=true;cancelAnimationFrame(frame);observer?.disconnect();events.abort();canvas.classList.remove('dragging');relationOverlay.remove();for(const g of geometries)g.dispose();for(const m of materials)m.dispose();for(const t of Object.values(textures))t.dispose();renderer.dispose();for(const l of labels)l.node.remove();}
    const events=new AbortController();let observer=null;
    try{
-    await Promise.all(Object.entries(data.textures).map(([id,source])=>new Promise((resolve,reject)=>{
-     function ready(im){if(disposed){resolve();return;}const tex=new T.Texture(im);tex.needsUpdate=true;tex.colorSpace=T.SRGBColorSpace;tex.magFilter=T.NearestFilter;if(data.originalArt){tex.minFilter=T.NearestFilter;tex.generateMipmaps=false;}tex.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());textures[id]=tex;resolve();}
-     if(typeof source!=='string'){ready(source);return;}
-     const im=new Image();im.onload=()=>ready(im);im.onerror=()=>reject(Error(_t('部分地形贴图无法解码')));im.src=source;
-    })));
-    if(ticket!==revision){dispose();return null;}
+    const anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+    for(const [id,image] of images){
+     const tex=new T.Texture(image);tex.needsUpdate=true;tex.colorSpace=T.SRGBColorSpace;tex.magFilter=T.NearestFilter;
+     if(data.originalArt){tex.minFilter=T.NearestFilter;tex.generateMipmaps=false;}
+     tex.anisotropy=anisotropy;textures[id]=tex;
+    }
     const textureUV=(u,v,r)=>r?[r[0]+u*r[2],1-r[1]-(1-v)*r[3]]:[u,v];
     function surface(c,mat,offset=0,inset=0,warp=null,rect=c.textureRect){
      const positions=[],uv=[],indices=[],n=c.slope?6:1;
@@ -258,7 +332,7 @@
     function probabilityControls(){
      const active=probabilityMode!=='off'&&hasProbability;
      probabilityLayer.visible=active;probabilityLayer.userData.mode=probabilityMode;
-     const button=$('terrain3dProbability');button.disabled=busy||!hasProbability;button.textContent=_t('视图:')+_t(modes.names[probabilityMode]);button.dataset.mode=probabilityMode;button.setAttribute('aria-pressed',String(active));button.title=hasProbability?_t('左键或空格顺序切换，右键或 Shift+空格反向切换'):_t('本图未计算概率');
+     const button=$('terrain3dProbability');button.disabled=busy||!hasProbability;modes.label(button,_t('视图:'),_t(modes.names[probabilityMode]),modes.order.filter(mode=>mode!=='price').map(mode=>_t(modes.names[mode])),_t('空格'));button.dataset.mode=probabilityMode;button.setAttribute('aria-pressed',String(active));button.title=hasProbability?_t('左键或空格顺序切换，右键或 Shift+空格反向切换'):_t('本图未计算概率');
      const p=probabilityContext(),pending=probabilityMode==='buff'?p?.buff?.status.pending:probabilityMode==='units'?p?.units?.status.pending:false;$('terrain3dProbabilityNote').hidden=!pending;$('terrain3dProbabilityNote').textContent=pending?_t('正在计算 Buff期望…'):'';
     }
     function refreshProbability(){
@@ -277,6 +351,50 @@
      if(pattern==='dots')for(const u of [.25,.5,.75])for(const v of [.25,.5,.75])line([point(c,u-.025,v,.034),point(c,u+.025,v,.034)],color,{opacity:.9});
     }
     function label(c,text,selectedLabel=false){const node=document.createElement('span');node.className='terrain3d-label'+(selectedLabel?' selected':'');node.textContent=text;node.hidden=true;$('terrain3dLabels').append(node);const offset=selectedLabel&&probabilityMode!=='off'?1:after&&selectedLabel?.62:.25;labels.push({node,position:point(c,.5,.5,offset)});}
+    function updateRelations(){
+     relationOverlay.replaceChildren();relationPaths=[];
+     const settings=relationSettings,rel=relationships(selected,lookup),show=$('terrain3dMarkers').checked&&(data.metadata.predictionEnabled||data.metadata.relationsEnabled);
+     const visible=show&&settings.enabled;relationOverlay.style.display=visible?'':'none';
+     if(visible)for(const c of [...rel.higher,...rel.affected]){
+      const a=point(selected,.5,.5,settings.endpointHeight),b=point(c,.5,.5,settings.endpointHeight),mid=a.clone().lerp(b,.5);mid.y=Math.max(a.y,b.y)+settings.arcHeight;
+      const points=new T.QuadraticBezierCurve3(a,mid,b).getPoints(56),group=document.createElementNS(svgNS,'g');group.dataset.relation=String(relationPaths.length);relationOverlay.append(group);
+      relationPaths.push({points,group,runs:[]});
+     }
+     requestDraw();
+    }
+    function drawRelations(){
+     relationOverlay.setAttribute('viewBox',`0 0 ${width} ${heightPx}`);
+     const settings=relationSettings,direction=camera.getWorldDirection(new T.Vector3()).negate();
+     const hidden=p=>relationOccluded(p,direction,lookup,center,baseLevel,bounds,terrainCeiling);
+     for(const record of relationPaths){const {points,group}=record;
+      const projected=points.map(p=>p.clone().project(camera));
+      const visible=projected.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)&&Math.abs(p.z)<=1);
+      group.style.display=visible?'':'none';if(!visible)continue;
+      const screen=projected.map(p=>({x:(p.x+1)*width/2,y:(1-p.y)*heightPx/2})),spans=[];
+      if(settings.occludedFactor===1)spans.push({hidden:false,points:screen,offset:0});
+      else{
+       const states=points.map(hidden);let length=0,span={hidden:states[0],points:[screen[0]],offset:0};spans.push(span);
+       for(let i=1;i<points.length;i++){
+        const a=screen[i-1],b=screen[i],distance=Math.hypot(b.x-a.x,b.y-a.y);
+        if(states[i]!==states[i-1]){
+         let lo=0,hi=1;for(let j=0;j<8;j++){const mid=(lo+hi)/2;if(hidden(points[i-1].clone().lerp(points[i],mid))===states[i-1])lo=mid;else hi=mid;}
+         const fraction=(lo+hi)/2,boundary={x:a.x+(b.x-a.x)*fraction,y:a.y+(b.y-a.y)*fraction};span.points.push(boundary);
+         span={hidden:states[i],points:[boundary],offset:length+distance*fraction};spans.push(span);
+        }
+        span.points.push(b);length+=distance;
+       }
+      }
+      while(record.runs.length>spans.length)for(const node of record.runs.pop())node.remove();
+      for(let i=0;i<spans.length;i++){
+       const span=spans[i],path=span.points.map((p,j)=>(j?'L':'M')+p.x+','+p.y).join(' '),layers=settings.outline?[true,false]:[false];
+       if(!record.runs[i])record.runs[i]=layers.map(()=>{const node=document.createElementNS(svgNS,'path');group.append(node);return node;});
+       record.runs[i].forEach((node,j)=>{const outline=layers[j],factor=span.hidden?settings.occludedFactor:1;
+        node.setAttribute('d',path);node.setAttribute('fill','none');node.setAttribute('stroke',outline?settings.outlineColor:settings.color);node.setAttribute('stroke-width',settings.width+(outline?2*settings.outlineWidth:0));node.setAttribute('stroke-opacity',Math.max(0,Math.min(1,(outline?settings.outlineOpacity:settings.opacity)*factor)));node.setAttribute('stroke-linecap','round');node.setAttribute('stroke-linejoin','round');node.dataset.layer=outline?'outline':'line';node.dataset.occluded=String(span.hidden);
+        if(settings.dashed&&settings.dashLength+settings.dashGap>0){node.setAttribute('stroke-dasharray',settings.dashLength+' '+settings.dashGap);node.setAttribute('stroke-dashoffset',settings.dashOffset+span.offset);}else{node.removeAttribute('stroke-dasharray');node.removeAttribute('stroke-dashoffset');}
+       });
+      }
+     }
+    }
     function update(){
      if(disposed)return;cleanupGroup(marks);cleanupGroup(links);labels=[];$('terrain3dLabels').replaceChildren();
      if(!selected.canPlace)after=false;decor.visible=$('terrain3dDecorations').checked;
@@ -288,11 +406,11 @@
       for(const c of cells){const style=enabled&&riskStyles[riskCategory(c)];if(style)mark(c,style.color,style.alpha,style.pattern);else if(c.higher.length)mark(c,0x60b7f0,.31);}
       for(const c of rel.higher)mark(c,0x79e0b7,.42);
       if(rel.affected.length)mark(selected,0x79e0b7,.38);
-      for(const c of [...rel.higher,...rel.affected]){const a=point(selected,.5,.5,.08),b=point(c,.5,.5,.08),mid=a.clone().lerp(b,.5);mid.y=Math.max(a.y,b.y)+.65;line(new T.QuadraticBezierCurve3(a,mid,b).getPoints(28),0x92e8cd,{group:links,dashed:true,depthTest:false,opacity:.8});}
       for(const c of rel.higher.slice(0,3))label(c,_t`高格 (${c.x}, ${c.y}) · L${c.level}`);
      }
      line(perimeter(selected,.055,.01),0x8fffaf,{group:links,dashed:true,depthTest:false,opacity:.45});line(perimeter(selected,.06,.01),0x58f495,{group:links});
      if(after){mark(selected,selected.postLand===3?0xff77c6:0x79e0b7,.43);const g=geometry(new T.BoxGeometry(.27,.27,.27)),box=new T.Mesh(g,material({color:0xd9a85b}));box.position.copy(point(selected,.5,.5,.16));marks.add(box);const edges=geometry(new T.EdgesGeometry(g)),edge=new T.LineSegments(edges,new T.LineBasicMaterial({color:0x47311a}));materials.add(edge.material);edge.position.copy(box.position);marks.add(edge);}
+     updateRelations();
      const selectedRisk=riskStyles[riskCategory(selected)];
      label(selected,_t`选中 (${selected.x}, ${selected.y}) · L${selected.level}${enabled&&selectedRisk?' · '+selectedRisk.label:''}`,true);
      $('terrain3dTitle').textContent=_t`3D 地形 · (${selected.x}, ${selected.y})`;
@@ -316,18 +434,23 @@
     function setCamera(){const focus=target.clone().add(pan),distance=35;camera.position.set(focus.x+distance*Math.cos(pitch)*Math.sin(yaw),focus.y+distance*Math.sin(pitch),focus.z+distance*Math.cos(pitch)*Math.cos(yaw));camera.lookAt(focus);const half=viewHalfSize(data.radius,zoom,width,heightPx);camera.left=-half*width/heightPx;camera.right=half*width/heightPx;camera.top=half;camera.bottom=-half;camera.updateProjectionMatrix();camera.updateMatrixWorld();}
     function draw(){
      frame=0;if(disposed||!dialog.open)return;
-     const nextWidth=Math.max(1,stage.clientWidth),nextHeight=Math.max(1,stage.clientHeight);
-     // setSize clears the WebGL canvas. Resize only when needed and render in
-     // the same frame; ResizeObserver must never leave a cleared frame on screen.
-     if(width!==nextWidth||heightPx!==nextHeight){width=nextWidth;heightPx=nextHeight;renderer.setSize(width,heightPx,false);}
-     setCamera();probabilityLabels.visible=heightPx/(camera.top-camera.bottom)>=22;renderer.render(scene,camera);const placed=[];for(const l of labels){const p=l.position.clone().project(camera);l.node.hidden=Math.abs(p.x)>1.05||Math.abs(p.y)>1.05||Math.abs(p.z)>1;if(l.node.hidden)continue;const w=l.node.offsetWidth,h=l.node.offsetHeight,x=Math.max(w/2+5,Math.min(width-w/2-5,(p.x+1)*width/2));let y=Math.max(h+5,Math.min(heightPx-28,(1-p.y)*heightPx/2));for(const b of placed)if(x+w/2>b.left-4&&x-w/2<b.right+4&&y>b.top-4&&y-h<b.bottom+4)y=b.top-6;if(y<h+4)y=h+4;placed.push({left:x-w/2,right:x+w/2,top:y-h,bottom:y});l.node.style.left=x+'px';l.node.style.top=y+'px';}
+     const nextWidth=Math.max(1,stage.clientWidth),nextHeight=Math.max(1,stage.clientHeight),nextRatio=Math.min(devicePixelRatio||1,2);
+     if(width!==nextWidth||heightPx!==nextHeight||pixelRatio!==nextRatio){
+      width=nextWidth;heightPx=nextHeight;pixelRatio=nextRatio;renderer.setDrawingBufferSize(width,heightPx,pixelRatio);
+     }
+     setCamera();probabilityLabels.visible=heightPx/(camera.top-camera.bottom)>=22;renderer.render(scene,camera);drawRelations();const placed=[];for(const l of labels){const p=l.position.clone().project(camera);l.node.hidden=Math.abs(p.x)>1.05||Math.abs(p.y)>1.05||Math.abs(p.z)>1;if(l.node.hidden)continue;const w=l.node.offsetWidth,h=l.node.offsetHeight,x=Math.max(w/2+5,Math.min(width-w/2-5,(p.x+1)*width/2));let y=Math.max(h+5,Math.min(heightPx-28,(1-p.y)*heightPx/2));for(const b of placed)if(x+w/2>b.left-4&&x-w/2<b.right+4&&y>b.top-4&&y-h<b.bottom+4)y=b.top-6;if(y<h+4)y=h+4;placed.push({left:x-w/2,right:x+w/2,top:y-h,bottom:y});l.node.style.left=x+'px';l.node.style.top=y+'px';}
     }
     function requestDraw(){if(!frame&&!disposed)frame=requestAnimationFrame(draw);}
     function resize(){requestDraw();}
+    function watchResolution(){
+     const query=matchMedia(`(resolution: ${devicePixelRatio||1}dppx)`);
+     query.addEventListener('change',()=>{resize();watchResolution();},{once:true,signal:events.signal});
+    }
     function reset(){yaw=Math.PI/4;pitch=Math.PI/6;zoom=1;pan.set(0,0,0);requestDraw();}
     const pointers=new Map();let previous=null,travel=0;
     const gesture=()=>{const p=[...pointers.values()];return p.length?{x:p.reduce((n,p)=>n+p.x,0)/p.length,y:p.reduce((n,p)=>n+p.y,0)/p.length,n:p.length,d:p.length===2?Math.hypot(p[1].x-p[0].x,p[1].y-p[0].y):0}:null;};
     const listen=(name,fn,options={})=>canvas.addEventListener(name,fn,{...options,signal:events.signal});
+    listen('webglcontextrestored',requestDraw);
     listen('contextmenu',e=>e.preventDefault());
     listen('pointerdown',e=>{if(![0,2].includes(e.button))return;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});canvas.setPointerCapture(e.pointerId);previous=gesture();travel=pointers.size>1?100:0;canvas.classList.add('dragging');});
     listen('pointermove',e=>{if(!pointers.has(e.pointerId))return;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});const next=gesture();if(previous&&next.n===previous.n){const dx=next.x-previous.x,dy=next.y-previous.y;travel+=Math.abs(dx)+Math.abs(dy);if(next.n===2||e.shiftKey||e.buttons===2){const speed=(camera.right-camera.left)/width;pan.x-=dx*Math.cos(yaw)*speed;pan.z+=dx*Math.sin(yaw)*speed;pan.y+=dy*speed;}else {yaw-=dx*.008;pitch=Math.max(.16,Math.min(1.45,pitch+dy*.006));}if(next.n===2&&previous.d)zoom=Math.max(.45,Math.min(4,zoom*next.d/previous.d));requestDraw();}previous=next;});
@@ -335,11 +458,11 @@
     listen('pointerup',e=>release(e));listen('pointercancel',e=>release(e,true));
     listen('wheel',e=>{e.preventDefault();zoom=Math.max(.45,Math.min(4,zoom*Math.exp(-e.deltaY*.001)));requestDraw();},{passive:false});
     listen('keydown',e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){yaw+=(e.key==='ArrowLeft'?-1:1)*Math.PI/12;e.preventDefault();requestDraw();}else if(['ArrowUp','ArrowDown'].includes(e.key)){pitch=Math.max(.16,Math.min(1.45,pitch+(e.key==='ArrowUp'?.1:-.1)));e.preventDefault();requestDraw();}});
-    observer=new ResizeObserver(resize);observer.observe(stage);resize();
-    return {dispose,update,refreshProbability,reset,rotate(delta){yaw+=delta;requestDraw();},toggleCrate(){if(selected.canPlace){after=!after;update();}},select(c){if(lookup.has(key(c))&&key(c)!==key(selected))choose(lookup.get(key(c)),false);}};
+    observer=new ResizeObserver(resize);observer.observe(stage);watchResolution();resize();
+    return {dispose,update,redraw:requestDraw,updateRelations,refreshProbability,reset,rotate(delta){yaw+=delta;requestDraw();},toggleCrate(){if(selected.canPlace){after=!after;update();}},select(c){if(lookup.has(key(c))&&key(c)!==key(selected))choose(lookup.get(key(c)),false);}};
    }catch(error){dispose();throw error;}
   }
-  return {open:show,refresh(){if(dialog.open)view?.refreshProbability();},select(c){if(dialog.open)view?.select(c);},close(){if(dialog.open)dialog.close();},dispose:close};
+  return {open:show,relationSettings,redraw(){view?.redraw();},refreshRelations(){view?.updateRelations();},refresh(){if(dialog.open)view?.refreshProbability();},select(c){if(dialog.open)view?.select(c);},close(){if(dialog.open)dialog.close();},dispose:close};
  }
- const api={create,height,decorationSurface,bridgeFold,viewHalfSize,relationships,riskCategory,description,probabilityCells};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.CrateTerrain3D=api;
+ const api={create,height,decorationSurface,bridgeFold,viewHalfSize,relationships,riskCategory,description,probabilityCells,relationDefaults,relationOccluded};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.CrateTerrain3D=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

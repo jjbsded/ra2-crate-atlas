@@ -20,7 +20,7 @@ const stats=values=>{const sorted=values.slice().sort((a,b)=>a-b);return Object.
  await p.goto(base+(toy?'index.html':'maps.html'));if(toy)await p.waitForFunction(()=>window.CrateMapViewer?.state.data&&!CrateMapViewer.state.busy,null,{timeout:120000});
  await p.locator('#loadHeck').click();await p.locator('#officialMapSearch').fill('白令海峡');await p.locator('#officialMapMode').selectOption('standard');await p.locator('#officialMapList .official-map-row').first().click();await p.locator('#officialMapAnalysisVersion').selectOption('yr');await p.locator('#officialMapAnalyze').click();
  await p.waitForFunction(()=>window.CrateMapViewer?.state.data.metadata.filename==='xmp26s6.map'&&!CrateMapViewer.state.busy,null,{timeout:120000});
- await p.locator('#minimap').uncheck();await p.locator('#viewMode').click();
+ await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});await p.locator('#viewMode').click();
  await p.evaluate(()=>{const v=CrateMapViewer,s=v.state,r=s.data.rendering,a=v.area;s.scale=.88;s.x=a.x+a.w/2-r.width*s.scale/2;s.y=a.y+a.h/2-r.height*s.scale/2;buffPanQA.cacheDuringCalculation=0;buffPanQA.pendingProbe=setInterval(()=>{const f=v.buffExpectation.status;if(f.pending&&f.labelRaster?.pending)buffPanQA.cacheDuringCalculation++;},50);});
  await p.locator('#probabilityToggle').click();
  await p.waitForFunction(()=>CrateMapViewer.buffExpectation.status.rasterReady&&!CrateMapViewer.buffExpectation.status.pending,null,{timeout:120000});

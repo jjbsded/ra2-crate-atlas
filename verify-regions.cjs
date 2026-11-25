@@ -17,14 +17,27 @@ const changedColors=doc.regions.map(r=>({...r,color:'#ffffff'}));
 assert.notEqual(R.nextColor(changedColors),R.nextColor(doc.regions),'New colors must use actual custom colors.');
 const legacy=JSON.parse(R.encode(doc));delete legacy.defaultRegionCount;legacy.regions=legacy.regions.slice(0,6);legacy.regions[0].name='保留旧名称';legacy.regions[0].color='#123456';legacy.regions[0].cells=[R.key(cells[12])];
 const upgraded=R.decode(JSON.stringify(legacy),valid);
+const nearLimit=R.fromJSON({...legacy,next:9999999},valid);
+assert.equal(nearLimit.regions.length,12);
+assert(nearLimit.regions.some(r=>r.id==='r9999999'));
+const added=R.appendRegion(nearLimit);
+assert.equal(new Set(nearLimit.regions.map(r=>r.id)).size,nearLimit.regions.length);
+assert(R.decode(R.encode(nearLimit),valid).regions.some(r=>r.id===added.id));
+const pastLimit=R.toJSON(nearLimit);pastLimit.regions[0].id=pastLimit.active='r10000000';
+assert.equal(R.fromJSON(pastLimit,valid).active,'r10000000');
 assert.equal(upgraded.regions.length,12);assert.equal(upgraded.regions[0].name,'保留旧名称');assert.equal(upgraded.regions[0].color,'#123456');assert.equal(upgraded.regions[0].cells.size,1);
+const backup=R.toJSON(upgraded),info={},oldWithExcluded=structuredClone(legacy);
+oldWithExcluded.regions[0].cells.push(-3,'12',oldWithExcluded.regions[0].cells[0]);
+assert.deepEqual(R.fromJSON(oldWithExcluded,valid,info),upgraded);assert.deepEqual(info,{excluded:2,needsSave:true});
+assert.deepEqual(R.fromJSON(backup,valid,info),upgraded);assert.deepEqual(info,{excluded:0,needsSave:false});
+assert.deepEqual(backup,JSON.parse(R.encode(upgraded)));assert.throws(()=>R.fromJSON(JSON.stringify(backup),valid));
 upgraded.regions.pop();assert.equal(R.decode(R.encode(upgraded),valid).regions.length,11,'Do not resurrect intentionally deleted regions.');
 const a=pt(3,5),b=pt(8,9),game=R.selected(cells,'box-game',a,b);
 assert.equal(game.length,30);
 assert.deepEqual(R.selected(cells,'box-game',b,a),game);
 assert.equal(R.selected(cells,'brush-game',pt(10,10),pt(10,10),1,1).length,1);
 for(let w=1;w<=10;w++)for(let h=1;h<=10;h++)assert.equal(R.selected(cells,'brush-game',pt(10,10),pt(10,10),w,h).length,w*h);
-for(const tool of ['brush-screen','brush-game','brush-circle','brush-ellipse']){
+for(const tool of ['brush-screen','brush-game','brush-ellipse']){
  const swept=new Set(R.selected(cells,tool,pt(3,3),pt(17,17),3,3));
  for(let i=3;i<=17;i++)assert.ok(swept.has(R.key({x:i,y:i})),`${tool}: skipped cell on long stroke`);
 }
@@ -32,14 +45,14 @@ for(const tool of ['brush-screen','brush-game','brush-circle','brush-ellipse']){
 const raised={x:10,y:10,px:0,py:150},screenA={x:-5,y:145},screenB={x:5,y:155};
 assert.ok(R.hit(raised,'box-screen',screenA,screenB));
 assert.ok(!R.hit({...raised,py:300},'box-screen',screenA,screenB));
-assert.ok(!R.hit({px:31,py:0},'brush-circle',{x:0,y:0},{x:0,y:0},1,1));
+assert.ok(!R.hit({px:31,py:0},'brush-ellipse',{x:0,y:0},{x:0,y:0},1,1));
 assert.ok(R.hit({px:29,py:0},'brush-ellipse',{x:0,y:0},{x:0,y:0},1));
 assert.ok(R.hit({px:0,py:14},'brush-ellipse',{x:0,y:0},{x:0,y:0},1));
 assert.ok(!R.hit({px:0,py:16},'brush-ellipse',{x:0,y:0},{x:0,y:0},1));
 assert.ok(R.hit({px:30,py:15},'brush-ellipse',{x:0,y:0},{x:60,y:30},1),'Swept ellipse includes its diagonal centerline.');
 // Indexed selection must preserve the exact old cell set AND drawing order.
 const selectionIndex=R.createSelectionIndex(cells);
-for(const tool of ['box-screen','box-game','brush-screen','brush-game','brush-circle','brush-ellipse'])for(let i=0;i<90;i++){
+for(const tool of ['box-screen','box-game','brush-screen','brush-game','brush-ellipse'])for(let i=0;i<90;i++){
  const from=pt(i%23-1,(i*7)%23-1),to=pt((i*11)%23-1,(i*13)%23-1),w=i%9+1,h=i%6+1;
  assert.deepEqual(selectionIndex.selected(tool,from,to,w,h),R.selected(cells,tool,from,to,w,h));
 }

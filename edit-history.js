@@ -7,10 +7,15 @@
   const status=()=>({canUndo:!running&&allowed(past.at(-1)),canRedo:!running&&allowed(future.at(-1)),undoLabel:past.at(-1)?.label||'',redoLabel:future.at(-1)?.label||'',busy:running});
   function refresh(){const value=status(),key=JSON.stringify(value);if(key===last)return;last=key;for(const fn of listeners)fn(value);}
   function clear(channel){past=past.filter(e=>e.channel!==channel);future=future.filter(e=>e.channel!==channel);refresh();}
-  function record(channel,label){
+  function record(channel,label,{initial=false}={}){
    const owner=channels.get(channel);if(!owner)throw Error('Unknown history channel: '+channel);
-   future=[];for(const value of channels.values())value.clearRedo?.();
-   past.push({channel,label});
+   const entry={channel,label};
+   // An opening partition belongs before any user edits made while it calculated.
+   if(initial)past.unshift(entry);
+   else{
+    future=[];for(const value of channels.values())value.clearRedo?.();
+    past.push(entry);
+   }
    let count=0;for(let i=past.length-1;i>=0;i--)if(past[i].channel===channel&&++count>(owner.limit||limit))past.splice(i,1);
    if(past.length>limit)past.splice(0,past.length-limit);refresh();
   }

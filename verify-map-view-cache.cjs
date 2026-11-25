@@ -79,5 +79,27 @@ const {createCanvas,loadImage}=require('@napi-rs/canvas'),M=require('./map-rende
   assert.equal(cache.render(cb,state,area,display,opts).cacheRebuilt,false,'Fractional gesture frames reuse the raster');
   opts.navigation=false;check('DPR persistent settled frame',false);
  }
- console.log('PASS: cached pixels, visible counts, top-layer labels/selection, panning and cache invalidation.');
+ state.liveEditing=false;state.data={...state.data,metadata:{...state.data.metadata,liveComputed:true}};opts.navigation=false;panOrigin=null;cache.clear();
+ check('Toy split layers',true);
+ state.data={...state.data,rendering:{...state.data.rendering}};check('Toy compatible completed report',false);
+ state.overlayDirty=[[focus.px-30,focus.py-15,60,30]];check('Toy local probability repaint',false);
+ const muted={...display,meetsThreshold:()=>false};
+ const switched=cache.render(cb,state,area,muted,opts);
+ assert(switched.globalOverlay,'A new probability policy on the same report repaints the live overlay');
+ assert.equal(switched.colored,M.render(ca,state,area,muted,opts).colored,'Visible counts follow the displayed policy');
+ const restored=cache.render(cb,state,area,display,opts);
+ assert(restored.globalOverlay,'Switching back also repaints');
+ const mutable=createCanvas(state.image.width,state.image.height),brush=mutable.getContext('2d');
+ brush.drawImage(state.image,0,0);state.image=mutable;opts.objects=false;
+ for(const live of [false,true]){
+  state.data={...state.data,metadata:{...state.data.metadata,liveComputed:live}};state.liveEditing=live;
+  cache.clear();check('mutable artwork baseline',true);
+  brush.fillStyle=live?'#ff0033':'#0066ff';brush.fillRect(focus.px-250,focus.py-250,500,500);
+  state.artworkRevision++;state.artworkDirty=null;
+  check('new artwork revision after dirty rectangles have been consumed',!live);
+ }
+ state.liveEditing=false;
+ state.image=await loadImage(path.join(dir,data.rendering.image));check('Toy replaced full artwork',true);
+ state.data={...state.data,metadata:{...state.data.metadata,sourceSha256:'another-map'},rendering:{...state.data.rendering}};check('Toy different map',true);
+ console.log('PASS: cached pixels, visible counts, top-layer labels/selection, panning, Toy local/report commits and cache invalidation.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -27,6 +27,7 @@ class ModuleChecks(unittest.TestCase):
             ('simulation-ui.js', 'region-statistics.js'),
             ('simulation-ui.js', 'resource-ui.js'),
             ('simulation-publication.js', 'transfer-origins.js'),
+            ('simulation-publication.js', 'probability-display.js'),
             ('buff-expectation-ui.js', 'realmap-ui.js'),
         }
         for name, symbols in references.items():

@@ -4,6 +4,7 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import unittest
+import importlib.util
 
 ROOT = Path(__file__).resolve().parent
 
@@ -75,11 +76,46 @@ class DemoChecks(unittest.TestCase):
             page = Page((ROOT/name).read_text('utf8'))
             links = [link for link in page.links if link.get('href') == 'cliff-demo.html']
             self.assertEqual(len(links), 1)
-            self.assertEqual(links[0].get('target'), '_blank')
-            self.assertIn('noopener', links[0].get('rel', ''))
+            self.assertEqual(links[0].get('data-page'), 'cliff')
+            self.assertIn('page-tab',links[0].get('class',''))
         page = Page((ROOT/'cliff-demo.html').read_text('utf8'))
         self.assertEqual(len(page.ids), len(set(page.ids)))
         self.assertLess(page.scripts.index('terrain3d.js'), page.scripts.index('cliff-demo.js'))
+
+    def test_stock_variants_and_saved_geometry(self):
+        import base64,io
+        from PIL import Image
+        from realmap_resources import resources
+        from realmap_terrain_variants import TerrainVariants,geometry
+        from realmap_sprites import palette,tile_parts
+        from realmap_3d import top_texture
+        spec=importlib.util.spec_from_file_location('cliff_assets',ROOT/'build-cliff-demo.py')
+        builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
+        res=resources('yr');theater=res.theater('SNOW');variants=TerrainVariants(res,theater)
+        actual=self.bundle['artwork']
+        self.assertEqual(actual['paletteSha256'],hashlib.sha256(theater['palette']).hexdigest())
+        for record in actual['files']:
+            raw=res.get(theater['tilemix'],record['file'])
+            self.assertEqual(record['sha256'],hashlib.sha256(raw).hexdigest())
+        single=self.bundle['single'];textures=self.bundle['real']['textures']
+        ordinary=[c for c in single['cells'] if c['level']!=6 and (c['x'],c['y'])!=(99,105)]
+        self.assertEqual(len({c['texture'] for c in ordinary}),8)
+        peak=next(c for c in single['cells'] if c['level']==6)
+        original=next(c for c in self.bundle['real']['cells'] if (c['x'],c['y'])==(peak['x'],peak['y']))
+        self.assertTrue(original['file'].startswith('cliff'))
+        self.assertEqual(peak['texture'],original['texture'])
+        for c in ordinary:
+            visual=dict(c,file='clear01.sno',subTile=0)
+            selected=variants.file(visual)
+            self.assertEqual(geometry(variants.raws[selected]),geometry(variants.raws['clear01.sno']))
+            expected=top_texture(tile_parts(variants.raws[selected],0,palette(theater['palette'])),[0]*4)
+            image=Image.open(io.BytesIO(base64.b64decode(textures[c['texture']].split(',',1)[1])))
+            self.assertEqual(image.tobytes(),expected.tobytes())
+        baseline=ROOT/'output/cliff-art-qa/before.json'
+        if baseline.exists():
+            old=json.loads(baseline.read_text('utf8'))
+            for name in ('real','single'):
+                self.assertEqual(builder.invariant(old[name]),builder.invariant(self.bundle[name]),name)
 
 
 if __name__ == '__main__':

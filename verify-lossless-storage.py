@@ -23,6 +23,21 @@ if REAL_MAP:
 
 
 class StorageChecks(unittest.TestCase):
+    def test_compression_cannot_replace_a_newer_publication(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as temp:
+            path = Path(temp)/'probability.json'
+            storage.write_report(path, {'generation': 1}, compressed=False)
+            compress = gzip.compress
+            def publish_while_compressing(*args, **kwargs):
+                storage.write_report(path, {'generation': 2}, compressed=False)
+                return compress(*args, **kwargs)
+            with patch.object(storage.gzip, 'compress', publish_while_compressing):
+                storage.compress_downloads(path.parent)
+            self.assertEqual(storage.read_json(path), {'generation': 2})
+            storage.compress_downloads(path.parent)
+            self.assertTrue(storage.storage_path(path).name.endswith('.gz'))
+            self.assertEqual(storage.read_json(path), {'generation': 2})
+
     @unittest.skipUnless(REAL_MAP, 'Pass --real-map for full renderer parity')
     def test_real_map_probabilities_png_webp_and_cached_copy(self):
         from official_maps import select

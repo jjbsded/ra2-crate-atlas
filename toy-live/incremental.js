@@ -45,35 +45,38 @@
  function request(r){return new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
  function complete(tx){return new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Cache transaction aborted'));tx.onerror=()=>{};});}
  async function open(){if(!root.indexedDB)return null;const r=indexedDB.open('crate-incremental-probability-v1',1);r.onupgradeneeded=()=>{r.result.createObjectStore('states',{keyPath:'key'});r.result.createObjectStore('blocks',{keyPath:'key'});};const db=await request(r);db.onversionchange=()=>db.close();return db;}
- async function restore(db,key){if(!db)return null;const tx=db.transaction(['states','blocks']),done=complete(tx),headerRequest=request(tx.objectStore('states').get(key)),blocksRequest=request(tx.objectStore('blocks').getAll(IDBKeyRange.bound(key+':',key+':\uffff'))),[header,blocks]=await Promise.all([headerRequest,blocksRequest]);await done;if(!header)return null;
+ async function restore(db,key){if(!db)return null;const tx=db.transaction(['states','blocks']),done=complete(tx),headerRequest=request(tx.objectStore('states').get(key)),blocksRequest=request(tx.objectStore('blocks').getAll(IDBKeyRange.bound(key+':',key+':\uffff'))),[header,blocks]=await Promise.all([headerRequest,blocksRequest,done]);if(!header)return null;
   if(header.checksum!==checksum(header.grid,header.statuses)||!Number.isInteger(header.maximum)||header.maximum<1||header.maximum>510)throw Error('Invalid probability cache header');
   const N=header.maximum**2,snapshot={counts:new Uint8Array(N),radii:new Uint8Array(N),picks:new Uint32Array(N*24)};if(blocks.length!==Math.ceil(N/BLOCK))throw Error('Incomplete probability cache');
   const seen=new Set();for(const block of blocks){const start=block.index*BLOCK,size=Math.min(BLOCK,N-start);if(!Number.isInteger(block.index)||start<0||size<=0||seen.has(block.index)||block.counts.length!==size||block.radii.length!==size||block.picks.length!==size*24||block.checksum!==checksum(block.counts,block.radii,block.picks))throw Error('Invalid probability cache block');seen.add(block.index);snapshot.counts.set(block.counts,start);snapshot.radii.set(block.radii,start);snapshot.picks.set(block.picks,start*24);}
   const value=new Store(header.maximum,header.grid,header.statuses,null,snapshot);value.revision=header.revision;return value;
  }
- async function save(db,key,value,changedRows){if(!db)return false;const tx=db.transaction(['states','blocks'],'readwrite'),done=complete(tx),states=tx.objectStore('states'),blocks=tx.objectStore('blocks');
+ async function save(db,key,value,changedRows){if(!db)return false;const revision=crypto.randomUUID(),tx=db.transaction(['states','blocks'],'readwrite'),done=complete(tx),states=tx.objectStore('states'),blocks=tx.objectStore('blocks');
   // Re-read revision inside this transaction: another tab may have written a
   // different layout. In that case write every block, not an incompatible delta.
-  const r=states.get(key);r.onsuccess=()=>{const all=r.result?.revision!==value.revision||!changedRows,indices=all?Array.from({length:Math.ceil(value.counts.length/BLOCK)},(_,i)=>i):[...new Set(changedRows.map(i=>Math.floor(i/BLOCK)))];
+  const r=states.get(key);r.onsuccess=()=>{const all=!r.result||r.result.revision!==value.revision||!changedRows,indices=all?Array.from({length:Math.ceil(value.counts.length/BLOCK)},(_,i)=>i):[...new Set(changedRows.map(i=>Math.floor(i/BLOCK)))];
    if(all)blocks.delete(IDBKeyRange.bound(key+':',key+':\uffff'));
    for(const index of indices){const start=index*BLOCK,end=Math.min(start+BLOCK,value.counts.length),counts=value.counts.slice(start,end),radii=value.radii.slice(start,end),picks=value.picks.slice(start*24,end*24);blocks.put({key:key+':'+index,index,counts,radii,picks,checksum:checksum(counts,radii,picks)});}
-   value.revision=crypto.randomUUID();states.put({key,revision:value.revision,maximum:value.maximum,grid:value.grid,statuses:value.statuses,used:Date.now(),checksum:checksum(value.grid,value.statuses)});
-   const list=states.getAll();list.onsuccess=()=>{for(const old of list.result.sort((a,b)=>b.used-a.used).slice(4)){states.delete(old.key);blocks.delete(IDBKeyRange.bound(old.key+':',old.key+':\uffff'));}};
-  };await done;return true;
+   states.put({key,revision,maximum:value.maximum,grid:value.grid,statuses:value.statuses,used:Date.now(),checksum:checksum(value.grid,value.statuses)});
+   const count=states.count();count.onsuccess=()=>{
+    if(count.result<=4)return;
+    const list=states.getAll();list.onsuccess=()=>{for(const old of list.result.sort((a,b)=>b.used-a.used).slice(4)){states.delete(old.key);blocks.delete(IDBKeyRange.bound(old.key+':',old.key+':\uffff'));}};
+   };
+  };await done;value.revision=revision;return true;
  }
  async function cached(key,grid,cells,maximum,progress,{force=false,kind='current'}={}){
   const started=performance.now();key=JSON.stringify([S.MODEL,root.location?.href||'test',key,kind]);let value=force?null:memory.get(key),source=value?'memory':'built',db=null;
   const statuses=new Uint8Array(262144);for(const c of cells)statuses[c.y*512+c.x]=c.status==='crate'?1:c.status==='ghost'?2:0;
   try{db=await open();if(!value&&!force){value=await restore(db,key);if(value)source='disk';}}catch{source=value?'memory':'built';}
-  let stats,changedRows=null;
+  let stats,changedRows=null;const previousToken=value?.token;
   try{
    if(value){({stats,changedRows}=value.update(grid,statuses));}
    else{value=new Store(maximum,grid,statuses,S.search(grid,maximum,progress));stats={changedInputCells:0,searchedOrigins:maximum**2,changedSearchRecords:maximum**2,touchedDestinations:value.terms.size,totalOrigins:maximum**2};}
-   const calculated=kind==='current'?value.calculate(progress):null;let persisted=false;
+   const dirty=value.dirty&&[...value.dirty],calculated=kind==='current'?value.calculate(progress):null;value.token={};let persisted=false;
    try{persisted=await save(db,key,value,changedRows);}catch{/* Quota/private mode cannot disable editing. */}
    memory.delete(key);memory.set(key,value);while(memory.size>4)memory.delete(memory.keys().next().value);
    Object.assign(stats,{source:force?'forced-full':source,persisted,coefficientsReused:!!value.kernel.coefficientsReused,evaluatedDestinations:value.kernel.evaluatedDestinations||0,seconds:(performance.now()-started)/1000});
-   return{binary:value.export(),calculated,stats};
+   return{binary:value.export(),calculated,stats,previousToken,token:value.token,changedDestinations:value.kernel.coefficientsReused?dirty:null};
   }catch(error){memory.delete(key);throw error;}finally{db?.close();}
  }
  const api={Store,searchOne,cached,restore,save,open,clearMemory:()=>memory.clear()};root.CrateIncrementalProbability=api;if(typeof module!=='undefined')module.exports=api;

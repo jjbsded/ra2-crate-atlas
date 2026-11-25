@@ -4,9 +4,8 @@
  const $=id=>document.getElementById(id),t=s=>CrateI18n.t(s),maps=!!$('map'),original=!!CrateWebConfig.originalArt;
  document.body.classList.add('toy');
  for(const link of document.querySelectorAll('a[data-doc-en]')){link.href='about.html';link.removeAttribute('data-doc-en');}
- const nav=document.querySelector('.page-links'),help=document.createElement('a');help.href='about.html';help.textContent=t('网页版说明');nav?.prepend(help);
  if(maps){
-  document.title=document.querySelector('h1').textContent=t('红警2地图箱子概率计算器');
+  document.title=document.querySelector('h1').textContent=t('红警2地图箱子概率计算器·Toy简略版(建议使用电脑端)');
   document.querySelector('.app-header .eyebrow').hidden=true;document.querySelector('.app-header p').hidden=true;
   $('version').value='yr';
   for(const selector of ['#dropzone .file-label','#dropzone>div','#dropzone>label','#resourcesOpen','#resourceSummary'])document.querySelector(selector)?.setAttribute('hidden','');
@@ -26,9 +25,7 @@
    wrapper.id=id;wrapper.className='toy-3d-panel';wrapper.open=!compact3d;summary.textContent=t(label);content.before(wrapper);wrapper.append(summary,content);
   }
   document.querySelector('.terrain3d-header').after($('terrain3dError'));
-  $('reanalyzeResources').parentElement.hidden=true;
   $('officialMapAnalyze').textContent=t('打开地图');
-  document.querySelector('.official-maps-note').textContent=t('此列表仅含网页版已预计算的地图，并非完整官方地图目录。');
   CrateMapPlatform.catalog().then(data=>{
    if(data.scope?.completeModes&&data.scope.modes.length===2&&data.scope.modes.includes('standard')&&data.scope.modes.includes('teamgame'))document.querySelector('.official-maps-note').textContent=t('本版收录全部作战和小队联盟官方地图；其他模式未收录。');
    if(data.artwork?.compact){
@@ -46,23 +43,18 @@
     }
    }
   }).catch(()=>{});
-  $('mapInteractionHint').textContent=t('单指拖动平移，轻点选格；双指缩放。编辑区域时可切换移动／画笔，双指始终移动缩放。');
+  $('mapInteractionHint').textContent=t('单指拖动平移，轻点选格；双指缩放。');
   const toolbar=document.querySelector('.canvas-tools'),settings=document.createElement('details'),summary=document.createElement('summary');settings.id='toyDisplaySettings';summary.textContent=t('图层与显示设置');settings.append(summary);settings.open=!matchMedia('(max-width:760px), (pointer: coarse) and (max-width:1100px), (orientation:landscape) and (max-height:600px) and (max-width:1200px)').matches;
   const children=[...$('workspace').children],start=children.indexOf($('probabilityNote')),end=children.indexOf(toolbar);
   toolbar.before(settings);for(const child of children.slice(start,end))settings.append(child);
-  const navigator=document.createElement('button');navigator.type='button';navigator.id='webNavigator';navigator.textContent=t('地图导航');navigator.onclick=()=>{$('minimap').click();};$('fullscreen').before(navigator);
-  $('minimap').addEventListener('change',()=>navigator.setAttribute('aria-pressed',String($('minimap').checked)));
   if(matchMedia('(pointer: coarse)').matches)$('minimap').checked=false;
-  navigator.setAttribute('aria-pressed',String($('minimap').checked));
  }else{
-  document.title=t(original?'概率演示 · 轻量网页版（非完整版）':'概率演示 · 低清简化版（非完整版）')+' · Crate Atlas';
-  document.querySelector('h1').textContent=t(original?'概率演示 · 轻量网页版（非完整版）':'概率演示 · 低清简化版（非完整版）');
+  document.title=t('箱子生成演示·Toy简略版(建议使用电脑端)');
+  document.querySelector('h1').textContent=t('箱子生成演示');
   $('exportAll').hidden=$('exportCurrent').hidden=true;
-  $('exportStatus').textContent=t('轻量网页版只读取预计算地图；自定义地图、Mod 和视频导出请使用本地完整版。');
+  $('exportStatus').textContent='';
   const info=$('exportAll').parentElement.nextElementSibling;if(info?.tagName==='P')info.hidden=true;
-  document.querySelector('.page-switch strong').textContent=t('官方地图概率图集');
-  document.querySelector('.page-switch').setAttribute('aria-label',t('官方地图概率图集'));
  }
- document.querySelector('footer').hidden=true;
+ document.querySelector('footer').hidden=false;
 })();
 

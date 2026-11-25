@@ -34,11 +34,12 @@
   function render(region,overview,opacity=applied.get(region.id)??transparency){
    const state=getState(),doc=getDocument(),settings=getSettings(),geometry=getGeometry(region);
    const source=settings.objects&&state.objectImage?state.objectImage:state.image;
-   const size=settings.size||{width:1,height:1},width=216*size.width,height=121.5*size.height;
+   const size=settings.size||{width:1,height:1},width=270*size.width,height=151.875*size.height;
    const density=Math.max(1,Math.min(3,root.devicePixelRatio||1));
    const starts=root.CratePlayerStarts?.positions(state)||[];
    const focusPlayers=R.playersForRegion(doc,region,starts);
-   const key=[geometry.revision,region.color,region.id===doc.active,opacity,settings.players,settings.playerStylesKey,density,focusPlayers.join(',')].join('|');
+   const artworkRevision=state.artworkRevision;
+   const key=[artworkRevision,geometry.revision,region.color,region.id===doc.active,opacity,settings.players,settings.playerStylesKey,settings.borders,density,focusPlayers.join(',')].join('|');
    let entry=cache.get(region);
    if(!entry||entry.key!==key||entry.source!==source){entry={key,source,images:[]};cache.set(region,entry);}
    const index=Number(overview),sizeKey=size.width+','+size.height;
@@ -78,7 +79,8 @@
     // Keep this canvas stable while exact source-pixel compositing runs away
     // from pointer/scroll handlers. Obsolete map, geometry or style work cannot
     // publish into a newer thumbnail.
-    const valid=()=>cache.get(region)===entry&&entry.images[index]===canvas&&getDocument()===doc&&getState()===state;
+    const valid=()=>cache.get(region)===entry&&entry.images[index]===canvas&&getDocument()===doc&&getState()===state&&state.artworkRevision===artworkRevision&&
+     (settings.objects&&state.objectImage?state.objectImage:state.image)===source;
     pendingImages++;
     canvas.regionReady=Promise.resolve(pending).then(image=>{if(valid())finish(image);},error=>{
      if(error.name!=='AbortError'&&valid())finish(null);

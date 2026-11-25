@@ -17,9 +17,9 @@ const base=process.env.SIM_BASE,toy=process.env.SIM_EDITION==='toy',qa=path.reso
   assert.match(await page.locator('#simulationPlaceTab').getAttribute('title'),approximate?/近似/:/模拟放置/);
   if(toy&&name==='stock')assert.deepEqual(await page.evaluate(()=>CrateMapViewer.state.data.rendering.hybrid.missing.filter(s=>/TREE(29|3[0-5])/.test(s))),[]);
   await page.locator('#simulationPlaceTab').click();await page.waitForFunction(()=>CrateMapViewer.simulation.model&&!document.getElementById('simulationPanel').hidden);
-  assert.equal(await page.locator('#simulationUndo').evaluate(el=>getComputedStyle(el).cursor),'not-allowed');
+  assert.equal(await page.locator('#editUndo').evaluate(el=>getComputedStyle(el).cursor),'not-allowed');
   await page.evaluate(()=>{const m=CrateMapViewer.simulation.model,c=m.source.cells.find(c=>m.placement('MTNK',c.x,c.y).allowed);if(!c||!m.place('MTNK',c.x,c.y))throw Error('No valid placement');window.testPoint=[c.x,c.y];});
-  await page.locator('#recompute').click();
+  await page.evaluate(()=>{void CrateMapViewer.simulation.recompute();});
   assert.equal(await page.locator('#simulationPlaceTab').evaluate(el=>getComputedStyle(el).cursor),'wait');
   assert.match(await page.locator('#simulationPlaceTab').getAttribute('title'),/正在/);
   await wait(()=>CrateMapViewer.state.data.metadata.simulationPlan?.placements.length===1&&!CrateMapViewer.state.busy);
@@ -27,9 +27,9 @@ const base=process.env.SIM_BASE,toy=process.env.SIM_EDITION==='toy',qa=path.reso
   assert(await page.evaluate(()=>CrateMapViewer.state.lookup.get(testPoint.join(',')).occupied));
   await page.locator('#simulationConsider').click();await wait(()=>!CrateMapViewer.simulation.considered);
   assert(!(await page.evaluate(()=>CrateMapViewer.state.lookup.get(testPoint.join(',')).occupied)));
-  await page.locator('#recompute').click();await ready();assert.equal(await page.evaluate(()=>!!CrateMapViewer.state.data.metadata.approximate),approximate);
+  await page.evaluate(()=>{void CrateMapViewer.simulation.recompute();});await ready();assert.equal(await page.evaluate(()=>!!CrateMapViewer.state.data.metadata.approximate),approximate);
   await page.locator('#simulationConsider').click();await wait(()=>CrateMapViewer.simulation.considered&&CrateMapViewer.state.lookup.get(testPoint.join(',')).occupied);
-  await page.locator('#simulationUndo').click();await wait(()=>!CrateMapViewer.simulation.model.count&&!CrateMapViewer.state.busy);
+  await page.locator('#editUndo').click();await wait(()=>!CrateMapViewer.simulation.model.count&&!CrateMapViewer.state.busy);
   assert.equal(await page.evaluate(()=>!!CrateMapViewer.state.data.metadata.approximate),approximate);
   await page.screenshot({path:path.join(qa,(toy?'toy':'full')+'-'+name+'.png')});
   console.log('PASS',toy?'toy':'full',name,'enabled/cursor/title/place/recompute/toggle/undo');

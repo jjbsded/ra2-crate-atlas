@@ -20,8 +20,8 @@ assert.deepEqual(a.exactFraction(synthetic.cells[0]),{numerator:'1',denominator:
 assert.equal(a.showLabel(synthetic.cells[0]),false);assert.equal(a.showLabel(synthetic.cells[0],true),true);
 assert.equal(a.showLabel(synthetic.cells[1]),true);assert.equal(a.showLabel(synthetic.cells[2],true),false);
 assert.equal(a.meetsThreshold(synthetic.cells[0],1),true);assert.equal(a.meetsThreshold(synthetic.cells[0],1.000000000000001),false);
-assert.equal(a.meetsThreshold(synthetic.cells[1],.8333333333333333),true);
-assert.equal(a.meetsThreshold(synthetic.cells[1],.8333333333333334),false);
+assert.equal(a.meetsThreshold(synthetic.cells[1],.8),true);
+assert.equal(a.meetsThreshold(synthetic.cells[1],.8001),false);
 // Rounded 1.0x is not exact 1x. Never hide it or apply baseline alpha.
 const rounding={probability:{exact:{denominator:'10000',coefficients:[{n:1,r:0,numerator:'100'},{n:2,r:0,numerator:'1'},{n:2,r:1,numerator:'99'}]}},cells:[{terms:[[0,1],[1,1]]}]};
 const rv=D.map(rounding),rc=rounding.cells[0];assert.equal(rv.get(rc).multiplier.toFixed(1),'1.0');assert(!rv.get(rc).isBaseline);assert(rv.showLabel(rc));
@@ -57,10 +57,10 @@ const baselineCells=map.cells.filter(c=>v.get(c).isBaseline);assert.equal(baseli
 const positives=map.cells.filter(c=>v.get(c).numerator>0n);assert.equal(Math.min(...positives.map(c=>v.get(c).multiplier)),1);
 for(const c of map.cells){
  close(v.get(c).multiplier*v.baselineProbability,c.probability);
- assert.equal(v.meetsThreshold(c,1),v.get(c).numerator>=v.baselineNumerator);
- assert.equal(v.meetsThreshold(c,1.1),v.get(c).numerator*10n>=v.baselineNumerator*11n);
+ assert.equal(v.meetsThreshold(c,1),(v.get(c).numerator*20n+v.baselineNumerator)/(2n*v.baselineNumerator)>=10n);
+ assert.equal(v.meetsThreshold(c,1.1),(v.get(c).numerator*20n+v.baselineNumerator)/(2n*v.baselineNumerator)>=11n);
 }
 assert(fs.readFileSync(mapFile).equals(raw));assert.equal(map.markers.length,13);
 fs.mkdirSync('output/relative-verification',{recursive:true});
-fs.writeFileSync('output/relative-verification/verification.json',JSON.stringify({passed:true,checks:['exact ratio with correlated frames','exact threshold above/below 1','rounded baseline is not exact baseline','sqrt transparency endpoints','zero and threshold hiding','four demo worlds with single-attempt probabilities','fixed frame direct-hit normalization','all blocked map','original result not mutated','all 19690 Heck cells preserve final probability ratios'],heck:{baselineCells:baselineCells.length,oldBaseline:baselineCells[0].multiplier,maxRelative:v.maxMultiplier},results},null,2));
+fs.writeFileSync('output/relative-verification/verification.json',JSON.stringify({passed:true,checks:['exact ratio with correlated frames','threshold uses the displayed tenth','rounded baseline is not exact baseline','sqrt transparency endpoints','zero and threshold hiding','four demo worlds with single-attempt probabilities','fixed frame direct-hit normalization','all blocked map','original result not mutated','all 19690 Heck cells preserve final probability ratios'],heck:{baselineCells:baselineCells.length,oldBaseline:baselineCells[0].multiplier,maxRelative:v.maxMultiplier},results},null,2));
 console.log(`PASS: relative display; ${baselineCells.length} exact baseline cells; max ${v.maxMultiplier}.`);

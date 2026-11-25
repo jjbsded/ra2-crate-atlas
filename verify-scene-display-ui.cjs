@@ -16,7 +16,7 @@ const toy=process.env.SIM_EDITION==='toy',english=process.env.UI_LANG==='en',edi
  const scene=p.locator('#sceneToggle');assert.equal(await scene.getAttribute('data-mode'),'all');assert.equal(await scene.textContent(),english?'Scene: On':'场景:开');
  const rects=[];for(let i=0;i<4;i++){await p.locator('#probabilityToggle').click();rects.push(await p.locator('#probabilityToggle').evaluate(e=>{const text=document.createRange();text.selectNodeContents(e);const style=getComputedStyle(e);return {width:e.getBoundingClientRect().width,text:text.getBoundingClientRect().width,inner:e.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)};}));}
  assert(rects.every(r=>r.width===rects[0].width&&r.text<=r.inner+.1),JSON.stringify(rects));assert(rects[0].width<(english?240:227),'View button is narrower but still fixed');
- await p.locator('#viewMode').click();await p.locator('#minimap').uncheck();
+ await p.locator('#viewMode').click();await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});
  const fixtures=await p.evaluate(()=>{
   const v=CrateMapViewer,m=v.simulation.model,other=[m.choices.find(c=>c.category==='STRUCTURES'&&!c.water),m.choices.find(c=>c.tree),m.choices.find(c=>c.ore)].filter(Boolean),types=['MTNK','HYD','YHVR',...other.map(c=>c.type)],placed=[];
   m.beginPlacement();for(const type of types){const cell=m.source.cells.find(c=>m.placement(type,c.x,c.y).allowed);if(!cell||!m.appendPlacement(type,cell.x,cell.y,{}))throw Error('No legal scene fixture for '+type);placed.push({type,x:cell.x,y:cell.y});}m.endPlacement();

@@ -17,6 +17,7 @@ from map_results import load_report, resource_context, result_path, source_bytes
 from realmap import TOOLS, ensure_tools, run
 from realmap_exact import read_search
 from realmap_parser import object_records, parse_map, rebuild_layout
+from realmap_palette_lighting import active_lighting
 from realmap_simulation import HOUSE, apply, changed_points
 from region_navigation import State as NavigationState
 from simulation_visual import Scene
@@ -86,6 +87,7 @@ class LiveSession:
             cells, _, theater, tmps, _ = parse_map(
                 data, folder, meta.get('engineVersion', meta['version']), resource_context=self.res,
                 visual_only=bool(meta.get('approximate')))
+            theater['mapLighting'] = active_lighting(theater['mapLighting'], meta.get('useMapLighting', True))
             # Keep the shared parser cache's mutable cursors out of this session.
             self.prepared = theater['_layoutPrepared'] = dict(theater['_layoutPrepared'], liveEditor=True)
             if meta.get('approximate'):
@@ -97,6 +99,7 @@ class LiveSession:
             self.original_cells, self.original_theater = cells, theater
             if initial:
                 cells, _, theater, _, parsed = rebuild_layout(self.prepared, self.res, initial, noop, incremental=True)
+                theater['mapLighting'] = self.original_theater['mapLighting']
                 if meta.get('approximate'):
                     prepare(cells, self.res, theater, dict(parsed, engineVersion=meta.get('engineVersion')))
             if self.display_cells.keys() != cells.keys():
@@ -123,7 +126,7 @@ class LiveSession:
                          objects={}, overlays={}, placements=[])
         self.scene_plan = self.plan
         self.tank_shortcut = not initial or (not initial.get('objects') and not initial.get('overlays')
-                and all(o.get('category') == 'UNITS' and o.get('type') == 'MTNK' for o in initial.get('placements', ())))
+                and all('template' not in o and not o.get('named') and o.get('category') == 'UNITS' and o.get('type') == 'MTNK' for o in initial.get('placements', ())))
         self.scene = Scene(cells, self.res, theater, tmps, path, meta, report['rendering'])
         if initial and self.tank_shortcut:
             # A persisted report already contains its placed tanks. The fast
@@ -146,6 +149,9 @@ class LiveSession:
         other = copy(self)
         other.token, other.res = uuid4().hex, res
         other.prepared = dict(self.prepared)
+        for key in ('approxUnknown', 'riskUnknown'):
+            if key in other.prepared:
+                other.prepared[key] = set(other.prepared[key])
         other.original_theater = dict(self.original_theater, _layoutPrepared=other.prepared)
         other.plan = deepcopy(self.plan)
         other.scene_plan = other.plan
@@ -186,7 +192,7 @@ class LiveSession:
             cfg = rules.get('MTNK', {})
             art = self.res.art.get(cfg.get('IMAGE','MTNK').upper(), {})
             clean = cfg and art and not yes(cfg.get('ISVEINHOLE','no'))
-            safe = all(item.get('category')=='UNITS' and item.get('type')=='MTNK' and item.get('onBridge') is False
+            safe = all('template' not in item and not item.get('named') and item.get('category')=='UNITS' and item.get('type')=='MTNK' and item.get('onBridge') is False
                        and type(item.get('x')) is int and type(item.get('y')) is int for item in items)
             if clean and safe:
                 targets = [(item['x'],item['y']) for item in plan['placements']]
@@ -223,6 +229,7 @@ class LiveSession:
                     self.prepared['previous'] = plan, cells
                     return cells, theater
         cells, _, theater, _, meta = rebuild_layout(self.prepared, self.res, plan, noop, incremental=True)
+        theater['mapLighting'] = self.original_theater['mapLighting']
         if self.meta.get('approximate'):
             from realmap_approx import prepare
             meta['engineVersion'] = self.meta.get('engineVersion', self.meta['version'])
@@ -328,9 +335,12 @@ class LiveSession:
             if navigation != self.sent_navigation:
                 sets.append([['regionNavigation'], navigation])
             if self.meta.get('approximate'):
+                retry_cells = sorted(self.prepared.get('approxUnknown', ()), key=lambda p: (p[1], p[0]))
                 sets.extend([
                     [['metadata','riskPredictionVersion'], 1],
                     [['metadata','riskUnknownCellCount'], len(self.prepared.get('riskUnknown', ()))],
+                    [['metadata','approximation','retryCells'], retry_cells],
+                    [['metadata','approximation','retryCellCount'], len(retry_cells)],
                 ])
             if payload.get('planEcho', True):
                 sets.append([['metadata','simulationPlan'], plan])

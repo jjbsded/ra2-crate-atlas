@@ -32,3 +32,34 @@ function fixture(){const s=structuredClone(template),base=s.cells.find(c=>c.usab
  const restored=m.plan;assert(m.undo());assert.deepEqual(m.plan,removed);assert(m.redo());assert.deepEqual(m.plan,restored);
 }
 console.log('PASS spatial lookup after append/undo/redo/rollback/import, copy-on-write snapshots, count invalidation, no-op history and reversed overlapping-foundation restoration');
+
+{
+ const s=fixture(),pos={x:20,y:20},empty={x:40,y:25};
+ s.map.STRUCTURES.building='Americans,GAPOWR,256,20,20,0,None';
+ s.map.TERRAIN[20020]='TREE01';
+ Object.assign(s.map.INFANTRY,{first:'Russians,E2,256,20,20,3',second:'Russians,E2,256,20,20,4'});
+ s.map.UNITS.tank='Americans,MTNK,256,20,20,64';
+ s.map.AIRCRAFT.plane='Americans,ORCA,256,20,20,64';
+ const m=M.create(s),before=m.plan;
+ const only={replacement:'only'},auto={replacement:'auto'};
+ assert(!m.placementCheck('HYD',20,20).allowed);
+ assert(m.placementCheck('HYD',20,20,only).allowed);
+ assert(!m.placementCheck('HYD',40,25,only).allowed);
+ assert(!m.placementCheck('HYD',40,25,auto).allowed);
+ assert(!m.place('HYD',20,20,{...only,scope:{allows:()=>false}}));
+ m.beginPlacement();assert.deepEqual(m.appendPlacements('HYD',[pos,empty,pos],only),pos);assert(m.endPlacement());
+ const after=m.plan;
+ assert.equal(after.placements.length,1);assert(after.placements[0].ignoreObstacles);
+ assert.deepEqual(Object.keys(after.objects).sort(),['AIRCRAFT/plane','INFANTRY/first','INFANTRY/second','UNITS/tank']);
+ const contents=()=>m.current().occupants.get('20,20').map(o=>o.type).sort();
+ assert.deepEqual(contents(),['GAPOWR','HYD','TREE01']);
+ assert.deepEqual(m.normalized(after),after);assert(!m.place('HYD',20,20,only));
+ assert(m.undo());assert.deepEqual(m.plan,before);assert(m.redo());assert.deepEqual(m.plan,after);
+ assert(m.place('MTNK',20,20,only));assert.equal(m.plan.placements.length,1);
+ assert.deepEqual(contents(),['GAPOWR','MTNK','TREE01']);assert(m.undo());assert.deepEqual(m.plan,after);
+ m.beginPlacement();assert(m.appendPlacements('MTNK',[pos,empty],auto));assert(m.endPlacement());
+ assert.deepEqual(m.plan.placements.map(p=>[p.x,p.y,!!p.ignoreObstacles]),[[20,20,true],[40,25,false]]);
+ assert(m.place('GAWALL',52,26,only));assert(!m.place('MTNK',52,26,auto));assert(!m.place('MTNK',52,26,only));
+ assert.equal(m.current().cells.get('52,26').overlayName,'GAWALL');
+}
+console.log('PASS stacked infantry, aircraft and vehicles replaced as one, mixed obstacles retained, scope, no-op, undo/redo and round trip');

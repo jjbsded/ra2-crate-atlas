@@ -8,10 +8,29 @@ assert.deepEqual(m.choices.filter(o=>o.category==='UNITS').map(o=>o.type),['MTNK
 const dirtyModel=M.create(source),emptyPlan=dirtyModel.plan;
 assert(dirtyModel.place('MTNK',30,30));assert.deepEqual([...dirtyModel.changesSince(emptyPlan)],['30,30']);
 const tankPlan=dirtyModel.plan;assert.equal(dirtyModel.changesSince(tankPlan).size,0);
+for(const field of ['objects','overlays'])for(const malformed of [true,42,'',[]]){
+ assert.throws(()=>dirtyModel.import({...emptyPlan,[field]:malformed}),/增量方案格式无效/);
+ assert.deepEqual(dirtyModel.plan,tankPlan);assert(dirtyModel.canUndo);assert(!dirtyModel.canRedo);
+}
 dirtyModel.undo();assert.deepEqual([...dirtyModel.changesSince(tankPlan)],['30,30']);dirtyModel.redo();assert.equal(dirtyModel.changesSince(tankPlan).size,0);
 dirtyModel.reset();dirtyModel.paint(['26,26'],'normal');assert(dirtyModel.changesSince(emptyPlan).has('27,27'),'Changed building covers its complete foundation');
 const rubblePlan=dirtyModel.plan;dirtyModel.paint(['26,26'],'restore');assert(dirtyModel.changesSince(rubblePlan).has('27,27'),'Restoring a removed building also marks its old footprint');
 assert.equal(new Set(m.choices.filter(o=>o.category==='STRUCTURES').map(o=>JSON.stringify([o.footprint,!!o.water]))).size,m.choices.filter(o=>o.category==='STRUCTURES').length);
+// Save-converted maps can register an empty building before a real one of the same size.
+{
+ const guard=m.choices.find(o=>o.category==='STRUCTURES'&&o.footprint.length===1&&!o.water);
+ const mod=structuredClone(source);
+ mod.rules.BUILDINGTYPES={0:'PLACEHOLDER',1:'WRECK',2:guard.type};
+ const base={...source.rules[guard.type],IMAGE:source.rules[guard.type].IMAGE||guard.type};
+ mod.rules.PLACEHOLDER={...base,OWNER:'<none>',STRENGTH:'500',TECHLEVEL:'255',BUILDCAT:'DontCare'};
+ mod.rules.WRECK={...base,STRENGTH:'0'};
+ const model=M.create(mod);
+ assert.deepEqual(model.choices.filter(o=>o.category==='STRUCTURES').map(o=>o.type),[guard.type]);
+ const p=source.cells.find(c=>model.placement(guard.type,c.x,c.y).allowed);
+ assert(p);assert(!model.place('PLACEHOLDER',p.x,p.y));
+ const old={...model.plan,placements:[{id:'sim-legacy',type:'PLACEHOLDER',category:'STRUCTURES',x:p.x,y:p.y,facing:64,subcell:0,onBridge:false}]};
+ assert(model.import(old));assert.equal(model.plan.placements[0].type,'PLACEHOLDER');
+}
 save('default');
 assert.equal(m.choices.find(o=>o.type==='NACNST').label,'4x4[Land] · 苏军基地');assert.equal(m.choices.find(o=>o.type==='GAYARD').label.startsWith('4x4[Water]'),true);
 const yardCell=source.cells.find(c=>m.placement('NACNST',c.x,c.y).allowed);assert(yardCell);assert(m.place('NACNST',yardCell.x,yardCell.y));assert.equal(m.count,16);save('soviet-yard');assert(M.create(source).import(m.plan));m.undo();assert.equal(m.count,0);
@@ -64,3 +83,27 @@ assert(row.undo());assert.equal(row.count,0);assert(row.placement('YHVR',30,30).
 row.beginPlacement();assert(row.appendPlacement('YHVR',30,31));row.endPlacement(true);assert.equal(row.plan.placements.length,11);assert(row.placement('YHVR',30,31).allowed);
 assert(M.create(water).import(row.plan));assert.equal(JSON.stringify(water),initial);
 console.log('PASS incremental stroke index, atomic undo/redo and cancelled stroke');
+
+const limited=M.create(source),inside={allows:p=>p==='30,30'};
+limited.beginPlacement();
+assert(limited.appendPlacement('MTNK',30,30,{scope:inside}));
+assert(!limited.appendPlacement('MTNK',30,31,{scope:inside}));assert(inside.skipped);
+assert(limited.endPlacement());assert(limited.place('MTNK',30,31));
+const both=limited.plan;inside.skipped=false;
+assert(limited.quick('units','normal',inside));assert(inside.skipped);
+assert.deepEqual(limited.plan.placements.map(o=>[o.x,o.y]),[[30,31]]);
+assert(limited.undo());assert.deepEqual(limited.plan,both);
+assert(limited.paint(['30,30','30,31'],'chrono',inside));assert(limited.undo());
+assert(limited.reset(inside));assert.equal(limited.plan.placements.length,1);assert(limited.undo());
+const original=limited.originalObjects.find(o=>o.type==='MTNK'&&o.category==='UNITS');
+assert(original);const oldId=original.y*512+original.x,sim=limited.current().objects.find(o=>o.placed&&o.y===30);
+assert.throws(()=>limited.adoptFormation('MTNK',[oldId,sim.y*512+sim.x],[original,sim]));assert.deepEqual(limited.plan,both);
+assert(limited.adoptFormation('MTNK',[31*512+31],[sim]));assert(!limited.plan.objects[original.id]);
+const paused=limited.plan;
+assert(limited.adoptFormation('MTNK',[sim.y*512+sim.x,31*512+31],[sim],both));
+assert(!limited.plan.objects[original.id]);assert.equal(limited.plan.placements.length,3);
+assert(limited.undo());assert.deepEqual(limited.plan,paused);
+assert(limited.undo());assert.deepEqual(limited.plan,both);
+const bridgeOnly={allows:p=>p==='31,39'};
+assert.equal(limited.paint(['31,39'],'normal',bridgeOnly),false);assert(bridgeOnly.skipped);assert.deepEqual(limited.plan,both);
+console.log('PASS scoped stroke, shortcut, reset, whole bridge and original/simulated formation undo');

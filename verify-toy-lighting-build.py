@@ -55,12 +55,13 @@ class BakedLightingChecks(unittest.TestCase):
             with patch('map_images.save_layers',side_effect=AssertionError('Recorder tried to save a raster')):
                 trace=json.loads(gzip.decompress(Path(capture(report_path,cache)).read_bytes()))
             for layer,field in (('ground','image'),('objectsLayer','objectImage')):
-                result=Image.new('RGB',trace['size'],'#18232b')
+                result=Image.new('RGBA',trace['size'])
                 for key,x,y in trace[layer]:
-                    with Image.open(cache/'pixels'/(key+'.png')) as sprite:result.paste(sprite,(x,y),sprite)
+                    with Image.open(cache/'pixels'/(key+'.png')) as sprite:result.alpha_composite(sprite,(x,y))
                 with Image.open(source/report['rendering'][field]) as expected:
                     self.assertEqual(result.size,expected.size)
-                    self.assertIsNone(ImageChops.difference(result,expected.convert('RGB')).getbbox(),layer)
+                    delta=ImageChops.difference(result,expected.convert('RGBA'))
+                    self.assertTrue(all(band.getbbox() is None for band in delta.split()),layer)
             self.assertTrue(trace['objects'])
 
     def test_atlas_reuse_requires_identical_pixels(self):

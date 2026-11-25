@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {searchMaps,preferredVersion}=require('./official-maps-ui.js');
+const {searchMaps,preferredVersion,sortMaps,menuVersions}=require('./official-maps-ui.js');
 const {maps}=require('./official-maps/catalog.json');
 const I=require('./i18n.js'),N=require('./official-map-names.js');
 for(const locale of ['zh-CN','en']){
@@ -20,10 +20,10 @@ for(const locale of ['zh-CN','en']){
 }
 I.setLanguage('zh-CN');
 const ice=searchMaps(maps,{query:'冰天雪地'});
-assert.equal(ice.length,5);
+assert.equal(ice.length,4);
 assert.equal(searchMaps(maps,{query:'冰天雪地 巨富'}).length,2);
 assert.equal(searchMaps(maps,{query:'冰天雪地',mode:'megawealth',version:'ra2'}).length,1);
-assert.equal(searchMaps(maps,{query:'冰天雪地',version:'shared'}).length,3);
+assert.equal(searchMaps(maps,{query:'冰天雪地',version:'shared'}).length,2);
 assert.equal(searchMaps(maps,{query:' ＸＭＰ３２Ｓ８.MAP '})[0].label,'冰天雪地[作战]');
 assert.equal(searchMaps(maps,{query:'冰天雪地 尤复',mode:'standard'}).length,1);
 assert.equal(searchMaps(maps,{query:'no such official map'}).length,0);
@@ -34,12 +34,41 @@ for(const source of Object.values(unavailable.variants))source.unsupportedReason
 assert.deepEqual(searchMaps([unavailable],{onlySupported:true}),[]);
 assert.equal(searchMaps([unavailable],{onlySupported:false}).length,1);
 for(const entry of searchMaps(maps,{onlySupported:true,version:'yr'}))assert(!entry.variants.yr.unsupportedReason);
-const shared=ice.find(e=>e.shared),single=ice.find(e=>!e.shared&&e.variants.ra2);
+const shared=ice.find(e=>e.shared),single=ice.find(e=>!e.shared&&e.variants.yr);
 assert.equal(preferredVersion(shared,'ra2'),'ra2');
 assert.equal(preferredVersion(shared,'yr'),'yr');
 assert.equal(preferredVersion(shared,'shikong'),'yr');
-assert.equal(preferredVersion(single,'yr'),'ra2');
+assert.equal(preferredVersion(single,'ra2'),'yr');
 console.log(`PASS: ${maps.length} entries; Chinese/filename/multiword search, version/mode/support filters, original version selection.`);
+for(const mode of ['default','pinyin','english','players','area','theater']){
+ const sorted=sortMaps(maps,mode);assert.equal(sorted.length,maps.length);assert.notEqual(sorted,maps);
+ const families=sorted.filter((e,i)=>!i||e.name!==sorted[i-1].name||e.mode!==sorted[i-1].mode);
+ if(mode==='players')for(let i=1;i<families.length;i++)assert(families[i-1].players[1]<=families[i].players[1]);
+ if(mode==='area')for(let i=1;i<families.length;i++)assert(families[i-1].size[0]*families[i-1].size[1]<=families[i].size[0]*families[i].size[1]);
+ for(const entry of sorted){
+  const pair=sorted.filter(e=>e.name===entry.name&&e.mode===entry.mode);
+  const positions=pair.map(e=>sorted.indexOf(e));assert.equal(positions.at(-1)-positions[0]+1,pair.length,'same-name editions stay adjacent: '+entry.name);
+  if(pair.some(e=>menuVersions(e).includes('yr')))assert(menuVersions(pair[0]).includes('yr'),'YR edition comes first');
+ }
+ if(mode==='default'){
+  const priority={standard:0,teamgame:1,navalwar:2,megawealth:3,duel:4,meatgrind:5,cooperative:6};
+  for(let i=1;i<sorted.length;i++)assert(priority[sorted[i-1].mode]<=priority[sorted[i].mode]);
+ }
+}
+const bering=searchMaps(maps,{query:'白令海峡',mode:'navalwar'});assert.equal(bering.length,1);assert(bering[0].modes.includes('standard'));
+const lake=searchMaps(maps,{query:'不列兹然湖'}),lakeRA2=lake.find(e=>menuVersions(e)[0]==='ra2');
+assert.deepEqual(searchMaps(lake,{version:'ra2'}),[lakeRA2]);
+assert.equal(searchMaps(lake,{version:'yr'}).length,1);
+assert.equal(searchMaps(lake,{version:'shared'}).length,0);
+assert(lakeRA2.variants.yr,'Menu membership must not remove compatible analysis');
+for(const locale of ['zh-CN','en']){I.setLanguage(locale);assert.match(I.officialLabel(lakeRA2),locale==='en'?/\[RA2\]/:/\[原版\]/);}I.setLanguage('zh-CN');
+assert.equal(bering[0].label,'白令海峡[作战][海战]');
+const mixed=structuredClone(bering[0]);mixed.mode='navalwar';mixed.modes=['navalwar','standard'];
+const team=structuredClone(mixed);team.id='team';team.mode='teamgame';team.modes=['teamgame'];
+assert.equal(sortMaps([team,mixed])[0],mixed,'All supported modes determine priority, even with stale primary metadata');
+for(const query of ['岛屿战争','daoyuzhanzheng','峡谷战争','xiaguzhanzheng']){
+ const same=searchMaps(maps,{query,mode:'standard'});assert.equal(same.length,1);assert(same[0].names.includes('岛屿战争')&&same[0].names.includes('峡谷战争'));
+}
 async function failures(){
  const api=require('./local-api.js'),original=global.fetch;
  try{

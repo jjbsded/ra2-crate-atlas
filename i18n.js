@@ -50,8 +50,9 @@
  function officialLabel(entry){
   if(!entry)return '';
   if(language!=='en')return entry.label;
-  const version=entry.shared?'':`[${entry.version==='ra2'||entry.variants?.ra2?'RA2':'YR'}]`;
-  return t(entry.name)+version+'['+t(entry.modeName)+']';
+  const menu=entry.menuVersions;
+  const version=menu?.length?(menu.length===2?'':`[${menu[0]==='ra2'?'RA2':'YR'}]`):entry.shared?'':`[${entry.version==='ra2'||entry.variants?.ra2?'RA2':'YR'}]`;
+  return t(entry.name)+version+(entry.modeNames||[entry.modeName]).map(name=>'['+t(name)+']').join('');
  }
  function mapName(metadata){return metadata.officialMap?officialLabel(metadata.officialMap):metadata.displayName||metadata.filename;}
  function diagnostics(value){
@@ -59,7 +60,7 @@
   // Translate known human-readable fields only. Do not recurse through numeric
   // probability arrays, object IDs, paths, filenames or user-defined names.
   for(const field of ['error','message','reason','analysisError','description','sourceDescription','bridgeNote','terrainError','scope'])if(typeof value[field]==='string')value[field]=message(value[field]);
-  for(const field of ['warnings','assumptions','retryAssumptions'])if(Array.isArray(value[field]))value[field]=value[field].map(v=>typeof v==='string'?message(v):diagnostics(v));
+  for(const field of ['warnings','assumptions','retryAssumptions','ruleFallbacks'])if(Array.isArray(value[field]))value[field]=value[field].map(v=>typeof v==='string'?message(v):diagnostics(v));
   for(const field of ['metadata','approximation','clearance','rendering','objects','mod','probability'])diagnostics(value[field]);
   for(const field of ['loadIssues','missing'])if(Array.isArray(value[field]))value[field].forEach(diagnostics);
   if(value.files)Object.values(value.files).forEach(diagnostics);
@@ -78,20 +79,23 @@
   }
   for(const link of doc.querySelectorAll('[data-doc-en]'))if(language==='en')link.href=link.dataset.docEn;
  }
- const busy=new Set();let selector;
- function setBusy(owner,value){value?busy.add(owner):busy.delete(owner);if(selector)selector.disabled=busy.size>0;}
+ const busy=new Set();let selector,toggle,saving=false;
+ function syncBusy(){for(const control of [selector,toggle])if(control)control.disabled=saving||busy.size>0;}
+ function setBusy(owner,value){value?busy.add(owner):busy.delete(owner);syncBusy();}
  function mount(doc=root.document){
   documentText(doc);
   const localPreference=root.location.protocol==='file:'||root.CrateWebConfig?.static;
   if(localPreference)try{root.localStorage?.setItem(storageKey,language);}catch{}
   const host=doc.querySelector('.page-links')||doc.querySelector('header');if(!host)return;
-  const label=doc.createElement('label');label.className='language-control';const globe=doc.createElement('span');globe.textContent='🌐';globe.setAttribute('aria-hidden','true');label.append(globe,' 中文 / English ');
+  const label=doc.createElement('div');label.className='language-control';label.setAttribute('role','group');label.setAttribute('aria-label','Language / 界面语言');
+  toggle=doc.createElement('button');toggle.type='button';toggle.id='languageToggle';toggle.className='language-toggle';const globe=doc.createElement('span');globe.textContent='🌐';globe.setAttribute('aria-hidden','true');toggle.append(globe,' 中文 / English');toggle.setAttribute('aria-label',t(language==='en'?'切换为简体中文':'切换为 English'));toggle.title=t('切换语言后重新载入页面，保留当前地图与已保存的区域划分。');label.append(toggle);
   selector=doc.createElement('select');selector.id='languageSelect';selector.setAttribute('aria-label','Language / 界面语言');
   for(const [value,text] of [['zh-CN','简体中文'],['en','English']]){const o=doc.createElement('option');o.value=value;o.textContent=text;selector.append(o);}
   selector.value=language;selector.title=t('切换语言后重新载入页面，保留当前地图与已保存的区域划分。');label.append(selector);host.append(label);
   const error=doc.createElement('span');error.className='language-error';error.setAttribute('role','alert');host.append(error);
-  selector.onchange=async()=>{
-   const next=selector.value;selector.disabled=true;error.textContent='';
+  async function changeLanguage(next){
+   if(saving||busy.size||!['zh-CN','en'].includes(next)||next===language){selector.value=language;return;}
+   saving=true;selector.value=next;syncBusy();error.textContent='';
    try{
     if(!localPreference){
      const response=await root.fetch('/api/preferences/language',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({language:next})});
@@ -100,8 +104,11 @@
     try{root.localStorage?.setItem(storageKey,next);}catch{if(localPreference)throw Error(t('浏览器不允许保存语言设置。'));}
     root.dispatchEvent(new Event('crate:language-before-reload'));
     root.location.reload();
-   }catch(e){error.textContent=message(e.message);selector.value=language;selector.disabled=busy.size>0;}
-  };
+   }catch(e){error.textContent=message(e.message);selector.value=language;saving=false;syncBusy();}
+  }
+  selector.onchange=()=>changeLanguage(selector.value);
+  toggle.onclick=()=>changeLanguage(language==='en'?'zh-CN':'en');
+  syncBusy();
  }
  const api={t,message,diagnostics,officialLabel,mapName,initial,normalize,setLanguage,mount,setBusy,get language(){return language;},messages};
  root.CrateI18n=api;if(typeof module!=='undefined')module.exports=api;

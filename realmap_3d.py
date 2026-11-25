@@ -15,8 +15,9 @@ from runtime_bootstrap import ROOT
 from realmap_parser import CLIFF
 from realmap_format import sha, yes
 from realmap_sprites import tile_parts, shp_frame, palette, sprite_spec
+from realmap_palette_lighting import terrain_gains, tint_palette
 from map_results import result_path, load_report, resource_context
-from realmap_bridges import HIGH_NAMES, sprite_frame
+from realmap_bridges import HIGH_NAMES, sprite_frame, overlay_sprite
 from terrain_depth import relief_mesh
 
 LOCK = threading.Lock()
@@ -170,11 +171,14 @@ def add_bridge_layers(records, lookup, res, theater, put_texture, missing):
     for source in sorted(sources, key=lambda c:(c['x']+c['y'],c['x'])):
         name = source.get('overlayName'); kind = bridge_kind(name)
         if not kind: continue
-        frame = sprite_frame(source); key = name,frame
+        deck = 4 if kind=='high' else 0
+        level = source['level']+deck
+        gains = terrain_gains(theater['mapLighting'], level)
+        frame = sprite_frame(source); key = name,frame,gains
         if key not in sprites:
             try:
                 raw,pal,offset,_ = sprite_spec(name,True,frame,res,theater)
-                sprites[key] = shp_frame(raw,frame,pal),offset
+                sprites[key] = shp_frame(raw,frame,tint_palette(pal,gains,emissive=True)),offset
             except (ValueError,IndexError,KeyError,OSError) as error:
                 sprites[key] = None
                 sprite_errors[key] = str(error)
@@ -184,8 +188,6 @@ def add_bridge_layers(records, lookup, res, theater, put_texture, missing):
             continue
         image,offset = sprites[key]; bbox = image.getbbox()
         if not bbox: continue
-        deck = 4 if kind=='high' else 0
-        level = source['level']+deck
         cross = (('x',source['x']) if name.endswith('2') else ('y',source['y'])) if kind=='high' else None
         # Inverse the original isometric projection at the bridge's own level.
         xs = [(p-image.width//2)/60 for p in (bbox[0],bbox[2])]
@@ -229,7 +231,9 @@ def build_patch(report, lookup, path, x, y, radius):
     nearby = [c for (cx,cy),c in lookup.items() if abs(cx-x)<=radius and abs(cy-y)<=radius]
     res,theater = resource_context(report,path)
     colors = palette(theater['palette'])
+    lighting = theater['mapLighting']
     textures,tiles,raws,sprites,missing,parts_cache = {},{},{},{},set(),{}
+    tile_keys, gains_at, palettes = {}, {}, {}
     from realmap_terrain_variants import TerrainVariants
     variants = TerrainVariants(res,theater,raws)
     reliefs = {}
@@ -239,13 +243,20 @@ def build_patch(report, lookup, path, x, y, radius):
         return ident
     records = []
     for c in nearby:
-        name,sub = variants.file(c),c['subTile']; key = (name,sub)
+        name,sub = variants.file(c),c['subTile']
+        level = c['level']
+        if level not in gains_at:
+            gains_at[level] = terrain_gains(lighting, level)
+        gains = gains_at[level]
+        key = tile_keys[c['x'],c['y']] = (name,sub,gains)
         if key not in tiles:
             try:
                 if c.get('terrainError'):
                     raise ValueError(c['terrainError'])
                 if name not in raws: raws[name] = res.get(theater['tilemix'],name)
-                parts = tile_parts(raws[name],sub,colors)
+                if gains not in palettes:
+                    palettes[gains] = tint_palette(colors, gains)
+                parts = tile_parts(raws[name],sub,palettes[gains])
                 parts_cache[key]=parts
                 corners = corner_heights(c['slope'])
                 # Flat cliff extensions belong to vertical faces; ramp extensions
@@ -256,7 +267,7 @@ def build_patch(report, lookup, path, x, y, radius):
                     detail=relief_mesh(raws[name],sub,parts)
                     if detail:
                         mesh,image=detail
-                        ident=f'{name}/{sub}'
+                        ident=f'{name}/{sub}/{level}'
                         reliefs[ident]=dict(mesh,texture=put_texture(image))
                         tiles[key]['relief']=ident
             except (ValueError,IndexError,KeyError,OSError) as error:
@@ -269,17 +280,18 @@ def build_patch(report, lookup, path, x, y, radius):
                               walls=[None]*4,canPlace=bool(enabled and c.get('riskKnown', True) and c.get('postLand') is not None and c.get('status')=='crate' and c.get('probability',0)
                                             and c['overlay']==255 and not c['occupied']),decorations=[]))
         out = records[-1]
-        for kind,is_overlay,frame in ((c.get('terrain'),False,0),(c.get('overlayName'),True,c.get('overlayData',0))):
+        overlay_name, overlay_frame = overlay_sprite(c)
+        for kind,is_overlay,frame in ((c.get('terrain'),False,0),(overlay_name,True,overlay_frame)):
             if not kind: continue
             # Bridge art is distributed across neighboring cells below, with
             # a separate elevated surface for high bridges.
             if is_overlay and (bridge_kind(kind) or yes(theater['effectiveRules'].get(kind, {}).get('ISRUBBLE', 'no'))):
                 continue
-            skey = (kind,is_overlay,frame,c['slope'])
+            skey = (kind,is_overlay,frame,c['slope'],gains)
             if skey not in sprites:
                 try:
                     raw,pal,offset,spec = sprite_spec(kind,is_overlay,frame,res,theater)
-                    im = shp_frame(raw,frame,pal)
+                    im = shp_frame(raw,frame,tint_palette(pal,gains,emissive=True))
                     cfg = theater['effectiveRules'].get(kind,{})
                     flat = is_overlay and yes(cfg.get('DRAWFLAT','yes')) and not any(yes(cfg.get(k,'no')) for k in ('WALL','CRATE','ISAROCK'))
                     if flat:
@@ -305,7 +317,7 @@ def build_patch(report, lookup, path, x, y, radius):
     # Occluded faces have no complete painted image. Fill them with a nearby
     # full-height rock image, not an edge-extended cap (which creates streaks).
     tall_walls=[c for c in walls if c.get('relief') and
-                parts_cache[(c['file'],c['subTile'])][-1][0].height>=40]
+                parts_cache[tile_keys[c['x'],c['y']]][-1][0].height>=40]
     for c in records:
         if not c['wallTexture'] and walls:
             nearest=min(walls,key=lambda w:(w['x']-c['x'])**2+(w['y']-c['y'])**2)
@@ -325,7 +337,7 @@ def build_patch(report, lookup, path, x, y, radius):
             differences=[c['level']+surface_height(c['corners'],u,v)-n['level']-surface_height(n['corners'],u-dx,v-dy) for u,v in (a,b)]
             if max(differences)<=0:continue
             for source in (n,c):
-                parts=parts_cache.get((source['file'],source['subTile']))
+                parts=parts_cache.get(tile_keys[source['x'],source['y']])
                 if parts and len(parts)>1 and not source['slope']:
                     c['walls'][edge]=put_texture(face_texture(c,n,edge,source,parts));break
     return dict(version=VERSION,center=[x,y],radius=radius,cells=records,textures=textures,reliefs=reliefs,

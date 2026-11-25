@@ -31,7 +31,7 @@
    const projected=(mask,order)=>{const key=mask*16+order;if(!polynomials.has(key))polynomials.set(key,coefficients(complement(mask),order));return polynomials.get(key);};
    states.push({core,groups,center,lower,upper,complement,projected});
   }
-  return {calculate(delta,requested=0x1fffffe){const out=new Float64Array(800),changes=new Float64Array(800);let mask=0,baseline=0;for(const[pair,n]of delta){changes[pair]=n;const group=PRIMES.findIndex(p=>Math.floor(pair/32)%p===0);if(group>=0&&n)mask|=1<<group;}
+  return {calculate(delta,requested=0x1fffffe,absolute=false){const out=new Float64Array(800),changes=new Float64Array(800);let mask=0,baseline=0;for(const[pair,n]of delta){changes[pair]=n;const group=PRIMES.findIndex(p=>Math.floor(pair/32)%p===0);if(group>=0&&n)mask|=1<<group;}
    for(const state of states){const {core,groups,center}=state;let shift=0;for(const pair of core.fixed)shift+=changes[pair];let lower=state.lower+shift,upper=state.upper+shift;
     const changed=new Map();
     for(let i=0;i<groups.length;i++)if(mask&(1<<i)){
@@ -50,9 +50,9 @@
      for(let r=0;r<g.group.p;r++){const weight=polynomial(coeff,offsets[r]+fixedOffset)/center/BASE/g.group.p;for(const pair of g.group.pairs[r])if(requested&(1<<(pair>>>5)))out[pair]+=weight;}
     }
    }
-   if(!(baseline>0))return null;for(let i=0;i<out.length;i++)out[i]/=baseline;return out;
+   if(!(baseline>0))return null;const scale=absolute?N:1/baseline;for(let i=0;i<out.length;i++)out[i]*=scale;return out;
   }};
  }
- const calculate=(terminal,N,limit)=>prepare(terminal,N,limit)?.calculate(new Map())||null;
+ const calculate=(terminal,N,limit,absolute=false)=>prepare(terminal,N,limit)?.calculate(new Map(),undefined,absolute)||null;
  const api={calculate,prepare};root.CrateBuffWeightKernel=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

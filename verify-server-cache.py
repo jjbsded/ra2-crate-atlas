@@ -14,6 +14,11 @@ import server
 
 
 class CacheChecks(unittest.TestCase):
+    def test_encoding_weight_with_optional_whitespace(self):
+        from map_storage import accepts_gzip
+        self.assertFalse(accepts_gzip('gzip ; q=0, *;q=1'))
+        self.assertTrue(accepts_gzip('br, gzip ; q=0.5'))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name).resolve()
@@ -55,6 +60,25 @@ class CacheChecks(unittest.TestCase):
                     self.assertEqual(response.headers['Cache-Control'], 'no-store')
                     self.assertEqual(int(response.headers['Content-Length']), len(data))
                     self.assertEqual(response.read(), b'')
+
+    def test_result_read_refreshes_age_but_checks_do_not(self):
+        from contextlib import closing
+        from map_output_cache import MapOutputCache
+        output = self.root/'output'
+        job = output/'map-010203040506'
+        job.mkdir()
+        (job/'result.json').write_bytes(b'{}')
+        marker = job/'.last-used'
+        marker.touch()
+        os.utime(marker,(1,1))
+        url = self.base+'/output/'+job.name+'/result.json'
+        with closing(MapOutputCache(output)) as store, patch.object(server.MAPS, 'output_cache', store):
+            with urlopen(Request(url,method='HEAD')) as response:
+                self.assertEqual(response.status,200)
+            self.assertEqual(marker.stat().st_mtime,1)
+            with urlopen(url) as response:
+                self.assertEqual(response.read(),b'{}')
+            self.assertGreater(marker.stat().st_mtime,1)
 
     def test_first_upgrade_changes_script_and_style_urls(self):
         with urlopen(self.base+'/maps.html') as response:

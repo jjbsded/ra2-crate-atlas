@@ -9,7 +9,7 @@ const toy=process.env.SIM_EDITION==='toy',edition=toy?'toy':'full',base=process.
  await p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});
  if(toy){await p.locator('#mapFile').setInputFiles('D:/SteamLibrary/steamapps/common/Command & Conquer Red Alert II/SAVE537E-20261104-155756-719000.map');await p.waitForFunction(()=>window.CrateMapViewer?.state.data?.metadata.filename==='SAVE537E-20261104-155756-719000.map'&&!CrateMapViewer.state.busy,null,{timeout:120000});}
  await p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});
- await p.locator('#minimap').uncheck();await p.locator('#map').scrollIntoViewIfNeeded();
+ await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});await p.locator('#map').scrollIntoViewIfNeeded();
  const fixture=await p.evaluate(()=>{
   const v=CrateMapViewer,m=v.simulation.model,s=m.current(),c=v.state.cells.find(c=>c.usable&&c.surfaceVisibility===1&&c.cameraCoverage===1&&!s.occupants.has(c.x+','+c.y)&&s.cells.get(c.x+','+c.y)?.overlay===255);
   if(!c)throw Error('No empty visible fixture cell');

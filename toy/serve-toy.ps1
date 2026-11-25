@@ -10,10 +10,14 @@ function Get-ManifestId([string]$text) {
     finally { $hasher.Dispose() }
 }
 $manifestId = Get-ManifestId $manifestText
-$manifest = $manifestText | ConvertFrom-Json
-$allowed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-foreach ($property in $manifest.files.PSObject.Properties) { [void]$allowed.Add($property.Name) }
-[void]$allowed.Add('build-manifest.json')
+function Get-ReleaseFiles([string]$text, [string]$id) {
+    $manifest = $text | ConvertFrom-Json
+    $files = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+    foreach ($property in $manifest.files.PSObject.Properties) { $files.Add($property.Name,$property.Value) }
+    $files.Add('build-manifest.json',$id)
+    return $files
+}
+$releaseFiles = Get-ReleaseFiles $manifestText $manifestId
 $manifestStamp = ([IO.File]::GetLastWriteTimeUtc($manifestPath)).Ticks
 $prefix = '/toy/crate-atlas/'
 $listener = $null
@@ -45,7 +49,7 @@ try {
             if (![Net.IPAddress]::IsLoopback($context.Request.RemoteEndPoint.Address)) { $response.StatusCode=403; continue }
             if ($context.Request.HttpMethod -notin @('GET','HEAD')) { $response.StatusCode=405; continue }
             $route = [Uri]::UnescapeDataString($context.Request.Url.AbsolutePath)
-            if ($route -eq '/') { $response.Redirect($prefix+'index.html'); continue }
+            if ($route -ceq $prefix) { $response.Redirect($prefix+'index.html'); continue }
             if (!$route.StartsWith($prefix,[StringComparison]::Ordinal)) { $response.StatusCode=404; continue }
             $relative = $route.Substring($prefix.Length)
             # UI refreshes can add runtime modules while this static server is
@@ -53,16 +57,14 @@ try {
             $updatedStamp = ([IO.File]::GetLastWriteTimeUtc($manifestPath)).Ticks
             if ($updatedStamp -ne $manifestStamp) {
                 $updatedText = [IO.File]::ReadAllText($manifestPath)
-                $updatedManifest = $updatedText | ConvertFrom-Json
-                $updatedAllowed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-                foreach ($property in $updatedManifest.files.PSObject.Properties) { [void]$updatedAllowed.Add($property.Name) }
-                [void]$updatedAllowed.Add('build-manifest.json')
-                $allowed=$updatedAllowed; $manifestText=$updatedText; $manifestStamp=$updatedStamp
-                $manifestId = Get-ManifestId $manifestText
+                $updatedId = Get-ManifestId $updatedText
+                $releaseFiles = Get-ReleaseFiles $updatedText $updatedId
+                $manifestId=$updatedId; $manifestStamp=$updatedStamp
             }
-            if (!$allowed.Contains($relative)) { $response.StatusCode=404; continue }
+            if (!$releaseFiles.ContainsKey($relative)) { $response.StatusCode=404; continue }
             $file = [IO.Path]::GetFullPath((Join-Path $siteRoot $relative))
             if (!$file.StartsWith($siteRoot+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { $response.StatusCode=403; continue }
+            if (![IO.File]::Exists($file)) { $response.StatusCode=404; continue }
             $extension = [IO.Path]::GetExtension($file)
             $response.ContentType = if ($types.ContainsKey($extension)) { $types[$extension] } else { 'application/octet-stream' }
             $response.Headers['Cache-Control']='no-cache'
@@ -70,6 +72,17 @@ try {
             $response.Headers['X-Crate-Atlas-Manifest']=$manifestId
             $stream = [IO.File]::OpenRead($file)
             try {
+                $stamp = [IO.File]::GetLastWriteTimeUtc($file).Ticks
+                $tag = '"{0}-{1:x}-{2:x}"' -f $releaseFiles[$relative],$stamp,$stream.Length
+                $response.Headers['ETag']='W/'+$tag
+                $condition = $context.Request.Headers['If-None-Match']
+                if ($condition) {
+                    $matchesTag = $false
+                    foreach ($candidateTag in $condition.Split(',')) {
+                        if ($candidateTag.Trim() -cin @('*',$tag,('W/'+$tag))) { $matchesTag=$true; break }
+                    }
+                    if ($matchesTag) { $response.StatusCode=304; continue }
+                }
                 $response.ContentLength64=$stream.Length
                 if ($context.Request.HttpMethod -eq 'GET') { $stream.CopyTo($response.OutputStream) }
             } finally { $stream.Dispose() }

@@ -8,8 +8,10 @@
    const worker=new Worker(new URL('map-raster-background.js?v=1',document.baseURI));
    const finish=(error,image)=>{worker.terminate();signal?.removeEventListener('abort',abort);if(error)reject(error);else resolve(image);};
    const abort=()=>finish(signal.reason||new DOMException('Aborted','AbortError'));
-   signal?.addEventListener('abort',abort,{once:true});worker.onerror=e=>finish(Error(e.message));
-   worker.onmessage=({data})=>finish(data.error?Error(data.error):null,data.image);worker.postMessage({url:new URL(url,document.baseURI).href});
+   const failed=e=>finish(Error(e.message||'Unreadable map image'));
+   signal?.addEventListener('abort',abort,{once:true});worker.onerror=failed;worker.addEventListener('messageerror',failed);
+   worker.onmessage=({data})=>finish(data.error?Error(data.error):null,data.image);
+   try{worker.postMessage({url:new URL(url,document.baseURI).href});}catch(error){finish(error);}
   });
  }
  function draw(ctx,source,...args){
@@ -19,6 +21,17 @@
   if(typeof source?.draw==='function')source.draw(ctx,...args);
   else ctx.drawImage(source,...args);
   ctx.restore();
+ }
+ // Assign disjoint device pixels to adjacent tiles, including at fractional zoom.
+ function tileRect(ctx,x,y,width,height){
+  const t=ctx.getTransform();
+  if(t.b||t.c||t.a<=0||t.d<=0){ctx.rect(x,y,width,height);return;}
+  const left=Math.round(t.a*x+t.e),top=Math.round(t.d*y+t.f),right=Math.round(t.a*(x+width)+t.e),bottom=Math.round(t.d*(y+height)+t.f);
+  ctx.rect((left-t.e)/t.a,(top-t.f)/t.d,(right-left)/t.a,(bottom-top)/t.d);
+ }
+ function tile(ctx,image,x,y,width,height,padding=0){
+  ctx.save();ctx.beginPath();tileRect(ctx,x,y,width,height);ctx.clip();
+  ctx.drawImage(image,x-padding,y-padding);ctx.restore();
  }
  function crop(ctx,source,rendering,view,box){
   const sx=(source.naturalWidth||source.width)/rendering.width,sy=(source.naturalHeight||source.height)/rendering.height;
@@ -55,5 +68,5 @@
    ctx.restore();
   },snapshot:()=>source};return source;
  }
- const api={draw,crop,scene,load,fallback};root.CrateMapArtwork=api;if(typeof module!=='undefined')module.exports=api;
+ const api={draw,tile,tileRect,crop,scene,load,fallback};root.CrateMapArtwork=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

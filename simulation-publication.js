@@ -6,7 +6,64 @@
  'use strict';
  const Session=root.CrateSimulationSession||(typeof require==='function'?require('./simulation-session.js'):null);
  const I=root.CrateI18n,_t=I?.t||((s,...v)=>Array.isArray(s)?s.reduce((a,p,i)=>a+(i?v[i-1]:'')+p,''):s),M=()=>root.CrateSimulationModel;
- function create({session:lifecycle,getState,getArea,loadResult,applyProbability,visuals,getPlan:styledPlan,isDrawing,
+ const geometry=new Set(['px','py','surface','visibleSurface','surfaceVisibility','labelOffset','cameraCoverage','visibleBand']);
+ const reportFields=['schemaVersion','model','metadata','probability','markers','zeroProbabilityRockCandidates','potentialMarkers','clearance','regionNavigation'];
+ const coordinateIndexes=new WeakMap();
+ function equal(a,b){
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  if(Array.isArray(a)){if(a.length!==b.length)return false;for(let i=0;i<a.length;i++)if(!equal(a[i],b[i]))return false;return true;}
+  const keys=Object.keys(a);if(keys.length!==Object.keys(b).length)return false;for(const k of keys)if(!Object.hasOwn(b,k)||!equal(a[k],b[k]))return false;return true;
+ }
+ // Before the first simulated tree, both an absent ID and null mean no tree.
+ // Materializing a plan adds the null ID to every cell; that is not a global
+ // probability/occupancy change and must not invalidate every label tile.
+ const sameField=(key,a,b)=>key==='simulationTerrain'?(a??null)===(b??null):equal(a,b);
+ function sameCell(a,b){
+  for(const k of Object.keys(a))if(!geometry.has(k)&&!sameField(k,a[k],b[k]))return false;
+  for(const k of Object.keys(b))if(!geometry.has(k)&&!Object.hasOwn(a,k)&&!(k==='simulationTerrain'&&b[k]==null))return false;
+  return true;
+ }
+ // Toy's completed numerical report is available before its terrain/object
+ // artwork. Publish only changed cells through the same exact delta path as
+ // native sessions, rather than making labels wait for that artwork.
+ async function probabilityPatch(previous,next,{baseRevision,revision,probabilityRevision=revision,maximumNumerator=null,candidateIndices=null,valid=()=>true,
+  yieldToUI=()=>root.scheduler?.yield?root.scheduler.yield():new Promise(r=>root.setTimeout(r,0)),now=()=>root.performance.now()}={}){
+  if(!valid()||!previous?.metadata||!next?.metadata||!previous.cells||!next.cells||
+   previous.metadata.sourceSha256!==next.metadata.sourceSha256||previous.metadata.version!==next.metadata.version||previous.cells.length!==next.cells.length)return null;
+  const display=maximumNumerator==null?await root.CrateProbabilityDisplay.mapAsync(next,{valid,yieldToUI,now}):null;if(maximumNumerator==null&&!display||!valid())return null;
+  // candidateIndices is private producer evidence, never an edit brush bound:
+  // it combines validated occupation edits with exact solver destinations and
+  // is supplied only for the immediately preceding immutable numerical report.
+  const sparse=Array.isArray(candidateIndices)&&maximumNumerator!=null&&previous.cells.every((c,i)=>c.x===next.cells[i].x&&c.y===next.cells[i].y);
+  if(sparse){const cells=[],seen=new Set();for(const i of candidateIndices){if(!Number.isInteger(i)||i<0||i>=next.cells.length||seen.has(i))return null;seen.add(i);const c=next.cells[i],old=previous.cells[i];if(c.level!==old.level||c.slope!==old.slope)return null;if(!sameCell(c,old))cells.push(c);}if(!valid())return null;return {probabilityPatch:1,live:true,sourceSha256:next.metadata.sourceSha256,version:next.metadata.version,cellCount:next.cells.length,baseRevision,revision,probabilityRevision,maximumNumerator:String(maximumNumerator),cells,sets:reportFields.filter(k=>Object.hasOwn(next,k)).map(k=>[[k],next[k]]),removed:reportFields.filter(k=>Object.hasOwn(previous,k)&&!Object.hasOwn(next,k)).map(k=>[k])};}
+  let lookup=coordinateIndexes.get(previous.cells),at=now(),maximum=maximumNumerator==null?0n:BigInt(maximumNumerator);const cells=[];
+  const pause=async()=>{if(now()-at<3)return;await yieldToUI();at=now();};
+  if(!lookup){lookup=new Map();for(let i=0;i<previous.cells.length;i++){
+   const c=previous.cells[i],key=c.x+','+c.y;if(lookup.has(key))return null;lookup.set(key,i);
+   if(i%128===127){await pause();if(!valid())return null;}
+  }coordinateIndexes.set(previous.cells,lookup);}
+  // Reports from the parser retain coordinate order. Validate that contract on
+  // each pair, then share its immutable coordinate index across revisions.
+  // Foreign/reordered reports still use the checked coordinate lookup path.
+  const ordered=next.cells.every((c,i)=>c.x===previous.cells[i].x&&c.y===previous.cells[i].y),seen=ordered?null:new Set(),nextLookup=ordered?lookup:new Map();
+  for(let i=0;i<next.cells.length;i++){
+   const c=next.cells[i];let old=previous.cells[i];if(!ordered){const key=c.x+','+c.y,index=lookup.get(key);if(index===undefined||seen.has(key))return null;seen.add(key);nextLookup.set(key,i);old=previous.cells[index];}
+   // Height/shape changes also require new geometry. Keep the complete loader
+   // as the authority for those reports instead of reusing old surfaces.
+   if(c.level!==old.level||c.slope!==old.slope)return null;
+   if(!sameCell(c,old))cells.push(c);
+   if(display){const n=display.get(c).numerator;if(n>maximum)maximum=n;}
+   if(i%128===127){await pause();if(!valid())return null;}
+  }
+  if(!valid())return null;
+  coordinateIndexes.set(next.cells,nextLookup);
+  return {probabilityPatch:1,live:true,sourceSha256:next.metadata.sourceSha256,version:next.metadata.version,cellCount:next.cells.length,
+   baseRevision,revision,probabilityRevision,maximumNumerator:String(maximum),cells,
+   sets:reportFields.filter(k=>Object.hasOwn(next,k)).map(k=>[[k],next[k]]),
+   removed:reportFields.filter(k=>Object.hasOwn(previous,k)&&!Object.hasOwn(next,k)).map(k=>[k])};
+ }
+ function create({session:lifecycle,getState,getArea,loadResult,applyProbability,commitResult,visuals,getPlan:styledPlan,isDrawing,
   sync,syncActivity,schedule,message,setStatus,setBusy,beforeRecompute,onPrepared,onCommitted,onForced,onEdited,onLayoutSwitch,onRestored}){
   const pending=()=>lifecycle.pending,liveReady=()=>lifecycle.liveReady,deferReport=liveReady;
   let layoutSwitches=0;
@@ -229,7 +286,7 @@
    const fresh=lifecycle.forceQueued;lifecycle.forceQueued=false;const ticket=lifecycle.capture(styledPlan()),valid=()=>lifecycle.current(ticket)&&lifecycle.consider&&!isDrawing()&&!getState().busy;
    lifecycle.running=ticket;sync();
    ticket.promise=(async()=>{try{
-    let url,prepared=null;const progress=async value=>{
+    let url,prepared=null,committed=false;const progress=async value=>{
      if(value.probabilityReady){ticket.probabilityReady=true;if(ticket.epoch===lifecycle.epoch&&ticket.revision!==lifecycle.revision&&!isDrawing())queue(0);}
      if(valid()&&value.probabilityUrl&&!ticket.probabilityLoaded&&lifecycle.probabilityApplied!==ticket.revision){
       try{let snapshot=await CrateLocalAPI.json(value.probabilityUrl,{signal:ticket.controller.signal});if(valid()){let accepted=await applyProbability?.(snapshot,valid);if(!accepted&&snapshot.probabilityPatch&&valid()){snapshot=await CrateLocalAPI.json('/api/maps/probability/'+snapshot.probabilityRevision,{signal:ticket.controller.signal});accepted=valid()&&await applyProbability?.(snapshot,valid);}if(accepted&&valid()){lifecycle.probabilityApplied=ticket.revision;ticket.probabilityLoaded=true;sync();schedule();}}}catch{/* Final report/retry still works when the intermediate response is unavailable. */}
@@ -240,19 +297,39 @@
       setStatus('');
      }
     };
-    if(lifecycle.model.count||fresh)url=root.CrateMapPlatform?.simulate?await root.CrateMapPlatform.simulate(lifecycle.sourceUrl,ticket.plan,progress,fresh):await CrateLocalAPI.waitForMapJob(await CrateLocalAPI.json('/api/maps/simulation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({result:lifecycle.sourceUrl,plan:ticket.plan,force:fresh,publishPreview:lifecycle.probabilityApplied!==ticket.revision,baseRevision:getState().data.probabilityRevision||getState().prepared.url})}),{onProgress:progress,signal:ticket.controller.signal,pollInterval:80});
+    if(lifecycle.model.count||fresh)url=root.CrateMapPlatform?.simulate?await root.CrateMapPlatform.simulate(lifecycle.sourceUrl,ticket.plan,progress,fresh,{baseRevision:getState().data.probabilityRevision||getState().prepared.url}):await CrateLocalAPI.waitForMapJob(await CrateLocalAPI.json('/api/maps/simulation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({result:lifecycle.sourceUrl,plan:ticket.plan,force:fresh,publishPreview:lifecycle.probabilityApplied!==ticket.revision,baseRevision:getState().data.probabilityRevision||getState().prepared.url})}),{onProgress:progress,signal:ticket.controller.signal,pollInterval:80});
     else {url=lifecycle.baseline.url;prepared=lifecycle.baseline;}
     if(!valid())return;
+    if(root.CrateMapPlatform?.simulate&&root.CrateMapPlatform.readJSON&&applyProbability){
+     try{
+      const state=getState(),previous=state.data,next=prepared?.data||await root.CrateMapPlatform.readJSON(url);
+      I?.diagnostics?.(next);
+      const current=()=>valid()&&getState().data===previous;
+      const baseRevision=previous.probabilityRevision||state.prepared.url;
+      const transferred=root.CrateMapPlatform.probabilityPatch?.(url,baseRevision);
+      const patch=transferred?{...transferred,revision:ticket.revision}:await probabilityPatch(previous,next,{baseRevision,revision:ticket.revision,probabilityRevision:next.probabilityRevision||url,maximumNumerator:root.CrateMapPlatform.probabilityMaximum?.(url)??null,valid:current});
+      if(patch&&current()&&await applyProbability(patch,current)&&valid()){
+       lifecycle.probabilityApplied=ticket.revision;ticket.probabilityLoaded=true;sync();schedule();
+       // Let the newly published labels paint before starting scene preparation.
+       await new Promise(resolve=>root.requestAnimationFrame(()=>root.setTimeout(resolve,0)));
+       if(!fresh&&commitResult&&await visuals.ready?.(ticket.plan,valid)&&valid())committed=!!await commitResult(url,next,valid,ticket.plan);
+      }
+     }catch(error){if(error.name!=='AbortError')console.warn('Toy probability preview:',error.message);}
+     if(!valid())return;
+    }
     // A completed Toy report already owns the entire new scene. Stop the
     // remaining temporary tiles before its overview uses the raster worker.
-    if(root.CrateMapPlatform?.simulate)visuals.finishPreview?.();
-    const loaded=await loadResult(url,true,{keepSimulation:true,preserveView:true,prepared,commitIf:valid});
+    if(!committed&&root.CrateMapPlatform?.simulate)visuals.finishPreview?.();
+    const loaded=committed||await loadResult(url,true,{keepSimulation:true,preserveView:true,prepared,commitIf:valid});
     if(loaded===false||!valid())return;
     lifecycle.applied=lifecycle.probabilityApplied=ticket.revision;onCommitted(ticket.plan);lifecycle.edited=getState().prepared;lifecycle.editedView=null;lifecycle.failed=false;message(_t('模拟布局与概率已更新。'));
     if(lifecycle.live)lifecycle.live.painted=ticket.revision;
     else if(fresh||lifecycle.recoverLive){lifecycle.recoverLive=false;restartLive(url,ticket.revision,ticket.plan);}
    }catch(error){
     if(error.name!=='AbortError'&&lifecycle.current(ticket)){
+     const movedWall=error.message==='移动目标无效'&&!root.CrateMapPlatform&&!lifecycle.model.source.moveWallOverlay&&
+      lifecycle.model.originalObjects.some(o=>o.wallOverlay&&typeof ticket.plan.objects[o.id]==='object');
+     lifecycle.failureReason=movedWall?_t('当前服务版本过旧，请重新运行“启动工具.cmd”后移动围墙。'):error.message;
      lifecycle.failed=true;lifecycle.recoverLive=!!lifecycle.live||lifecycle.recoverLive;stopLive();
      const last=lifecycle.edited||lifecycle.baseline;
      if(last){
@@ -260,7 +337,7 @@
        commitIf:()=>lifecycle.current(ticket)&&lifecycle.failed&&lifecycle.consider});}catch{}
      }
      if(lifecycle.current(ticket)&&lifecycle.failed){
-      lifecycle.probabilityApplied=lifecycle.applied;message(error.message,true);
+      lifecycle.probabilityApplied=lifecycle.applied;message(lifecycle.failureReason,true);
       message(_t('重算失败，已显示上次完整结果。编辑已保留，可点击“重新计算”重试。'));
      }
     }
@@ -272,6 +349,18 @@
    stopLive();visuals.reset();lifecycle.reset(prepared);
    if(lifecycle.liveOpening?.result!==prepared.url)cancelWarmup();
   }
+
+  function replaceLightingBaseline(prepared){
+   const {model,consider}=lifecycle;
+   cancelWarmup();
+   resetMap(prepared);
+   lifecycle.model=model;
+   lifecycle.consider=consider;
+   if(model?.count){
+    if(consider){changed();queue();}
+    else lifecycle.changed();
+   }
+  }
   function beforeLoad(){
    cancelWarmup();stopLive();visuals.reset();lifecycle.invalidate();
    root.CrateLivePlatform?.cancel();sync();
@@ -280,7 +369,8 @@
   function prewarm(url,data){if(Session.supported(data.metadata))openLive(url);}
   async function toggleConsider(){if(getState().busy||lifecycle.loading)return;const expected=lifecycle.epoch;lifecycle.consider=!lifecycle.consider;
    if(!lifecycle.consider&&lifecycle.revision!==lifecycle.applied&&lifecycle.live){
-    if(lifecycle.live?.painted===lifecycle.revision&&lifecycle.probabilityApplied===lifecycle.revision){const s=getState();lifecycle.editedView={revision:lifecycle.revision,prepared:{...s.prepared,data:{...s.data,cells:s.data.cells.slice()},im:s.image.snapshot?.()||s.image,objectImage:s.objectImage?.snapshot?.()||s.objectImage}};}
+    const artworkPlan=visuals.checkpointPlan;
+    if(artworkPlan&&lifecycle.live?.painted===lifecycle.revision&&lifecycle.probabilityApplied===lifecycle.revision){const s=getState();lifecycle.editedView={revision:lifecycle.revision,prepared:{...s.prepared,artworkPlan,data:{...s.data,cells:s.data.cells.slice()},im:s.image.snapshot?.()||s.image,objectImage:s.objectImage?.snapshot?.()||s.objectImage}};}
     else{lifecycle.recoverLive=true;stopLive();}
    }
    getState().liveEditing=!!lifecycle.live&&lifecycle.consider;
@@ -314,9 +404,9 @@
     lifecycle.baseline=getState().prepared;return true;
    }finally{setBusy(false);}
   }
-  return {ensure,queue,compute,changed,getSources,resetMap,beforeLoad,loadFailed,prewarm,toggleConsider,recompute,whenLayoutReady};
+  return {ensure,queue,compute,changed,getSources,resetMap,replaceLightingBaseline,beforeLoad,loadFailed,prewarm,toggleConsider,recompute,whenLayoutReady};
 
  }
- const api={create};root.CrateSimulationPublication=api;
+ const api={create,probabilityPatch};root.CrateSimulationPublication=api;
  if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

@@ -113,19 +113,10 @@ def prepare(cells, res, theater, meta, reason=None):
     if prepared is not None:
         prepared['previous'] = (meta.get('simulationPlan'), dict(cells))
         prepared['approxFallbacks'] = fallbacks
-    assumptions = [
-        '不明物体所在格按可读地形参与附近搜索；选中该格时假定放箱失败，不生成实体箱。已知障碍、边界和地形通行条件仍生效。',
-        '未知建筑有可读基础时使用该范围，否则仅计地图记录的原点一格；真实占地可能更大。',
-        '未知地形按普通平地参与搜索，并在选中时判定放置失败；无法定位的损坏对象记录和无法读取的覆盖物图层仍按告警省略。',
-        '已知规则沿用原版搜索／放箱框架；未解析的 include、隧道行为及 Mod 扩展可能影响结果。禁行预测使用可读规则，无法判断的格子单独保留。'
-    ] + sorted(fallbacks)
+    rule_fallbacks = sorted(fallbacks)
     meta.update(previewOnly=False, partialAnalysis=True, approximate=True, probabilityQuality='approximate', riskPredictionVersion=1,
                 riskUnknownCellCount=len(risk_unknown) if risk_unknown is not None else sum(not c.get('riskKnown') for c in cells.values()),
                 approximation=dict(policy=POLICY, baseVersion=base_version, retryCells=unknown_cells,
-                    retryCellCount=len(unknown_cells), assumptions=assumptions))
+                    retryCellCount=len(unknown_cells), ruleFallbacks=rule_fallbacks))
     if reason:
         meta['analysisError'] = reason
-    meta['warnings'].insert(0, f'近似概率，不保证准确：{len(unknown_cells)} 格按不明内容放置失败假设处理；其余可读内容继续计算。')
-    if reason:
-        meta['warnings'].append('切换近似计算的原因：'+reason)
-    meta['warnings'].extend(assumptions)

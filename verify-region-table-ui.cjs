@@ -25,8 +25,12 @@ const toy=process.env.SIM_EDITION==='toy',english=process.env.UI_LANG==='en',bas
   }));
   assert(gaps.length>10);assert(gaps.every(r=>r.gap>=4&&r.right<=.5),label+': '+JSON.stringify(gaps));
  };
+ assert.equal(await p.locator('#regionSort').inputValue(),'land.total');
+ assert(await p.locator('#regionCompact').isChecked());assert(!await p.locator('#regionAveragesVisible').isChecked());
+ await p.locator('#regionCompact').uncheck();await p.locator('#regionAveragesVisible').check();
+ await p.locator('.region-column-picker>summary').click();await p.locator('[data-column-choice="preview"]').check();await p.locator('.region-column-picker>summary').click();
  await separated('Regular paired columns');await p.locator('#regionCompact').check();await separated('Compact paired columns');await p.locator('#regionCompact').uncheck();
- const labels=await header.locator('[data-column-group] .region-column-sort>span:first-child').allTextContents();assert.deepEqual(labels,english?['Land','Water','Land & water','Grizzly buff','Sea Scorpion buff','Hover Transport buff']:['陆地','海洋','海陆','灰熊buff','海蝎buff','气垫船buff']);
+ const labels=await header.locator('[data-column-group] .region-column-sort>span:first-child').allTextContents();assert.deepEqual(labels,english?['Land','Water','Land & water','Grizzly buff','Hover Transport buff','Sea Scorpion buff']:['陆地','海洋','海陆','灰熊buff','气垫船buff','海蝎buff']);
  assert.deepEqual(await header.locator('[data-column="name"] .region-column-sort>span:first-child').allTextContents(),english?['No.','Name','Area']:['编号','名称','面积']);
  const aligned=()=>header.locator('[data-column="name"] .region-column-sort>span:first-child').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().left));let headingLeft=await aligned();assert(headingLeft.every(x=>Math.abs(x-headingLeft[0])<.5));
  const sortLabels=await p.locator('#regionSort option').allTextContents();assert.deepEqual(await p.locator('#regionRankSort option').allTextContents(),sortLabels);assert.equal(sortLabels[0],english?'Land & water · Total multiplier':'海陆 · 总倍率');assert.equal(sortLabels.at(-1),english?'Name':'名称');
@@ -85,7 +89,7 @@ const toy=process.env.SIM_EDITION==='toy',english=process.env.UI_LANG==='en',bas
  assert.equal(await p.locator('#regionOverviewLock').getAttribute('aria-pressed'),'true');await p.locator('#regionOverviewWidth').fill('');await p.locator('#regionOverviewWidth').pressSequentially('150');assert.equal(await p.locator('#regionOverviewHeight').inputValue(),'150');
  await p.locator('#regionOverviewLock').click();await p.locator('#regionOverviewWidth').fill('200');await p.locator('#regionOverviewHeight').fill('75');assert.equal(await p.locator('#regionOverviewWidth').inputValue(),'200');
  await p.waitForFunction(()=>Array.from(document.querySelectorAll('#regionRows .region-preview canvas')).every(cv=>cv.regionSizeKey==='2,0.75'));
- const sizes=await p.locator('#regionRows>tr').first().locator('.region-preview canvas').evaluateAll(nodes=>nodes.map(e=>{const b=e.getBoundingClientRect();return {width:b.width,height:b.height,pixels:e.width};}));assert.equal(sizes.length,2);assert(sizes.every(b=>Math.abs(b.width-432)<1&&Math.abs(b.height-91.125)<1&&b.pixels>=432),'Both terrain crop and location image share the scale: '+JSON.stringify(sizes));
+ const sizes=await p.locator('#regionRows>tr').first().locator('.region-preview canvas').evaluateAll(nodes=>nodes.map(e=>{const b=e.getBoundingClientRect();return {width:b.width,height:b.height,pixels:e.width};}));assert.equal(sizes.length,2);assert(sizes.every(b=>Math.abs(b.width-540)<1&&Math.abs(b.height-113.90625)<1&&b.pixels>=540),'Both terrain crop and location image share the scale: '+JSON.stringify(sizes));
  // Superseded size changes collapse to the last value instead of queuing renders.
  await p.locator('#regionOverviewHeight').fill('100');await p.locator('#regionOverviewWidth').evaluate(e=>{for(const value of [110,160,220,100]){e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));}});await p.locator('#regionOverviewLock').click();
  await p.waitForFunction(()=>Array.from(document.querySelectorAll('#regionRows .region-preview canvas')).every(cv=>cv.regionSizeKey==='1,1'));

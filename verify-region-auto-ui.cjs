@@ -15,9 +15,16 @@ const {chromium,devices}=require('playwright');
   await page.goto(url);await page.waitForFunction(()=>window.CrateMapViewer?.state.data&&!CrateMapViewer.state.busy,null,{timeout:60000});
   assert.equal(await page.locator('#regionAutoStraight').inputValue(),'40');
   assert.equal(await page.locator('#regionAutoPath').inputValue(),'70');
-  await page.waitForFunction(()=>{const s=CrateMapViewer.state,d=JSON.parse(localStorage.getItem('crate-atlas.regions.v1.'+s.data.metadata.sourceSha256)||'null');return d?.autoHandled&&d.regions.some(r=>r.cells.length);},null,{timeout:120000});
+  await page.waitForFunction(()=>document.querySelector('#regionAutoStatus').textContent.includes('自动划分完成'),null,{timeout:120000});
   const read=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256)));
-  const initial=await read(),players=await page.evaluate(()=>CratePlayerStarts.positions(CrateMapViewer.state));
+  let initial=await read();
+  if(name==='desktop'){
+   assert.equal(initial,null);
+   const downloaded=page.waitForEvent('download',{timeout:15000});
+   await page.evaluate(()=>{window.showSaveFilePicker=undefined;document.querySelector('#regionBackup').click();});
+   initial=JSON.parse(await fs.readFile(await (await downloaded).path(),'utf8')).selection;
+  }
+  const players=await page.evaluate(()=>CratePlayerStarts.positions(CrateMapViewer.state));
   const water=initial.regions.filter(r=>r.generatedName?.kind==='water');
   assert.ok(initial.regions.filter(r=>!r.cells.length&&!r.generatedName).length>=2,'At least two unused regions remain');
   for(const r of water){assert.equal(r.name,'水域'+r.id.slice(1));assert.ok(r.cells.length>35||await page.evaluate(keys=>{const d=CrateMapViewer.state.data,display=CrateProbabilityDisplay.map(d),cells=new Map(d.cells.map(c=>[c.x*1024+c.y,c]));return keys.reduce((sum,k)=>sum+display.get(cells.get(k)).numerator,0n)>50n*display.baselineNumerator;},r.cells));}
@@ -31,7 +38,7 @@ const {chromium,devices}=require('playwright');
   const labels=await page.evaluate(()=>__labelOps.filter(x=>x.color==='#050a0b'));
   assert.ok(labels.length>=players.length,'Region labels render on the main map');
   const ratio=await page.evaluate(()=>{const a=__labelOps.filter(x=>x.color==='#050a0b')[0],scale=CrateMapViewer.state.scale;return {font:parseFloat(a.font.split(' ')[1]),scale};});
-  await page.locator('#zoomIn').click();
+  await page.locator('#map').scrollIntoViewIfNeeded();await page.locator('#map').hover();await page.mouse.wheel(0,-120);await page.waitForTimeout(300);
   await page.evaluate(()=>{__labelOps=[];CrateMapViewer.draw();});
   const zoom=await page.evaluate(()=>({font:parseFloat(__labelOps.find(x=>x.color==='#050a0b').font.split(' ')[1]),scale:CrateMapViewer.state.scale}));
   assert.ok(Math.abs(zoom.font/ratio.font-zoom.scale/ratio.scale)<1e-4,'Label fonts follow map zoom (CSS font serialization rounds decimals)');
@@ -41,8 +48,8 @@ const {chromium,devices}=require('playwright');
   await page.locator('#regionAutoRun').click();await page.waitForFunction(()=>!document.getElementById('regionAutoFields').disabled&&document.getElementById('regionAutoStatus').textContent.includes('可撤销'),null,{timeout:120000});
   const after=await read();assert.notDeepEqual(after.regions.map(r=>r.cells),before.regions.map(r=>r.cells),'Manual distance limits change memberships');
   assert.ok(after.regions.filter(r=>!r.cells.length&&!r.generatedName).length>=2);
-  await page.locator('#regionUndo').click();await page.waitForTimeout(450);assert.deepEqual((await read()).regions,before.regions);
-  await page.locator('#regionRedo').click();await page.waitForTimeout(450);assert.deepEqual((await read()).regions,after.regions);
+  await page.locator('#editUndo').click();await page.waitForTimeout(450);assert.deepEqual((await read()).regions,before.regions);
+  await page.locator('#editRedo').click();await page.waitForTimeout(450);assert.deepEqual((await read()).regions,after.regions);
   await page.locator('#mineralToggle').click();await page.waitForFunction(()=>CrateMapViewer.state.data.metadata.mineralsEnabled===false&&!CrateMapViewer.state.busy,null,{timeout:120000});assert.deepEqual((await read()).regions,after.regions,'Ore switching preserves memberships');
   await page.locator('#regionAutoSettings').evaluate(e=>e.open=false);
   const download=page.waitForEvent('download');await page.locator('#mapImageExport').click();await(await download).saveAs(path.join(out,name+'-full.jpg'));

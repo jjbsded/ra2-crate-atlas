@@ -10,6 +10,9 @@ from realmap import ROOT, parse_map, shp_frame, tile_parts
 from realmap_render import (render, sprite_spec, palette, mark_bridge_stencil,
                             bridge_terrain_mask)
 from realmap_bridges import sprite_frame
+from realmap_format import ini
+from realmap_palette_lighting import terrain_gains, tint_palette
+from realmap_terrain_variants import TerrainVariants
 from terrain_depth import tile_pixel_heights, tile_depths, relief_mesh
 from map_test_fixtures import fixture
 from unittest.mock import patch
@@ -91,7 +94,9 @@ def high_bridge_depth_checks():
                 assert behind.any(), (climate,name,'no undercut pixels exercised')
                 for filename in (result['image'],result['objectImage']):
                     with Image.open(folder/filename) as painted:
-                        actual = np.asarray(painted.crop((x,y,x+im.width,y+im.height)))
+                        # Published rasters retain alpha since renderer v23;
+                        # this check compares the opaque deck's RGB colors.
+                        actual = np.asarray(painted.convert('RGB').crop((x,y,x+im.width,y+im.height)))
                     assert np.array_equal(actual[behind],expected[:,:,:3][behind]), (climate,name,filename)
                     # A parapet at/above deck level still wins; the fix must not
                     # simply draw every high bridge above all terrain.
@@ -164,8 +169,9 @@ with zipfile.ZipFile(ROOT/'official-maps/maps.zip') as archive:
             name = prefix+stem+'.map'
             folder = out/(version+'-'+stem)
             folder.mkdir(parents=True, exist_ok=True)
-            cells, res, theater, tmps, meta = parse_map(
-                archive.read(version+'/'+name), folder, version)
+            raw_map = archive.read(version+'/'+name)
+            lighting = ini(raw_map).get('LIGHTING', {})
+            cells, res, theater, tmps, meta = parse_map(raw_map, folder, version)
             result = render(cells, res, theater, tmps, folder, meta, lambda *args: None)
             assert not result['missingSprites']
             assert not result['objects']['missing']
@@ -175,12 +181,13 @@ with zipfile.ZipFile(ROOT/'official-maps/maps.zip') as archive:
             c = cells[owner]
             assert c['overlayData'] == 1
             raw, pal, offset, _ = sprite_spec(c['overlayName'], True, 1, res, theater)
-            sprite = shp_frame(raw, 1, pal)
+            sprite = shp_frame(raw, 1, tint_palette(pal, terrain_gains(lighting, c['level']), emissive=True))
             sx, sy = center(c)
             sx -= sprite.width//2
             sy += offset-sprite.height//2
             for filename in (result['image'], result['objectImage']):
                 with Image.open(folder/filename) as image:
+                    image = image.convert('RGB')
                     for target in targets:
                         q = cells[target]
                         assert q['rawLand'] == 2
@@ -193,8 +200,9 @@ with zipfile.ZipFile(ROOT/'official-maps/maps.zip') as archive:
                         # visible bridge sprite. Do not invent frame 1 for it.
                         q = cells[90, 60]
                         assert q['bridge']['emptySprite'] and q['overlayData'] == 0
-                        tile = tile_parts(tmps[q['file']], q['subTile'],
-                                          palette(theater['palette']))[0][0]
+                        visual = TerrainVariants(res,theater,tmps).file(q)
+                        colors = tint_palette(palette(theater['palette']), terrain_gains(lighting, q['level']))
+                        tile = tile_parts(tmps[visual], q['subTile'], colors)[0][0]
                         assert image.getpixel(center(q)) == tile.getpixel((30, 15))[:3]
             print('PASS', version, name, 'three-cell deck, both image layers', flush=True)
 print('PASS: bridge masks preserve flat water and allow raised foreground terrain', flush=True)

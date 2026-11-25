@@ -18,7 +18,7 @@ function oracle({s,display,members},radius){
  const totals=new Map(),denominator=display.baselineNumerator*BigInt(U.baseline(radius));
  for(const unit of s.data.metadata.simulationPlan.placements){
   const group={MTNK:'tank',E2:'infantry'}[unit.type];if(!group||!s.lookup.has(unit.x+','+unit.y))continue;let n=0n;
-  for(let dx=1-radius;dx<radius;dx++)for(let dy=1-radius;dy<radius;dy++)n+=s.lookup.get((unit.x+dx)+','+(unit.y+dy))?.n||0n;
+  for(let dx=1-radius;dx<radius;dx++)for(let dy=1-radius;dy<radius;dy++)if(dx||dy)n+=s.lookup.get((unit.x+dx)+','+(unit.y+dy))?.n||0n;
   for(const region of members.get(R.key(unit))||[]){let sum=totals.get(region.id);if(!sum)totals.set(region.id,sum={});const v=sum[group]||={count:0,n:0n,denominator};v.count++;v.n+=n;}
  }
  return totals;
@@ -32,8 +32,8 @@ for(const dense of [false,true])for(const factor of [1n,10n**25n+1n]){
 console.log('PASS exact sparse/dense sums, huge integers, borders, holes, overlapping regions and per-unit totals');
 {
  const cell={x:5,y:6,px:100,py:80,labelOffset:[6,-3]},units=[0,1,2].map(subcell=>({type:'E2',x:5,y:6,subcell}));units.push({type:'MTNK',x:5,y:6,onBridge:true});
- const state={data:{metadata:{simulationPlan:{placements:units}}},cells:[cell],lookup:new Map([['5,6',cell]])},display={baselineNumerator:1n,_denominator:22n,get:()=>({numerator:11n})};
- const buff=U.create(()=>state,()=>display,()=>1,()=>new Map()),drawn=[],ctx={save(){},restore(){},beginPath(){},rect(){},clip(){},strokeText(){},fillText(text,x,y){drawn.push({text,x,y});}};
+ const near={x:5,y:7},state={data:{metadata:{simulationPlan:{placements:units}}},cells:[cell,near],lookup:new Map([['5,6',cell],['5,7',near]])},display={baselineNumerator:1n,_denominator:22n,get:()=>({numerator:11n})};
+ const buff=U.create(()=>state,()=>display,()=>2,()=>new Map()),drawn=[],ctx={save(){},restore(){},beginPath(){},rect(){},clip(){},strokeText(){},fillText(text,x,y){drawn.push({text,x,y});}};
  buff.paint(ctx,{x:20,y:40,scale:2},{x:0,y:0,w:1000,h:1000});
  assert.equal(drawn.length,2,'Three infantry share one centered cell label; bridge and ground stay separate');
  assert.equal(drawn[0].x,20+(cell.px+6)*2);assert.equal(drawn[0].y,40+(cell.py-3)*2+18/3);
@@ -75,3 +75,47 @@ for(const r of [1,3,15]){
  drain();assert.deepEqual(normalize(b.statistics()),normalize(oracle(f,radius)),'Superseded local patches merge relative to the committed source');assert.equal(b.status.changedCells,4);assert(b.status.cancelled>0);
 }
 console.log('PASS incremental exact coverage, unchanged-unit reuse, additions/removals, queued patch merging and overlapping region totals');
+
+{
+ const saved=new Map();global.localStorage={getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v)};
+ const cells=[27n,27n,63n,126n].map((n,x)=>({x,y:1,n})),region={id:'r1',cells:new Set(cells.map(R.key))};
+ let radius=2,mode='regular';
+ const state={cells,lookup:new Map(cells.map(c=>[c.x+','+c.y,c]))};
+ let members=new Map(cells.map(c=>[R.key(c),[region]])),display;
+ const make=()=>U.create(()=>state,()=>display,()=>radius,()=>members);
+ let buffs=make();
+ function measure(x,extras=[],overlays={}){
+  state.data={metadata:{version:'yr',sourceSha256:'history-fixture',simulationPlan:{placements:[{type:'MTNK',x,y:1},...extras],overlays}}};
+  display={metadata:{probabilityPolicy:mode},baselineNumerator:1n,get:c=>({numerator:mode==='difference'?-c.n:c.n})};
+  buffs.statistics();return buffs.placementTotals.get(region.id).land;
+ }
+ assert.deepEqual(measure(2),{count:1,total:17,best:17});
+ assert.deepEqual(measure(0),{count:1,total:3,best:17});
+ buffs=make();assert.equal(measure(0).best,17,'History survives reloading the workspace');
+ assert.deepEqual(measure(0,[{type:'E2',x:1,y:1}]),{count:2,total:13,best:13});
+ assert.equal(measure(0,[{type:'HYD',x:1,y:1}]).best,3,'Other movement types change occupancy');
+ assert.equal(measure(0,[],{'4,5':[255,0]}).best,3);
+ region.cells.delete(R.key(cells[1]));R.touch(region);assert.equal(measure(0).best,3,'Changed region geometry has independent history');
+ region.cells.add(R.key(cells[1]));R.touch(region);assert.equal(measure(0).best,17,'Restoring geometry recovers its peak');
+ radius=3;const wide=measure(0);assert.equal(wide.best,wide.total);
+ radius=2;mode='difference';assert.equal(measure(2).best,-17);assert.equal(measure(0).best,-3);assert.equal(measure(2).best,-3);
+ delete global.localStorage;
+ console.log('PASS regional Buff peaks, counts, obstacles, geometry, radius, negative differences and persistence');
+}
+
+// Keep distinct rewards even when different units share the same bridge or cell.
+for(const count of [1,20]){
+ const cells=[{x:1,y:1,land:2,n:99n},{x:2,y:1,land:2,n:7n},{x:1,y:2,land:0,n:3n}];
+ const types=['MTNK','HYD','YHVR','E2'],placements=Array.from({length:count},()=>types.map(type=>({type,x:1,y:1}))).flat();
+ const s={cells,lookup:new Map(cells.map(c=>[c.x+','+c.y,c])),data:{metadata:{simulationPlan:{placements}}}};
+ const display={baselineNumerator:1n,_denominator:200n,get:c=>({numerator:c.n})},members=new Map();
+ const buff=U.create(()=>s,()=>display,()=>2,()=>members),values=()=>buff.values().slice(0,4).map(e=>e.n);
+ assert.deepEqual(values(),[3n,7n,10n,3n]);
+ s.crossTerrainBuff=true;assert.deepEqual(values(),[10n,10n,10n,10n]);
+ s.crossTerrainBuff=false;assert.deepEqual(values(),[3n,7n,10n,3n]);
+ const before=cells[1],after={...before,land:0},previousData=s.data;
+ s.data={...s.data};s.cells=[cells[0],after,cells[2]];s.lookup.set('2,1',after);
+ buff.updateCells([[before,after]],{previousData,previousDisplay:display,compatible:true});
+ assert.deepEqual(values(),[10n,0n,10n,10n]);assert.equal(buff.status.incremental,1);
+}
+console.log('PASS coastal Buffs by unit mobility, co-location, independent center exclusion, switching and terrain-only edits');

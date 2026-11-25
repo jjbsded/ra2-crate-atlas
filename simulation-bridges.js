@@ -37,5 +37,5 @@
   }
   return {fallen,selected:[...chosen].flatMap(s=>s.cells)};
  }
- root.CrateSimulationBridges={segments,edit};if(typeof module!=='undefined')module.exports=root.CrateSimulationBridges;
+ root.CrateSimulationBridges={segments,edit,isBridge:index=>high.has(index)||!!low(index)};if(typeof module!=='undefined')module.exports=root.CrateSimulationBridges;
 })(globalThis);

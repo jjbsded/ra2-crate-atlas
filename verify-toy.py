@@ -23,6 +23,64 @@ class References(HTMLParser):
                 self.refs.append(attrs[name])
 
 
+def verify_live_official(root, catalog, manifest):
+    from official_maps import select
+    from toy_atlas_codec import decode
+
+    allowed_sources = set()
+    checked_art = set()
+    checked_visuals = set()
+    variants = []
+    sizes = []
+    root = root.resolve()
+    for entry in catalog['maps']:
+        entry_files = set()
+        for version, variant in entry['variants'].items():
+            raw, _, _ = select(entry['id'], version)
+            digest = hashlib.sha256(raw).hexdigest()
+            assert digest == variant['inputSha256'], entry['id']
+            source = root/'live/official'/(digest+'.map.gz')
+            if source not in allowed_sources:
+                assert gzip.decompress(source.read_bytes()) == raw, source
+                allowed_sources.add(source)
+            entry_files.add(source)
+            variants.append(dict(id=entry['id'], version=version, sourceSha256=digest))
+            if variant.get('liveFrom'):
+                continue
+            assert set(variant['scenes']) == {'ore', 'clear'}
+            for layout, scene in variant['scenes'].items():
+                path = (root/scene['file']).resolve()
+                assert path.parent == root/'art'
+                entry_files.add(path)
+                if path not in checked_visuals:
+                    visual = json.loads(gzip.decompress(path.read_bytes()))
+                    assert visual['count'] > 0 and set(visual) == {'columns','count'}
+                    from toy_live_official import VISUAL_COLUMNS
+                    assert set(visual['columns']).issubset(VISUAL_COLUMNS)
+                    checked_visuals.add(path)
+                descriptor = scene['rendering']['original']
+                assert descriptor['layout'] == layout
+                index = (root/Path(variant['reports'][layout]).parent/descriptor['index']).resolve()
+                assert index.parent == root/'art'
+                if index not in checked_art:
+                    art = decode(index.read_bytes())
+                    assert art['version'] == 1 and len(art['layers']) == 4
+                    for page in art['atlases']:
+                        atlas = (index.parent/page['file']).resolve()
+                        assert atlas.parent == root/'art' and atlas.stat().st_size == page['bytes']
+                    checked_art.add(index)
+        sizes.append(dict(label=entry['label'], variants=len(entry['variants']),
+                          inputAndVisualBytes=sum(f.stat().st_size for f in entry_files)))
+    assert variants == manifest['maps'] and manifest['officialAnalysis'] == 'browser'
+    assert set((root/'live/official').iterdir()) == allowed_sources
+    assert not any(root.glob('data/*/*/result.json.gz')) and not any((root/'shared').glob('search-*'))
+    supplement = json.loads(gzip.decompress((root/'live/campaign-materials.json.gz').read_bytes()))
+    assert supplement['version'] == 1 and supplement['files']
+    for file, digest in supplement['files'].items():
+        assert hashlib.sha256((root/'art'/file).read_bytes()).hexdigest() == digest
+    return len(variants), sizes
+
+
 def verify(root, cache, modes=None, cases_path=None, *, verify_archive=True):
     catalog = json.loads((root/'catalog.json').read_text('utf-8'))
     manifest = json.loads((root/'build-manifest.json').read_text('utf-8'))
@@ -56,7 +114,10 @@ def verify(root, cache, modes=None, cases_path=None, *, verify_archive=True):
     reports = 0
     cases = []
     sizes = []
-    for entry_index, entry in enumerate(catalog['maps'], 1):
+    live_official = bool(catalog.get('liveOfficial'))
+    if live_official:
+        reports, sizes = verify_live_official(root, catalog, manifest)
+    for entry_index, entry in enumerate([] if live_official else catalog['maps'], 1):
         entry_bytes = 0
         entry_art = set()
         for version, variant in entry['variants'].items():
@@ -157,7 +218,9 @@ def verify(root, cache, modes=None, cases_path=None, *, verify_archive=True):
     result = dict(status='PASS', entries=len(catalog['maps']), reports=reports,
                   files=len(actual_files)+1, zipBytes=archive_path.stat().st_size if verify_archive else None,
                   archiveVerified=verify_archive,
-                  exact_cells_and_search_unchanged=True)
+                  officialAnalysis='browser' if live_official else 'precomputed')
+    if not live_official:
+        result['exact_cells_and_search_unchanged'] = True
     all_files = [path for path in root.rglob('*') if path.is_file()]
     result['storage'] = dict(unpackedBytes=sum(path.stat().st_size for path in all_files),
         artworkBytes=sum(path.stat().st_size for path in all_files if path.suffix=='.webp'),

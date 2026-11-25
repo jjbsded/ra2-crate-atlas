@@ -12,7 +12,7 @@ const map=process.env.SIM_MAP,planFile=process.env.SIM_PLAN;assert(map&&planFile
  const ready=()=>p.waitForFunction(()=>{const v=CrateMapViewer,s=v.state;return !s.busy&&!v.simulation.waiting&&!v.simulation.computing&&!s.regionPending&&!s.unitBuffPending&&!s.buffExpectationPending&&!s.regionRecolorPending;},null,{timeout:180000});await ready();
  const plan=JSON.parse(fs.readFileSync(planFile,'utf8').replace(/^\uFEFF/,''));plan.map.version=await p.evaluate(()=>CrateMapViewer.simulation.model.source.version);
  await p.locator('#simulationImportFile').setInputFiles({name:'qa-layout.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(plan))});await p.waitForFunction(n=>CrateMapViewer.state.data.metadata.simulationPlan?.placements.length===n,plan.placements.length,{timeout:180000});await ready();
- await p.locator('#simulationPlaceTab').click();await p.locator('#minimap').uncheck();await p.locator('#simulationPaintMethod').selectOption('brush',{force:true});await p.locator('#simulationPlaceSize').fill('1');
+ await p.locator('#simulationPlaceTab').click();await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});await p.locator('#simulationPlaceShape').selectOption('brush',{force:true});await p.locator('#simulationPlaceSize').fill('1');
  const line=await p.evaluate(()=>{const v=CrateMapViewer,m=v.simulation.model,lines=new Map();m.eachPlacement(o=>{if(o.category==='STRUCTURES'&&o.type!=='GAYARD'){if(!lines.has(o.x))lines.set(o.x,[]);lines.get(o.x).push({x:o.x,y:o.y,id:o.id});}});return [...lines.values()].sort((a,b)=>b.length-a.length)[0].sort((a,b)=>a.y-b.y).slice(0,20);});assert.equal(line.length,20);
  const initial=await p.evaluate(()=>CrateMapViewer.simulation.model.plan),rows=[];
  async function stroke(tool){
@@ -22,7 +22,7 @@ const map=process.env.SIM_MAP,planFile=process.env.SIM_PLAN;assert(map&&planFile
   await p.mouse.down();for(const point of points.slice(1))await p.mouse.move(...point,{steps:2});await p.mouse.up();
   const timing=await p.evaluate(()=>{editPerf.stage=null;return{...editPerf,strokeMs:performance.now()-editPerf.start,placements:CrateMapViewer.simulation.model.plan.placements.length};});
   assert(timing.placements<initial.placements.length-10,'Native stroke must remove the sampled buildings');const start=Date.now();await ready();timing.backgroundMs=Date.now()-start;rows.push({tool,...timing});
-  await p.locator('#simulationUndo').click();await ready();assert.deepEqual(await p.evaluate(()=>CrateMapViewer.simulation.model.plan),initial,'One undo restores the entire stroke');
+  await p.locator('#editUndo').click();await ready();assert.deepEqual(await p.evaluate(()=>CrateMapViewer.simulation.model.plan),initial,'One undo restores the entire stroke');
  }
  await stroke('chrono');await stroke('restore');assert.deepEqual(errors,[]);
  fs.mkdirSync('output/other-operation-performance',{recursive:true});fs.writeFileSync('output/other-operation-performance/'+(toy?'toy':'full')+'-'+(process.env.EDIT_STAGE||'current')+'.json',JSON.stringify(rows,null,2));

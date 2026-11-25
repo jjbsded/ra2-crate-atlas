@@ -1,0 +1,535 @@
+{
+  "source": "Original Yuri mouse.shp / mousepal.pal",
+  "shpSha256": "e5a356737787d681dd1a2b1255c7c7d1e9bd8334e5674705f2ccc39cd12634df",
+  "paletteSha256": "4dcbe78b534a58fc972bce4b25aa58a2a56c9a5bb0ffbfcf5d6194be5dbde60c",
+  "files": {
+    "cursor-map-arrow.png": {
+      "frame": 0,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        0,
+        0
+      ],
+      "sha256": "f9cd93f243b98a4838da12045e8cc4eebda6c5c01f3dc3cd479d0306e47fd13a"
+    },
+    "cursor-map-select-18.png": {
+      "frame": 18,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "c6f38c80d351213729ff9bf99da50db060b90cd0df37416274d01bf508c1b17c"
+    },
+    "cursor-map-select-19.png": {
+      "frame": 19,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "0458b72ff7a863a56a346f48e7b3fd0cf31dab24a56f67ea4d7b793fcf4dba82"
+    },
+    "cursor-map-select-20.png": {
+      "frame": 20,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "954ff8c648b91adcb93a2ef42db9646dfa5e42e9590987af946a5fb6c253b7d0"
+    },
+    "cursor-map-select-21.png": {
+      "frame": 21,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "8ed57aabeb9b7b6432b7c51ff48b21264d686439ebdd3542854cb6254ac077df"
+    },
+    "cursor-map-select-22.png": {
+      "frame": 22,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "ff61545dbb0840c2ae3016c63228eaf9226b85770bd50115184e820b8551e65e"
+    },
+    "cursor-map-select-23.png": {
+      "frame": 23,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "3712a894ef30409a0a1c4a5424a5807f8eeef9b60d66128f16b77400c17193ef"
+    },
+    "cursor-map-select-24.png": {
+      "frame": 24,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "c66184f57d2f0e32952742787d09c40d9d4fed1e14b1b522ca1e2e4b55a51411"
+    },
+    "cursor-map-select-25.png": {
+      "frame": 25,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "32bd1ce9840cde2a2cf9b1d4caeec52be369b9b73cff72e87a5a1bce24cd8103"
+    },
+    "cursor-map-select-26.png": {
+      "frame": 26,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "d2b4d074b41bcd488396d799e46b1c7920eef578ab24796d198c51e2c7eb5a42"
+    },
+    "cursor-map-select-27.png": {
+      "frame": 27,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "1cbe5fa71a117e04f17430458a671734081a3633a02dedf48df66d287af2893d"
+    },
+    "cursor-map-select-28.png": {
+      "frame": 28,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "03779e5e051d2d40dc9554cf82430b875742fd48909aa9a6ac0a57dd941aecd3"
+    },
+    "cursor-map-select-29.png": {
+      "frame": 29,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "41348ad1e909b1c04688b05967955f8dbdcd9eb7be9f382d76b8cbba56731b9c"
+    },
+    "cursor-map-select-30.png": {
+      "frame": 30,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "cf345f8a153aab219ec9fc636530f0e69e3c6c40d7ff6b47bcd7a56fe282e7e4"
+    },
+    "cursor-map-move-31.png": {
+      "frame": 31,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "e0437d645ad76445fe017a660857492835da25e8203e53a8bd2cb44f822b58f7"
+    },
+    "cursor-map-move-32.png": {
+      "frame": 32,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "293c4ba3fc003c4b23eea7c1163172c4cd857b90fef0a8bee88af11ac37eb38f"
+    },
+    "cursor-map-move-33.png": {
+      "frame": 33,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "1317d5e553bfb9389d41bba1b5613cd4baaaef84f96ece938aaa9085c6075e70"
+    },
+    "cursor-map-move-34.png": {
+      "frame": 34,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "3067764c0c1cbdf27d241a93ec41ef697f8c1df91c74f499c6955a39261408fa"
+    },
+    "cursor-map-move-35.png": {
+      "frame": 35,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "504ee273c2afdaf2f49a465e24fd62f3b3bca41bddccfe4954015855659bf457"
+    },
+    "cursor-map-move-36.png": {
+      "frame": 36,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "a85ad599aef8645c8733f26b52c7a8552cd3a22f0457ce789bdb0a03b8f983e2"
+    },
+    "cursor-map-move-37.png": {
+      "frame": 37,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "c1f6e92ec2001b3afb1b6f6d72193b710e1a5f57ab197be9bf9bcf7b8815b87f"
+    },
+    "cursor-map-move-38.png": {
+      "frame": 38,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "903af716275fa9ea9621dd5b752902794ac8760da2b397e77d6c24fef4993b74"
+    },
+    "cursor-map-move-39.png": {
+      "frame": 39,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "d245221111902161a5a03886133ca01b1a7f652a545824558903c0b181f3904b"
+    },
+    "cursor-map-move-40.png": {
+      "frame": 40,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "5c3a8b0c367cb3fc51a24f34b263c35e698b2efd8fba8a39fdf1b50a5ae0aec4"
+    },
+    "cursor-map-blocked.png": {
+      "frame": 41,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "b7319e775954d9aa388d713df521a6a973cbe857b982330b062a15b56da35950"
+    },
+    "cursor-map-deploy-110.png": {
+      "frame": 110,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "40544ceade2d488831323ab83ee669fd02b3def935380aba5445dc348be142a0"
+    },
+    "cursor-map-deploy-111.png": {
+      "frame": 111,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "6ac39df0e04b74abefbb36ddadd5a74691363cfa9dd03c6b2b9d7bfb57d7f899"
+    },
+    "cursor-map-deploy-112.png": {
+      "frame": 112,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "10006e710975fc0c16a8507819c57954a7d9484cbe09af2ff967cb7c72c4ab91"
+    },
+    "cursor-map-deploy-113.png": {
+      "frame": 113,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "1db0908bab820a159da6896c31bc5caedcfbcacdf85611e7eb593f4b4aea6eea"
+    },
+    "cursor-map-deploy-114.png": {
+      "frame": 114,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "4a28118d67f1cc3a2a8de2e457e882552e4c0e66935b824220146eccba37590f"
+    },
+    "cursor-map-deploy-115.png": {
+      "frame": 115,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "dc80335ac600c595f7d54c6b8740e7687cf8b14472e598ecc37a793b571074cb"
+    },
+    "cursor-map-deploy-116.png": {
+      "frame": 116,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "68220cbf498e14ab1ed0db6efc68ef99e7b0f7b9347a9f6f0b842447cfe86f2d"
+    },
+    "cursor-map-deploy-117.png": {
+      "frame": 117,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "ecbe44eacf57b0fe2223da2e16b7c6ec371c89667efac42bd47ca76e4e4bcfb3"
+    },
+    "cursor-map-deploy-118.png": {
+      "frame": 118,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "161d30c858c32d8a76df770a32633de010248365d5a4d57d6d1f263a829ac7e5"
+    },
+    "cursor-map-no-deploy.png": {
+      "frame": 119,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "db47f249c5a27a6c01709b68b301249b0842429872789d2f1d8a17d983a491a2"
+    },
+    "cursor-scroll-385.png": {
+      "frame": 385,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "8036f224a9c13dfffc815d30f0d758f0c1fbb5db10e5fcad0686a60bc067c561"
+    },
+    "cursor-scroll-386.png": {
+      "frame": 386,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "7c1f68b5c297250924e0aabe21b59348875d43654677888f5305a31d6fb44f40"
+    },
+    "cursor-scroll-387.png": {
+      "frame": 387,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "8c9700a0eafe65c85996c4ac645c5a318b72fc4c11dd862dde2b270da53d5744"
+    },
+    "cursor-scroll-388.png": {
+      "frame": 388,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "24b013a7a31d58df101d0c4308930a7f0c2b9548cc32919de185eaa3f1680af5"
+    },
+    "cursor-scroll-389.png": {
+      "frame": 389,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "2401a844d5eb37a29910898d98370659b1c8c03e50daa50abb3edc6111faf37a"
+    },
+    "cursor-scroll-390.png": {
+      "frame": 390,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "fc9888984cf697d81f92b0e615c3e39b9d452fdc9fb006b0bb3ade7dae5ad004"
+    },
+    "cursor-scroll-391.png": {
+      "frame": 391,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "259a66207eed419d0d1b4736632b05a0b3730b2934485bf0918651d463bc4174"
+    },
+    "cursor-scroll-392.png": {
+      "frame": 392,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "4590bd6d14c3fdeac0db65b1522ec315deb6244d557a6048ed3b3778aded6353"
+    },
+    "cursor-scroll-393.png": {
+      "frame": 393,
+      "size": [
+        55,
+        43
+      ],
+      "hotspot": [
+        27,
+        21
+      ],
+      "sha256": "d5767ab6c87fba7515e7d6c4a9594d0cbad2ee021020f78da745327ae3ad85b5"
+    }
+  }
+}

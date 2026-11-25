@@ -1,4 +1,4 @@
-.cliff-page{max-width:1400px}
+.cliff-page{max-width:1800px}
 .cliff-controls{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0 10px}
 .cliff-controls select{max-width:100%}
 .cliff-examples{display:flex;gap:8px;flex-wrap:wrap}
@@ -6,10 +6,20 @@
 #cliffLoadError{color:#ffb6b6}
 #cliffLoadError:empty{display:none}
 #terrain3dDialog.cliff-inline{position:relative;inset:auto;display:block;width:100%;height:auto;max-height:none;margin:0;box-shadow:none;overflow:visible}
+#cliffRelationTuning .region-title-tuning-row{align-items:center}
+#cliffRelationTuning .region-title-tuning-row>span{min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.25}
 .cliff-inline .terrain3d-shell{height:auto}
 .cliff-inline #terrain3dStage{flex:none;height:clamp(300px,52vh,620px)}
 .cliff-inline .terrain3d-footer{flex:none;max-height:none;overflow:visible}
 .cliff-inline .terrain3d-header{padding:16px 22px 12px;margin:0}
 .cliff-inline .terrain3d-gesture{max-width:calc(100% - 32px)}
-[data-scene=single] .cliff-map-only{display:none!important}
+.cliff-placeholder{visibility:hidden;pointer-events:none}
+[data-scene=single] .cliff-map-only{visibility:hidden}
+.cliff-inline #terrain3dLegend[hidden]{display:flex!important;visibility:hidden;pointer-events:none}
+.cliff-inline #terrain3dLegendOther[hidden]{display:inline-flex!important;visibility:hidden}
+.cliff-inline #terrain3dLegend b{min-width:4ch;text-align:center}
+.cliff-inline .terrain3d-header h2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cliff-inline #terrain3dDetail{min-height:1lh}
+.cliff-inline #terrain3dRelations{min-height:28px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;align-content:flex-start}
+.cliff-layout-probe{position:fixed;left:-20000px;top:0;visibility:hidden;pointer-events:none}
 @media(max-width:600px){.cliff-controls>label{display:flex;flex-wrap:wrap;white-space:normal}.cliff-inline .terrain3d-controls,.cliff-inline .terrain3d-footer,.cliff-inline .terrain3d-header{padding-left:12px;padding-right:12px}.cliff-inline #terrain3dStage{height:380px}.cliff-inline .terrain3d-gesture{font-size:11px;left:6px;max-width:calc(100% - 12px)}}

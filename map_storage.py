@@ -10,7 +10,7 @@ import uuid
 import zlib
 
 PUBLICATION_LOCK = threading.RLock()
-COMPRESSED_DOWNLOADS = {'result.json', 'probability.json', 'cells.csv', 'rock-cells.csv', 'potential-rock-cells.csv'}
+COMPRESSED_DOWNLOADS = {'result.json', 'probability.json', 'object-audit.json', 'resource-audit.json', 'cells.csv', 'rock-cells.csv', 'potential-rock-cells.csv'}
 
 
 def singleflight(function):
@@ -57,9 +57,19 @@ def storage_path(path):
 
 
 def read_bytes(path):
-    path = storage_path(path)
-    data = path.read_bytes()
-    if path.suffix != '.gz':
+    stored = storage_path(path)
+    try:
+        data = stored.read_bytes()
+    except FileNotFoundError:
+        # A writer may have just switched the canonical URL to its other encoding.
+        with PUBLICATION_LOCK:
+            stored = storage_path(path)
+            data = stored.read_bytes()
+    return decode_bytes(stored, data)
+
+
+def decode_bytes(stored, data):
+    if stored.suffix != '.gz':
         return data
     try:
         return gzip.decompress(data)
@@ -82,7 +92,7 @@ def atomic_bytes(path, data):
         temporary.unlink(missing_ok=True)
 
 
-def write_report(path, report, *, compressed=True):
+def write_report(path, report, *, compressed=True, on_published=None):
     path = Path(path)
     plain = path.with_suffix('') if path.suffix == '.gz' else path
     target = plain.with_name(plain.name+'.gz') if compressed else plain
@@ -92,24 +102,36 @@ def write_report(path, report, *, compressed=True):
         atomic_bytes(target, data)
         alternate = plain if compressed else plain.with_name(plain.name+'.gz')
         alternate.unlink(missing_ok=True)
+        if on_published is not None:
+            on_published(target)
     return target
 
 
 def compress_downloads(folder):
     for name in COMPRESSED_DOWNLOADS-{'result.json'}:
         path = Path(folder)/name
-        if path.is_file():
-            raw = path.read_bytes()
-            data = gzip.compress(raw, 6, mtime=0)
-            with PUBLICATION_LOCK:
-                atomic_bytes(path.with_name(name+'.gz'), data)
-                path.unlink(missing_ok=True)
+        with PUBLICATION_LOCK:
+            if not path.is_file():
+                continue
+            with path.open('rb') as stream:
+                original = os.fstat(stream.fileno())
+                raw = stream.read()
+        data = gzip.compress(raw, 6, mtime=0)
+        with PUBLICATION_LOCK:
+            try:
+                current = path.stat()
+            except FileNotFoundError:
+                continue
+            if not os.path.samestat(original, current) or (original.st_size, original.st_mtime_ns) != (current.st_size, current.st_mtime_ns):
+                continue
+            atomic_bytes(path.with_name(name+'.gz'), data)
+            path.unlink()
 
 
 def accepts_gzip(header):
     encodings = {}
     for entry in header.lower().split(','):
-        name, *params = entry.strip().split(';')
+        name, *params = (part.strip() for part in entry.split(';'))
         quality = 1.0
         for param in params:
             if param.strip().startswith('q='):

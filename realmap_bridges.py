@@ -74,7 +74,12 @@ def above_ground(section, fields):
 
 
 def sprite_frame(cell):
-    frame = cell['overlayData']
+    frame = cell.get('overlayData', 0)
     if cell['overlayName'] in HIGH_NAMES and frame in (0, 9):
         frame += FRAME_VARIATION[(cell['x'] & 3) | ((cell['y'] & 3) << 2)]
     return frame
+
+
+def overlay_sprite(cell):
+    name = cell.get('overlayName')
+    return cell.get('visualOverlay') or (name, sprite_frame(cell) if name else 0)

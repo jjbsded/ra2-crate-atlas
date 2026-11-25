@@ -12,7 +12,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def ini(data, strict=False, *, irrelevant_duplicates=None):
+def ini(data, strict=False, *, irrelevant_duplicates=None, append_lists=False, relaxed_sections=(), rule_duplicates=None):
     if isinstance(data, bytes):
         for encoding in ('utf-8-sig', 'cp936', 'cp1252'):
             try:
@@ -23,21 +23,28 @@ def ini(data, strict=False, *, irrelevant_duplicates=None):
         else:
             raise ValueError('地图编码无法识别')
     result, current = {}, None
+    protected={'MAP','BASIC','LIGHTING','WAYPOINTS','STRUCTURES','INFANTRY','UNITS','AIRCRAFT','TERRAIN','BASE','TUBES','DIGEST','PREVIEW','ISOMAPPACK5','OVERLAYPACK','OVERLAYDATAPACK','PREVIEWPACK'}
+    relaxed=set(relaxed_sections)-protected
     for number, raw in enumerate(data.splitlines(), 1):
         line = raw.split(';', 1)[0].strip()
         if line.startswith('[') and line.endswith(']'):
             name = line[1:-1].strip().upper()
             if strict and name in result:
-                raise ValueError(f'第 {number} 行有重复节 [{name}]，请先明确来源')
+                if name not in relaxed:raise ValueError(f'第 {number} 行有重复节 [{name}]，请先明确来源')
+                if rule_duplicates is not None:rule_duplicates.append(dict(section=name,line=number))
             current = result.setdefault(name, {})
         elif '=' in line and current is not None:
             key, value = line.split('=', 1)
             key = key.strip().upper()
+            if key == '+' and append_lists and (name.endswith('TYPES') or name == '#INCLUDE'):
+                key = str(max((int(k) for k in current if k.isdigit()), default=-1)+1)
             if strict and key in current and current[key] != value.strip():
                 # Sight is not read by the static crate or image model. Record
                 # the ambiguity without choosing an engine INI precedence.
                 # All other conflicting keys retain the strict failure.
-                if key == 'SIGHT' and irrelevant_duplicates is not None:
+                if name in relaxed:
+                    if rule_duplicates is not None:rule_duplicates.append(dict(section=name,key=key,line=number,values=[current[key],value.strip()]))
+                elif key == 'SIGHT' and irrelevant_duplicates is not None:
                     irrelevant_duplicates.append(dict(section=name, key=key, line=number,
                         values=[current[key], value.strip()]))
                 else:

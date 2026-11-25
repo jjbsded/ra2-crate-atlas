@@ -151,9 +151,28 @@ def finish_preview(cells, res, theater, tmps, meta, folder, filename, progress, 
         meta['warnings'].insert(0, '部分加载：'+reason+'。已保留可读取的地形和对象；缺失规则可能影响全图的附近搜索及放置判定，未计算概率或禁行风险。')
     for c in cells.values():
         c.update(probability=None, multiplier=None, oneAttemptProbability=None, terms=[], marked=False, potentialMarked=False)
+    from incremental_probability import publish_terrain_preview
+    publish_terrain_preview(cells, res, theater, tmps, meta)
     rendering = render_ground(cells, res, theater, tmps, folder, meta, progress)
+    # Preview-only reports have no simulation source. Include just the object
+    # records and fields needed by the viewer's health and price overlays.
+    objects = [dict(category=o['category'], type=o['type'], x=o['x'], y=o['y'],
+                    fields=[None, None, o['health'], None, None, o['subcell']], onBridge=o['aboveGround'])
+               for o in theater.get('mapObjects', [])]
+    rules, art = theater['effectiveRules'], {}
+    price_rules = {name: {k: v for k, v in rules.get(name, {}).items() if k in fields}
+                   for name, fields in (('GENERAL', ('REFUNDPERCENT', 'CONDITIONYELLOW', 'CONDITIONRED')),
+                                        ('AUDIOVISUAL', ('CONDITIONYELLOW', 'CONDITIONRED')))}
+    for kind in {o['type'] for o in objects} & rules.keys():
+        cfg = rules[kind]
+        price_rules[kind] = {k: v for k, v in cfg.items() if k in
+                             ('COST', 'SOYLENT', 'UNSELLABLE', 'FIRESTORMWALL', 'IMAGE', 'INVISIBLEINGAME', 'WALL', 'HEIGHT', 'PIXELSELECTIONBRACKETDELTA')}
+        image = cfg.get('IMAGE', kind).upper()
+        art[image] = {k: v for k, v in res.art.get(image, {}).items()
+                      if k in ('HEIGHT', 'PIXELSELECTIONBRACKETDELTA', 'INVISIBLEINGAME', 'BUILDUP') or k.startswith('FOUNDATION')}
+    rendering['objectAnnotations'] = dict(objects=objects, rules=price_rules, art=art)
     for missing in rendering.get('missingSprites', []):
-        meta['loadIssues'].append(dict(message='地形物／覆盖物贴图未能绘制：'+missing, count=1, cells=[]))
+        meta['loadIssues'].append(dict(message='地形物／覆盖物贴图未能绘制：'+missing, category='artwork', count=1, cells=[]))
     meta['partialAnalysis'] = bool(reason or meta['loadIssues'])
     meta['elapsedSeconds'] = round(time.perf_counter()-start, 3)
     report = dict(schemaVersion=3, model='partial-map-preview' if reason else 'mod-visual-preview',
@@ -163,19 +182,21 @@ def finish_preview(cells, res, theater, tmps, meta, folder, filename, progress, 
     return report
 
 
-def partial_preview(data, folder, version, filename, progress, mix_paths=None, minerals_enabled=True, reason=None, simulation=None):
+def partial_preview(data, folder, version, filename, progress, mix_paths=None, minerals_enabled=True, reason=None, simulation=None, *, use_map_lighting=True):
     start = time.perf_counter()
     folder.mkdir(parents=True, exist_ok=True)
     progress('部分内容尚不支持，继续读取可用地形与对象', 10)
     cells, res, theater, tmps, meta = parse_map(data, folder, version, progress, mix_paths,
         visual_only=True, minerals_enabled=minerals_enabled, simulation=simulation)
+    from realmap_palette_lighting import configure as configure_lighting
+    configure_lighting(theater, meta, use_map_lighting)
     (folder/'source.map').write_bytes(data)
     from realmap_approx import prepare
     prepare(cells, res, theater, meta, reason)
     return finish_analysis(cells, res, theater, tmps, meta, folder, filename, progress, start)
 
 
-def analyze_directory(data, folder, filename, progress, minerals_enabled=True, resource_root=None, simulation=None, analysis_context=None):
+def analyze_directory(data, folder, filename, progress, minerals_enabled=True, resource_root=None, simulation=None, analysis_context=None, *, use_map_lighting=True):
     from realmap_mod import ModResources, selected_root
     from realmap_approx import prepare
     root = resource_root or selected_root()
@@ -188,36 +209,41 @@ def analyze_directory(data, folder, filename, progress, minerals_enabled=True, r
     res = analysis_context or ModResources(root, source)
     cells, res, theater, tmps, meta = parse_map(data, folder, res.version, progress,
         resource_context=res, visual_only=True, minerals_enabled=minerals_enabled, simulation=simulation)
+    from realmap_palette_lighting import configure as configure_lighting
+    configure_lighting(theater, meta, use_map_lighting)
     found = res.discovery
     meta.update(filename=Path(filename.replace('\\','/')).name[:160], resourceProfile='directory',
                 previewOnly=True, version='directory', engineVersion=res.version, resourceFiles=list(res.mix_paths),
-                resourceRoot=found['config']['root'], resourceFingerprint=found['fingerprint'],
+                resourceRoot=found['config']['root'], resourceSelection=found['selection'], resourceFingerprint=found['fingerprint'],
                 resourceSources=found['sources'], artSha256=res.art_hash)
-    meta['warnings'] = ['目录资源：按可读规则套用原版搜索／放箱框架，未验证扩展 DLL 行为，概率仅供参考。',
-                        '动画显示静态帧，未运行触发、任务或扩展 DLL。',
-                        *found['assumptions'], *found['issues'], *meta['warnings']]
-    for message in found['issues']:
+    if found.get('baseRoot'):
+        meta['resourceBaseRoot'] = found['baseRoot']
+    if found.get('resourceProfile'):
+        meta['rendererProfile'] = {k:found['resourceProfile'][k] for k in ('path','sha256','engine','rules','art')}
+    for message in found['mapWarnings']:
         meta['loadIssues'].append(dict(message=message, count=1, cells=[]))
+    rule_issues = {'include-limit': '外部 INI 超出读取上限', 'include-cycle': '外部 INI 存在循环引用',
+                   'ambiguous-include-list': '外部 INI 引用有歧义', 'unsupported-inheritance-or-list-syntax': '部分规则语法未识别'}
     for entry in res.context.issues:
         code = entry['code']
         if code == 'unresolved-include-or-root':
-            message = '外部 INI 未找到或无法读取：'+entry.get('name', '未知')+'；仅使用成功加载的定义。'
-        elif code in ('include-limit', 'include-cycle', 'ambiguous-include-list', 'unsupported-inheritance-or-list-syntax'):
-            message = '规则解析采用近似处理：'+code+'；仅使用成功加载的定义。'
+            message = '未读取外部 INI：'+entry.get('name', '未知')
+        elif code in rule_issues:
+            message = rule_issues[code]
         else:
             continue
         meta['warnings'].append(message)
         meta['loadIssues'].append(dict(message=message, count=1, cells=[]))
     prepare(cells, res, theater, meta)
     report = finish_analysis(cells, res, theater, tmps, meta, folder, filename, progress, start)
-    (folder/'resource-audit.json').write_text(json.dumps(dict(discovery=res.context.identity,
-        sources=res.context.sources, issues=res.context.issues), ensure_ascii=False, indent=2), 'utf8')
+    write_report(folder/'resource-audit.json', dict(discovery=res.context.identity, profile=found.get('resourceProfile'),
+        sources=res.context.sources, issues=res.context.issues, archiveIssues=found['issues']), compressed=False)
     return report
 
 
-def analyze(data, folder, version='yr', filename='map.yrm', progress=lambda *args: None, mix_paths=None, minerals_enabled=True, resource_root=None, *, use_precomputed=True, simulation=None, analysis_context=None):
+def analyze(data, folder, version='yr', filename='map.yrm', progress=lambda *args: None, mix_paths=None, minerals_enabled=True, resource_root=None, *, use_precomputed=True, simulation=None, analysis_context=None, use_map_lighting=True):
     if version in ('directory', 'shikong'):
-        return analyze_directory(data, folder, filename, progress, minerals_enabled=minerals_enabled, resource_root=resource_root, simulation=simulation, analysis_context=analysis_context)
+        return analyze_directory(data, folder, filename, progress, minerals_enabled=minerals_enabled, resource_root=resource_root, simulation=simulation, analysis_context=analysis_context, use_map_lighting=use_map_lighting)
     start = time.perf_counter()
     folder.mkdir(parents=True, exist_ok=True)
     try:
@@ -226,7 +252,9 @@ def analyze(data, folder, version='yr', filename='map.yrm', progress=lambda *arg
         # The preview repeats validation of the map core and compressed terrain.
         # Corrupt/non-map input still fails; unsupported model data can load.
         return partial_preview(data, folder, version, filename, progress, mix_paths,
-                               minerals_enabled=minerals_enabled, reason=str(error), simulation=simulation)
+                               minerals_enabled=minerals_enabled, reason=str(error), simulation=simulation, use_map_lighting=use_map_lighting)
+    from realmap_palette_lighting import configure as configure_lighting
+    configure_lighting(theater, meta, use_map_lighting)
     meta['resourceFiles'] = [Path(p).name for p in res.mix_paths]
     (folder/'source.map').write_bytes(data)
     return finish_analysis(cells, res, theater, tmps, meta, folder, filename, progress, start, use_precomputed=use_precomputed and simulation is None)
@@ -285,10 +313,18 @@ def compute_analysis(cells, folder, meta, theater, progress):
 
 
 def finish_analysis(cells, res, theater, tmps, meta, folder, filename, progress, start, *, use_precomputed=True):
+    from crate_generation import annotate
+    source = theater.get('_layoutPrepared', {}).get('m')
+    if source is not None:
+        annotate(meta, source, theater['effectiveRules'])
+        from shipyard_rules import inspect as inspect_shipyards
+        meta['shipyards']=inspect_shipyards(source,theater['effectiveRules'])
     version = meta['version']
     approximate = bool(meta.get('approximate'))
     meta.setdefault('resourceFiles', [str(p) for p in res.mix_paths])
     meta['filename'] = Path(filename.replace('\\', '/')).name[:160]
+    from incremental_probability import publish_terrain_preview
+    publish_terrain_preview(cells, res, theater, tmps, meta)
     from official_precomputed import restore, model_fingerprint
     if version in ('ra2', 'yr') and not approximate:
         meta['calculationModelSha256'] = model_fingerprint()
@@ -308,8 +344,9 @@ def finish_analysis(cells, res, theater, tmps, meta, folder, filename, progress,
     cells = {p:dict(c) for p,c in cells.items()}
     for c in cells.values():
         if c.get('bridge'): c['bridge'] = dict(c['bridge'])
-    finish = lambda: complete_analysis(cells, res, theater, tmps, meta, folder, progress, start, computed)
-    return PendingAnalysis(finish) if defer_render_requested() else finish()
+    deferred=defer_render_requested()
+    finish = lambda: complete_analysis(cells, res, theater, tmps, meta, folder, progress, start, computed, write_result=not deferred)
+    return PendingAnalysis(finish) if deferred else finish()
 
 
 class PendingAnalysis:
@@ -317,20 +354,19 @@ class PendingAnalysis:
         self.finish = finish
 
 
-def complete_analysis(cells, res, theater, tmps, meta, folder, progress, start, computed):
+def complete_analysis(cells, res, theater, tmps, meta, folder, progress, start, computed, *, write_result=True):
     version = meta['version']; approximate = bool(meta.get('approximate'))
     markers, potential, clearance = computed['markers'], computed['potentialMarkers'], computed['clearance']
     rendering = render_ground(cells, res, theater, tmps, folder, meta, progress)
     if approximate:
         for missing in rendering.get('missingSprites', []):
-            meta['loadIssues'].append(dict(message='地形物／覆盖物贴图未能绘制：'+missing, count=1, cells=[]))
+            meta['loadIssues'].append(dict(message='地形物／覆盖物贴图未能绘制：'+missing, category='artwork', count=1, cells=[]))
     meta['elapsedSeconds'] = round(time.perf_counter()-start, 3)
     report = dict(schemaVersion=3 if approximate else 2, model='approximate-unknown-failure' if approximate else ('original-YR-1.001' if version == 'yr' else 'original-RA2-1.006')+'-static-next-crate', metadata=meta, rendering=rendering,
                   **computed, cells=list(cells.values()))
     if 'regionNavigation' not in report:
         from region_navigation import build as build_navigation
         report['regionNavigation'] = build_navigation(report, theater['effectiveRules'])
-    write_report(folder/'result.json', report, compressed=False)
     with (folder/'cells.csv').open('w', encoding='utf-8-sig', newline='') as output:
         names = ['x', 'y', 'level', 'slope', 'rawLand', 'land', 'postLand', 'overlayName', 'terrain', 'occupied',
                  'occupiedGround', 'occupiedDeck', 'status', 'ghostReason',
@@ -353,6 +389,10 @@ def complete_analysis(cells, res, theater, tmps, meta, folder, progress, start, 
                              json.dumps(c['removable'], ensure_ascii=False), json.dumps(risk['witness']), json.dumps(c['higher']), clearance['description']])
     from map_results import remember_analysis_context
     meta['resourceContextSeeded'] = bool(remember_analysis_context(meta, folder/'result.json', res))
+    # Standalone consumers read the same completed report that this function
+    # returns. MapJobs attaches request metadata before its own publication.
+    if write_result:
+        write_report(folder/'result.json', report, compressed=False)
     return report
 
 

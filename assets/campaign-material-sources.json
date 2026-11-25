@@ -1,0 +1,242 @@
+[
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all01t.map",
+    "sha256": "ad64c9293a8bccb85c38f5871a974ed9c09b8b5da11bb346e990423bf625c79c"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all02s.map",
+    "sha256": "5ebd7a3aaa60215a6da1f63e87a53c4ebf8cb28378b09f7128953ab05e6425fc"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all03u.map",
+    "sha256": "186e317d4be77eaeec8e0b09e5c813f6ff95aa01e4e206f4b4c82178bf679a61"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all04u.map",
+    "sha256": "09e52db16946a330c032e988679ef61ff7745670ddad5e9bfcf96f916d18d093"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all05s.map",
+    "sha256": "d09cebddc1f4009098dfa48b18bf4022e6e4d00801f1ca8efd99917f185bb225"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all06u.map",
+    "sha256": "9e02b8fa4c570000c2bb34c9b0e702b143e2e93ae529faa36556e1f43af0f922"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all07t.map",
+    "sha256": "3925c1211d86938a7137ff0df11cba85c59d3ae75742221d5e2d4d502d33c103"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all08u.map",
+    "sha256": "71a119187bd8f78a1c7677636e20a18a258f24dc94add2ac2b108a3dae9df8ea"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all09t.map",
+    "sha256": "89a243ea0d9ccc802bd6e1d7da4d271d0077f86c3883802e27be7840364ac279"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all10s.map",
+    "sha256": "ac0ea14ec650256a014626db7c78135bb74168ba86d4eb863d987f04b07d1593"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all11t.map",
+    "sha256": "08456515dd5e258f5a9ff73b8961491883eccaa3635a8f008dcb1f9369d43887"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "all12s.map",
+    "sha256": "e6d31134742f8566a425a252113fa6b8e3f3eb178b00e34124deec4f7e11250b"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "trn01t.map",
+    "sha256": "4dcec9e12f2541e4c15bf1e7da78c6ff74932c794837c35029a02de5bf43cd71"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS01",
+    "file": "trn02t.map",
+    "sha256": "35f7b531a8d0312ca7e44fa1da33f88dde1af48ac3781841bc74d3122c498445"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov01t.map",
+    "sha256": "7f4492961d30b5799367aa840ba007932057b19a22a77f95475a18ca1407b99f"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov02t.map",
+    "sha256": "ea3aff6876f7e81e76284a2c9b41ee693c71f0f27e1ae45542e8f5ea95c96ae7"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov03u.map",
+    "sha256": "a0ec1cd648f2b1f5cd122713d405b514634941977289080e22990021f8719c05"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov04s.map",
+    "sha256": "a0a95b26639cc1d4d916dea3a264a18e409bef3d2b84c245e67cd250defc2100"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov05u.map",
+    "sha256": "31c6883ce678c0bcede293c571a610d355319a7cd729d45560183ced152a5629"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov06t.map",
+    "sha256": "bea4548cca589aa1caf6fbc4e69700f8b408d650b700b71c65242f0df9eeeb83"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov07s.map",
+    "sha256": "0ad2fde5c76f17085065f7b43cb76045935774092b2498badc44fe91e7793171"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov08u.map",
+    "sha256": "91817fa1585e631cd929b6356ccc29c99f1dfb8144c52cd225e3eeb924370b7e"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov09u.map",
+    "sha256": "ef2dd5c5280d20f5759c02cebf860111280dc0f091c322f21b42eeae6b53c8b6"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov10t.map",
+    "sha256": "5c3d8b26e05a0a73530630db8353637fa9ed7072144d5360e1ab994869428449"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov11s.map",
+    "sha256": "2f51c08a063f3c4d648bd486672eacc50d3f32903aa14e9566bfd2030464fc7f"
+  },
+  {
+    "version": "ra2",
+    "archive": "MAPS02",
+    "file": "sov12s.map",
+    "sha256": "f69c18a54ce5915c9cdc08c2f10113853bc8656cf3e5f1392a64818a700d2720"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "all01umd.map",
+    "sha256": "dee38769f2247a85908705486c175ef14a4cf90437899defe7c8b4c0d1c51fb0"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "all02umd.map",
+    "sha256": "168ed42024991b6c2af4de0e5a667e9c2bf15767741efe99dac975721460b303"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "all03umd.map",
+    "sha256": "b84a2e689cc00f0be064ecbfcd385635ac037f28bf8f72c02b426a0e52ff1547"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "all04dmd.map",
+    "sha256": "f1621a21e7221c1e475a52dccd4a04bb3125f8a095377c917e2122019f2157b2"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "all05umd.map",
+    "sha256": "7ee8148ad4b0092b7970588d9b064ddd6b753fc7bfb352bcc043affeb72c6aed"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "all06umd.map",
+    "sha256": "cfd2b50c5448fd84ab3647ff3a95f96b45e8dccd6a72b2601c0bb603cddeeb63"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "all07smd.map",
+    "sha256": "0ec687c320382e4c02cf66eec0153b713e56c4449fab7d29b5a19b61bf10e4f3"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "sov01umd.map",
+    "sha256": "498b989a4b6f579dee0904a77f1fabf982c14786db21a46c41900fc8344ec72b"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "sov02smd.map",
+    "sha256": "139a7f17a17cefc20d12c21e9221d94ff6e1e8894ac09ab716fc9f6975d5a665"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "sov03umd.map",
+    "sha256": "df69d0f63f982823bb5818d3d49776028a719a2c20ced2526fab8f5cecb49fe6"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "sov04dmd.map",
+    "sha256": "702bd788efbd08ae5b7591a1dfc240684e73faedace2ffaac68baefdfd0fb12a"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "sov05umd.map",
+    "sha256": "22518e8b4a86331a9172048e10de13b45c2826ea4fdf4d2203b58994b897761b"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "sov06lmd.map",
+    "sha256": "f55b65fd33a53dd03f61b48259d7732d260a4f97170e6dcf0767a61af82403a4"
+  },
+  {
+    "version": "yr",
+    "archive": "mapsmd03",
+    "file": "sov07tmd.map",
+    "sha256": "eacf89952cb6e8eacd762f97895a062e0b6bfa16c8f916b901c1e667def266d4"
+  }
+]

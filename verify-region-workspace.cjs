@@ -6,15 +6,17 @@ const R=require('./region-statistics.js'),M=require('./map-renderer.js'),P=requi
 const listeners={},windowListeners={},nodes=new Map(),memory=new Map();
 function element(tag='div'){
  const e=tag==='canvas'?createCanvas(180,90):{};
- return Object.assign(e,{value:'',checked:false,hidden:false,disabled:false,children:[],style:{setProperty(){}},classList:{toggle(){}},
-  setAttribute(){},append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},
+ return Object.assign(e,{value:'',checked:false,hidden:false,disabled:false,children:[],selectedOptions:[],style:{setProperty(){}},classList:{toggle(){},add(){}},ownerDocument:{createElement:element},
+  attributes:{},dataset:{},setAttribute(k,v){this.attributes[k]=v;},getAttribute(k){return this.attributes[k]??null;},
+  querySelector(selector){if(selector==='summary')return this.summary??=element('summary');return null;},
+  append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},
   addEventListener(type,fn){this['on'+type]=fn;},click(){if(!this.disabled)this.onclick?.();},focus(){},closest(){return null;}});
 }
 const $=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);};
 const cells=Array.from({length:100},(_,i)=>{const x=i%10+1,y=Math.floor(i/10)+1;return {x,y,level:0,px:30*(x-y)+300,py:15*(x+y),land:0,usable:x>1,cameraCoverage:y<10?1:0};});
 const lookup=new Map(cells.map(c=>[`${c.x},${c.y}`,c])),data={metadata:{sourceSha256:'fixture',waypoints:{0:'2003',1:'4005',7:'7008',8:'2002',26:'3003',2:'-1',3:'2003oops',4:'999999'}},rendering:{width:600,height:330,origin:[300,0],cameraRect:[0,0,600,300]}};
 const state={data,cells,lookup,image:createCanvas(600,330),x:0,y:0,scale:1},area={x:0,y:0,w:600,h:330};
-const display={baselineNumerator:1n,get:()=>({numerator:1n})};
+const display={metadata:{},baselineNumerator:1n,get:()=>({numerator:1n})};
 const stored=R.defaults();stored.regions[0].cells.add(R.key(cells[0]));delete stored.selectionBoundsVersion;
 const storageKey='crate-atlas.regions.v1.fixture';memory.set(storageKey,R.encode(stored));
 $('regionTool').value='brush-ellipse';$('regionOperation').value='add';$('regionWidth').value=$('regionHeight').value='1';$('regionSort').value='all.total';$('players').checked=true;
@@ -24,6 +26,7 @@ const context={CrateRegionStatistics:R,CrateRegionAuto:require('./region-auto.js
  window:{addEventListener:(k,v)=>windowListeners[k]=v},localStorage:{getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v)},setTimeout:()=>1,clearTimeout(){}};
 vm.createContext(context);vm.runInContext(fs.readFileSync('region-overlay-cache.js','utf8'),context);vm.runInContext(fs.readFileSync('region-thumbnails.js','utf8'),context);vm.runInContext(fs.readFileSync('region-statistics-ui.js','utf8'),context);
 let pointedCell=cells[0];
+context.CrateDisplayModes=require('./display-modes.js');
 const ui=context.CrateRegionStatisticsUI.create({getState:()=>state,getDisplay:()=>display,schedule(){},pick:()=>pointedCell,area,onMode(){}});
 data.cells=cells;data.regionNavigation={version:context.CrateRegionAuto.navigationVersion,count:cells.length,flags:Buffer.alloc(cells.length,17).toString('base64')};
 const settleFill=async()=>{for(let n=0;n<8;n++)await Promise.resolve();};
@@ -40,14 +43,14 @@ pointedCell=lookup.get('9,9');ui.move({x:pointedCell.px,y:pointedCell.py});
 assert.equal(ui.hoverInfo().regions.length,0,'Hover reports the pointed cell, not the active region.');
 pointedCell=cells[0];assert.equal(ui.hoverInfo().selectable,false);
 ui.leave();assert.equal(ui.hoverInfo(),null,'Leaving the map must clear stale membership.');
-assert.equal($('regionRedo').disabled,true);$('regionUndo').click();assert.equal(snapshot().regions[0].cells.length,0);
-assert.equal($('regionRedo').disabled,false);$('regionRedo').click();assert.deepEqual(snapshot().regions[0].cells,first.regions[0].cells);
-$('regionUndo').click();paint(8,8);assert.equal($('regionRedo').disabled,true,'A new edit clears the redo branch.');
-const second=snapshot();$('regionUndo').click();
+assert.equal($('editRedo').disabled,true);$('editUndo').click();assert.equal(snapshot().regions[0].cells.length,0);
+assert.equal($('editRedo').disabled,false);$('editRedo').click();assert.deepEqual(snapshot().regions[0].cells,first.regions[0].cells);
+$('editUndo').click();paint(8,8);assert.equal($('editRedo').disabled,true,'A new edit clears the redo branch.');
+const second=snapshot();$('editUndo').click();
 listeners.keydown({ctrlKey:true,key:'Z',shiftKey:true,preventDefault(){},target:{closest(){return null;}}});
 assert.deepEqual(snapshot().regions[0].cells,second.regions[0].cells);
 $('regionTransparency').value='25';$('regionTransparency').oninput();$('regionTransparency').onchange();assert.equal(snapshot().transparency,25);
-$('regionUndo').click();assert.equal(snapshot().transparency,80);$('regionRedo').click();assert.equal(snapshot().transparency,25);
+$('editUndo').click();assert.equal(snapshot().transparency,80);$('editRedo').click();assert.equal(snapshot().transparency,25);
 $('regionClear').click();const old=lookup.get('1,1');$('regionTool').value='box-screen';ui.down({x:old.px,y:old.py});ui.up();
 assert.equal(snapshot().regions[0].cells.length,0,'Click fallback must not add forbidden cells.');
 $('regionTool').value='box-game';ui.down({x:20,y:20});ui.move({x:590,y:300});ui.up();
@@ -63,43 +66,56 @@ const point=c=>({x:c.px,y:c.py});
 const chooseTool=t=>{$('regionTool').value=t;$('regionTool').onchange();};
 function resetSelection(d=R.defaults()){ui.beforeLoad();memory.set(storageKey,R.encode(d));ui.load();}
 function clickCell(cell,e=mods()){pointedCell=cell;ui.down(point(cell),e);ui.up();}
+// The footprint must show individual cells and agree with the click, even at
+// a sub-cell pointer position or along the editable boundary.
+for(const [cell,diameter] of [[a,3],[lookup.get('2,8'),4]]){
+ resetSelection();chooseTool('brush-ellipse');$('regionWidth').value=String(diameter);
+ const cursor={x:cell.px+7,y:cell.py-3};ui.move(cursor);
+ const previewCanvas=createCanvas(600,330),preview=previewCanvas.getContext('2d');ui.preview(preview,state);
+ const pixels=preview.getImageData(0,0,600,330).data,alpha=(x,y)=>pixels[(y*600+x)*4+3];
+ const shown=cells.filter(c=>alpha(c.px,c.py)>0).map(R.key);
+ assert.ok(shown.length>1);
+ assert.ok(alpha(cell.px+15,Math.round(cell.py-7.5))>alpha(cell.px,cell.py),'Interior grid edges are visible');
+ ui.down(cursor);ui.up();
+ assert.deepEqual(shown.sort((x,y)=>x-y),snapshot().regions[0].cells.slice().sort((x,y)=>x-y),'Preview matches painted cells');
+}
+$('regionWidth').value='1';
 // Undo region edits without restoring independent view/tool preferences.
 resetSelection();chooseTool('brush-game');clickCell(a);
 $('regionShowTotals').click();assert.equal(snapshot().showTotals,false);
 $('regionToolbarOptions').children.find(e=>e.value==='r2').onclick();chooseTool('fill');$('regionOperation').value='remove';$('regionWidth').value='5';
-$('regionUndo').click();assert.equal(snapshot().showTotals,false);assert.equal(snapshot().active,'r2');assert.equal(snapshot().regions[0].cells.length,0);
+$('editUndo').click();assert.equal(snapshot().showTotals,false);assert.equal(snapshot().active,'r2');assert.equal(snapshot().regions[0].cells.length,0);
 assert.equal($('regionTool').value,'fill');assert.equal($('regionOperation').value,'remove');assert.equal($('regionWidth').value,'5');
-$('regionShowTotals').click();$('regionRedo').click();assert.equal(snapshot().showTotals,true);assert.equal(snapshot().active,'r2');assert(snapshot().regions[0].cells.includes(ka));
+$('regionShowTotals').click();$('editRedo').click();assert.equal(snapshot().showTotals,true);assert.equal(snapshot().active,'r2');assert(snapshot().regions[0].cells.includes(ka));
 resetSelection();chooseTool('brush-game');$('regionOperation').value='add';$('regionWidth').value='1';pointedCell=a;ui.down(point(a));$('regionShowTotals').click();ui.cancel();assert.equal(snapshot().showTotals,false,'Cancel also preserves the latest title setting');
 console.log('PASS undo/redo/cancel preserve title visibility, current target, brush, operation and size');
 const sample=R.defaults();sample.overlap=true;sample.active='r2';sample.regions[0].cells.add(ka);sample.regions[2].cells.add(ka);sample.regions[1].cells.add(kb);
-resetSelection(sample);chooseTool('brush-circle');const membership=members(snapshot());
-$('regionEyedropper').click();assert.equal($('regionTool').value,'picker');
-clickCell(a);assert.equal(snapshot().active,'r3','Sample the topmost region when current region is absent.');
-assert.equal($('regionTool').value,'brush-circle','Successful picker restores the last non-picker tool.');
+resetSelection(sample);chooseTool('brush-ellipse');const membership=members(snapshot());
+assert(ui.selectSample(a));assert.equal(snapshot().active,'r3','Sample the topmost region when current region is absent.');
+assert.equal($('regionTool').value,'brush-ellipse','Successful picker restores the last non-picker tool.');
 assert.deepEqual(members(snapshot()),membership,'Sampling must never paint.');
 clickCell(b,mods(false,true));assert.equal(snapshot().active,'r2');assert.deepEqual(members(snapshot()),membership);
-assert.equal($('regionUndo').disabled,true,'Sampling does not create undo entries.');
-chooseTool('picker');clickCell(c);assert.equal(snapshot().active,R.EMPTY);assert.equal($('regionTool').value,'brush-circle','Sampling Empty restores the previous brush.');
-chooseTool('picker');pointedCell=a;ui.down(point(a),mods());ui.move(point(b),false,mods());ui.up();assert.equal(snapshot().active,R.EMPTY,'Dragging in picker must not sample.');
+assert.equal($('editUndo').disabled,true,'Sampling does not create undo entries.');
+clickCell(c,mods(false,true));assert.equal(snapshot().active,R.EMPTY);assert.equal($('regionTool').value,'brush-ellipse','Sampling Empty preserves the previous brush.');
+pointedCell=a;ui.down(point(a),mods(false,true));ui.move(point(b),false,mods(false,true));ui.up();assert.equal(snapshot().active,R.EMPTY,'Dragging in picker must not sample.');
 assert.deepEqual(members(snapshot()),membership);
-$('regionEyedropper').click();assert.equal($('regionTool').value,'brush-circle');
+assert.equal($('regionTool').value,'brush-ellipse');
 // Empty is a persistent erase target, not a thirteenth statistics region.
 assert.equal(snapshot().regions.length,12);assert.equal($('regionOptions').children[0].value,R.EMPTY);
 assert.ok($('regionName').disabled&&$('regionColor').disabled&&$('regionDelete').disabled&&$('regionClear').disabled);
 ui.load();assert.equal(snapshot().active,R.EMPTY,'Empty selection survives reload.');
-for(const brush of ['brush-screen','brush-game','brush-circle','brush-ellipse','box-screen','box-game','fill'])for(const operation of ['add','remove'])for(const shift of [false,true]){
+for(const brush of ['brush-screen','brush-game','brush-ellipse','box-screen','box-game','fill'])for(const operation of ['add','remove'])for(const shift of [false,true]){
  const erase=R.decode(R.encode(sample),new Map(cells.map(cell=>[R.key(cell),cell])));erase.active=R.EMPTY;
  resetSelection(erase);chooseTool(brush);$('regionOperation').value=operation;clickCell(a,mods(shift));if(brush==='fill')await settleFill();
  const erased=snapshot();assert.ok(erased.regions.every(r=>!r.cells.includes(ka)),`${brush}/${operation}/${shift}: erase every overlapping membership`);
  assert.ok(erased.regions[1].cells.includes(kb),'Unhit cells are preserved.');
- $('regionUndo').click();assert.deepEqual(members(snapshot()),members(JSON.parse(R.encode(erase))));
- $('regionRedo').click();assert.deepEqual(members(snapshot()),members(erased));
+ $('editUndo').click();assert.deepEqual(members(snapshot()),members(JSON.parse(R.encode(erase))));
+ $('editRedo').click();assert.deepEqual(members(snapshot()),members(erased));
 }
 resetSelection({...sample,active:R.EMPTY});chooseTool('brush-game');pointedCell=a;ui.down(point(a),mods());ui.cancel();
 assert.deepEqual(members(snapshot()),membership,'Cancel restores all erased memberships.');
 clickCell(c,mods(false,true));assert.equal(snapshot().active,R.EMPTY);assert.equal($('regionTool').value,'brush-game');
-chooseTool('picker');clickCell(cells[0]);assert.equal(snapshot().active,R.EMPTY);assert.equal($('regionTool').value,'brush-game','An unselectable cell samples Empty and restores the previous tool.');
+clickCell(cells[0],mods(false,true));assert.equal(snapshot().active,R.EMPTY);assert.equal($('regionTool').value,'brush-game','An unselectable cell samples Empty and preserves the previous tool.');
 console.log('PASS: Empty picker, persistence, all brushes/boxes/fill, overlapping erasure, both operations/Shift, undo/redo/cancel.');
 resetSelection();chooseTool('brush-game');$('regionOperation').value='add';
 clickCell(a);assert.ok(snapshot().regions[0].cells.includes(ka));
@@ -116,21 +132,21 @@ chooseTool('box-game');pointedCell=a;ui.down(point(a),mods());pointedCell=c;ui.m
 listeners.keydown({key:'Shift',...mods(true),target:{closest(){return null;}}});ui.up();
 assert.ok(!snapshot().regions[0].cells.includes(ka));assert.ok(!snapshot().regions[0].cells.includes(kc),'Shift affects the rectangle committed on release.');
 windowListeners.blur();chooseTool('brush-game');clickCell(a);assert.ok(snapshot().regions[0].cells.includes(ka),'Blur clears stuck modifier keys.');
-chooseTool('picker');pointedCell=a;ui.down(point(a),mods());ui.cancel();assert.ok(snapshot().regions[0].cells.includes(ka),'Canceling a pick is harmless.');
+pointedCell=a;ui.down(point(a),mods(false,true));ui.cancel();assert.ok(snapshot().regions[0].cells.includes(ka),'Canceling a pick is harmless.');
 const beforeLayout=snapshot(),oldRegionTotal=$('regionLive').textContent,previousGet=display.get;
 display.get=()=>({numerator:3n});ui.load({preserve:true});
 assert.deepEqual(snapshot(),beforeLayout,'Layout switch must retain all region settings/memberships.');
-assert.equal($('regionUndo').disabled,false,'Layout switch must preserve undo history.');
+assert.equal($('editUndo').disabled,false,'Layout switch must preserve undo history.');
 assert.notEqual($('regionLive').textContent,oldRegionTotal,'Region totals must use the new layout, not cached probabilities.');
-$('regionUndo').click();assert.ok(!snapshot().regions[0].cells.includes(ka));
-$('regionRedo').click();assert.deepEqual(snapshot(),beforeLayout,'Redo still works after layout change.');
+$('editUndo').click();assert.ok(!snapshot().regions[0].cells.includes(ka));
+$('editRedo').click();assert.deepEqual(snapshot(),beforeLayout,'Redo still works after layout change.');
 display.get=previousGet;
 // Fill is an atomic click tool. Drag/cancel cannot merge, and Ctrl still picks.
 const fillDoc=R.defaults();fillDoc.autoHandled=true;fillDoc.regions[1].cells=new Set([ka,R.key(lookup.get('6,5')),kb]);
 resetSelection(fillDoc);chooseTool('fill');clickCell(a);await settleFill();let filled=snapshot();
 assert.ok(filled.regions[0].cells.includes(ka));assert.ok(filled.regions[0].cells.includes(R.key(lookup.get('6,5'))));assert.ok(!filled.regions[0].cells.includes(kb));
 assert.ok(filled.regions[1].cells.includes(kb));assert.ok(!filled.regions[1].cells.includes(ka));
-$('regionUndo').click();assert.equal(snapshot().regions[0].cells.length,0);$('regionRedo').click();assert.deepEqual(snapshot().regions,filled.regions);
+$('editUndo').click();assert.equal(snapshot().regions[0].cells.length,0);$('editRedo').click();assert.deepEqual(snapshot().regions,filled.regions);
 clickCell(a,mods(true));await settleFill();assert.equal(snapshot().regions[0].cells.length,0,'Shift fill removes only the current connected part');
 resetSelection(fillDoc);chooseTool('fill');pointedCell=a;ui.down(point(a),mods());pointedCell=b;ui.move(point(b),false,mods());ui.up();assert.equal(snapshot().regions[0].cells.length,0,'Dragging cannot fill');
 pointedCell=a;ui.down(point(a),mods());ui.cancel();assert.equal(snapshot().regions[0].cells.length,0,'Cancel cannot fill');
@@ -185,9 +201,15 @@ const beforeShapeCells=state.cells;
 resetSelection(regionFixture);ui.setMode(true);ui.leave();
 const regionPixels=()=>{const cv=createCanvas(600,330);ui.render(cv.getContext('2d'),state);return cv.toBuffer('image/png');};
 const oldRegionPixels=regionPixels(),changedShape={...lookup.get('5,5'),py:135,level:1,visibleSurface:[[[0,-15],[30,0],[0,15]]]};
+chooseTool('brush-ellipse');$('regionWidth').value='1';ui.move(point(a));
+const brushPixels=()=>{const cv=createCanvas(600,330);ui.preview(cv.getContext('2d'),state);return cv.toBuffer('image/png');};
+const beforeBrush=brushPixels();
 state.cells=state.cells.map(c=>c.x===5&&c.y===5?changedShape:c);ui.updateCells([changedShape]);
+const changedBrush=brushPixels();assert.notDeepEqual(changedBrush,beforeBrush,'Stationary brush follows edited terrain');
+ui.leave();
 const localShapePixels=regionPixels();assert.notDeepEqual(localShapePixels,oldRegionPixels);
-ui.load({preserve:true});ui.leave();assert.deepEqual(regionPixels(),localShapePixels,'Live geometry must match a full reload');
+ui.load({preserve:true});ui.move(point(a));assert.deepEqual(brushPixels(),changedBrush,'Live brush matches reloaded terrain');
+ui.leave();assert.deepEqual(regionPixels(),localShapePixels,'Live geometry must match a full reload');
 state.cells=beforeShapeCells;ui.load({preserve:true});ui.leave();
 console.log('PASS: local terrain geometry/elevation changes invalidate region pixels without relying on a full reload.');
  const A=require('./region-auto.js'),D=require('./probability-display.js');context.CrateRegionAuto=A;context.CrateProbabilityDisplay=D;context.AbortController=AbortController;
@@ -195,12 +217,14 @@ console.log('PASS: local terrain geometry/elevation changes invalidate region pi
  const empty=R.defaults();empty.autoHandled=true;resetSelection(empty);ui.setMode(true);const colors=snapshot().regions.map(r=>r.color);
  await ui.autoPartition();let automatic=snapshot();assert.ok(automatic.regions.some(r=>r.cells.length));
  assert.deepEqual(automatic.regions.slice(0,3).map(r=>r.generatedName.number),[1,2,8]);assert.deepEqual(automatic.regions.map(r=>r.color),colors);
- $('regionUndo').click();assert.ok(snapshot().regions.every(r=>!r.cells.length));assert.equal(snapshot().autoHandled,true,'Undoing auto partition must not trigger auto again on reload');$('regionRedo').click();
+ $('editUndo').click();assert.ok(snapshot().regions.every(r=>!r.cells.length));assert.equal(snapshot().autoHandled,true,'Undoing auto partition must not trigger auto again on reload');$('editRedo').click();
  const ops=[],measurer=createCanvas(1,1).getContext('2d'),fake={save(){},restore(){},beginPath(){},rect(){},clip(){},measureText(text){measurer.font=this.font;return measurer.measureText(text);},strokeText(text,x,y){ops.push({text,color:this.strokeStyle,width:this.lineWidth,font:this.font,alpha:this.globalAlpha,x,y});},fillText(){}};
  const labelViewport={x:0,y:0,w:1400,h:800};
  ui.labels(fake,{x:0,y:0,scale:1},labelViewport);assert.ok(ops.length>0);assert.equal(ops[0].color,'#fff');assert.equal(ops[1].color,'#050a0b');assert.ok(ops[0].width>ops[1].width);
  const title=ops[0].text,font=Number(ops[0].font.split(' ')[1].slice(0,-2)),reg=automatic.regions.find(r=>R.displayName(r)+':'===title);
- const maximumFont=.74*2*Math.min(34,14+Math.sqrt(reg.cells.length)*.72);assert(font>0&&font<=maximumFont,'Titles respect both visible-cell sizing and projected region bounds');
+ const sizes=context.CrateRegionLabelLayout.defaults;
+ const maximumFont=sizes.nameScale*sizes.sizeScale*Math.min(sizes.maxSize,sizes.baseSize+reg.cells.length**sizes.cellExponent*sizes.cellGrowth);
+ assert(font>0&&font<=maximumFont,'Titles respect both visible-cell sizing and projected region bounds');
  for(const scale of [.5,2]){
   ops.length=0;ui.labels(fake,{x:0,y:0,scale},labelViewport);
   const label=ops.find(op=>op.text===title);
@@ -283,7 +307,7 @@ console.log('PASS: local terrain geometry/elevation changes invalidate region pi
   assert.equal(water.regions.length,16);assert.equal(water.regions.filter(r=>!r.cells.length&&!r.generatedName).length,2);
   assert.equal(water.regions[6].name,'水域 7');assert.deepEqual(water.regions[6].generatedName,{kind:'water',number:7});
   assert.deepEqual(water.regions.slice(0,12).map(r=>r.color),colors);assert.equal(new Set(water.regions.map(r=>r.color)).size,16);
-  $('regionUndo').click();assert.equal(snapshot().regions.length,12);$('regionRedo').click();assert.deepEqual(snapshot().regions,water.regions);
+  $('editUndo').click();assert.equal(snapshot().regions.length,12);$('editRedo').click();assert.deepEqual(snapshot().regions,water.regions);
   ui.load();assert.deepEqual(snapshot().regions,water.regions,'Water names and spare regions survive autosave/reload');
   await ui.autoPartition();assert.equal(snapshot().regions.length,16,'Repartition reuses spare slots');
  }finally{A.partition=partition;}

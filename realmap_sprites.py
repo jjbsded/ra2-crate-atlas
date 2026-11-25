@@ -29,12 +29,19 @@ def tile_parts(raw, sub, colors):
 def shp_frame(raw, frame, colors):
     """TS SHP format 0/1/2/3, bounded per-row zero-run decoding."""
     _, width, height, count = struct.unpack_from('<4H', raw)
-    if not 0 <= frame < count or width > 2048 or height > 2048:
+    # Some custom sprites use long, narrow canvases with large transparent
+    # margins. Bound the allocation by area, retaining the original maximum
+    # pixel budget without rejecting a valid individual dimension over 2048.
+    if not 0 <= frame < count or width*height > 2048*2048:
         raise ValueError('SHP frame invalid')
-    x, y, w, h, mode, _, _, pos = struct.unpack_from('<4H4I', raw, 8+24*frame)
+    # Compression is one byte followed by three reserved bytes, which are
+    # nonzero in some original game files (e.g. gglite.shp and city06.shp).
+    x, y, w, h, mode, _, _, pos = struct.unpack_from('<4HB3xIII', raw, 8+24*frame)
     im = Image.new('RGBA', (width, height))
     if not w or not h or not pos:
         return im
+    if mode not in (0, 1, 2, 3):
+        raise ValueError('SHP compression invalid')
     if x+w > width or y+h > height:
         raise ValueError('SHP bounds invalid')
     indices = []
@@ -80,7 +87,7 @@ def sprite_spec(kind, overlay, frame, res, theater):
     filename = name+('.'+ext if is_theater else '.shp')
     mixes = [stem+'md.mix', stem+'.mix', ext+'.mix', *theater['tilemix'], 'conqmd.mix', 'conquer.mix', 'genermd.mix', 'generic.mix']
     if yes(art.get('NEWTHEATER', 'no')):
-        letter = dict(TEMPERATE='t', SNOW='a', URBAN='u', NEWURBAN='n', DESERT='d', LUNAR='l')[theater['name']]
+        letter = theater.get('newTheaterChar') or dict(TEMPERATE='t', SNOW='a', URBAN='u', NEWURBAN='n', DESERT='d', LUNAR='l')[theater['name']]
         # A/T in the second position is a theater placeholder, not an arbitrary
         # letter to replace. Ares permits custom faction prefixes too. Otherwise
         # the editor first tries the unchanged image (e.g. non-theater wall art).
@@ -119,6 +126,7 @@ def sprite_spec(kind, overlay, frame, res, theater):
         offset = -15
     else:
         offset = ini_integer(cfg.get('YDRAWFUDGE', '0'))
+    palname = theater.get('palettes', {}).get({'iso'+ext+'.pal':'iso','unit'+ext+'.pal':'unit',stem+'.pal':'overlay'}.get(palname), palname)
     if art.get('PALETTE'):
         palname = art['PALETTE'].lower().replace('~~~', ext)
         if not palname.endswith('.pal'):
@@ -127,24 +135,42 @@ def sprite_spec(kind, overlay, frame, res, theater):
     return raw, colors, offset, dict(file=filename, frame=frame, palette=palname, yOffset=offset)
 
 
-def shadow_frame(raw, frame, cfg, art):
-    """Original paired SHP mask; empty frames stay empty (ore/gems, etc.)."""
+def casts_shadow(cfg, art, default=True):
+    """Explicit switches take precedence over the drawable category's default."""
+    from realmap_format import yes
+    return (yes(art.get('SHADOW', 'yes' if default else 'no'))
+            and not yes(cfg.get('NOSHADOW', 'no'))
+            and not yes(art.get('NOSHADOW', 'no')))
+
+
+def shadow_frame(raw, frame, cfg, art, *, paired=False, default_shadow=True):
+    """Decode paired SHP coverage independently of its palette colours.
+
+    Actors have a paired-frame contract. Unclassified sprites (e.g. walls
+    containing only connection frames) retain the index-1 probe unless art
+    explicitly declares Shadow=yes. Animations opt out by default.
+    """
     import numpy as np
     from realmap_format import yes
-    count = struct.unpack_from('<4H', raw)[3]
     if yes(cfg.get('NOSHADOW', 'no')) or yes(art.get('NOSHADOW', 'no')):
         return None, dict(shadowFrame=None, shadowStatus='NoShadow')
+    if not casts_shadow(cfg, art, default_shadow):
+        return None, dict(shadowFrame=None, shadowStatus='Shadow=no' if 'SHADOW' in art else 'shadow disabled by category')
+    count = struct.unpack_from('<4H', raw)[3]
     if count < 2 or count % 2 or not 0 <= frame < count//2:
         return None, dict(shadowFrame=None, shadowStatus='no paired shadow')
     index = count//2+frame
-    im = shp_frame(raw, index, [(v, v, v) for v in range(256)])
+    try:
+        im = shp_frame(raw, index, [(v, v, v) for v in range(256)])
+    except (ValueError, IndexError, struct.error) as error:
+        # A broken optional mask must not hide a successfully decoded body.
+        return None, dict(shadowFrame=index, shadowStatus='invalid shadow frame', shadowError=str(error))
     pixels = np.asarray(im)
     nonzero = pixels[:, :, 3] != 0
     if not nonzero.any():
         return None, dict(shadowFrame=index, shadowStatus='empty')
-    # All stock shadow silhouettes use index 1. Do not mistake ordinary art in
-    # an unpaired SHP for a shadow merely because it has an even frame count.
-    if np.any(pixels[:, :, 0][nonzero] != 1):
+    # Nonzero indices are coverage, not RGB. Probe only unknown layouts.
+    if not paired and not yes(art.get('SHADOW', 'no')) and np.any(pixels[:, :, 0][nonzero] != 1):
         return None, dict(shadowFrame=index, shadowStatus='not a shadow mask')
     mask = im.getchannel('A').point(lambda value: SHADOW_ALPHA if value else 0)
     return mask, dict(shadowFrame=index, shadowStatus='original SHP', shadowAlpha=SHADOW_ALPHA,

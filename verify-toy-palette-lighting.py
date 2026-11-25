@@ -18,7 +18,8 @@ from toy_live_materials import object_key
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT/'output/voxel-brightness-verification-20261103'
 OUT.mkdir(parents=True, exist_ok=True)
-stock = ROOT/'output/toy-live-lighting-20261103/live/stock-yr.json.gz'
+releases = json.loads((ROOT/'output/latest-release.json').read_bytes())
+stock = ROOT/'output'/releases['toy']/'live/stock-yr.json.gz'
 cases = []
 units = ('[Units]\n0=Americans,BFRT,256,20,20,64,Guard\n'
          '1=Americans,BFRT,256,21,20,64,Guard\n2=Americans,BFRT,256,22,20,64,Guard\n'
@@ -68,7 +69,7 @@ for(const c of cases.maps){const p=parser.parse(new Uint8Array(Buffer.from(c.byt
 for(const c of cases.palettes)assert.deepEqual(CrateLiveObjects.colors(c.record,c.color,c.step),c.expected,`${c.color} row ${c.step}`);
 console.log(JSON.stringify({status:'PASS',mapObjects:objects,paletteCases:cases.palettes.length,allIntensityRows:63}));
 """
-node = ROOT.parents[1]/'portable/CrateAtlas-Windows-x64/runtime/node/node.exe'
+node = ROOT/'output'/releases['full']/'runtime/node/node.exe'
 run = subprocess.run([str(node), '-e', script, str(payload), str(stock)], cwd=ROOT, text=True,
                      capture_output=True, timeout=60, creationflags=0x08000000)
 print(run.stdout, end='')

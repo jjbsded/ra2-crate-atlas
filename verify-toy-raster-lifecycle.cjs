@@ -2,8 +2,8 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const workers=[],warnings=[];
-class Worker{
- constructor(){this.messages=[];workers.push(this);}
+class Worker extends EventTarget{
+ constructor(){super();this.messages=[];workers.push(this);}
  postMessage(message){if(this.throwSend)throw Error('Cannot clone scene');this.messages.push(message);}
  terminate(){this.terminated=true;}
  reply(message=this.messages.at(-1),images=[]){this.onmessage({data:{id:message.id,images}});}
@@ -22,6 +22,9 @@ const flush=async()=>{for(let i=0;i<16;i++)await Promise.resolve();},scene=()=>(
  second.reply(undefined,[{close(){closed++;}},{close(){closed++;}}]);raster.reset();await flush();
  assert.equal((await next).error?.name,'AbortError','A resolved old tile is rejected before publication');assert.equal(closed,2,'Unpublished old bitmaps are closed');
  const final=result(raster.tile(b,[0,0,8,8]));await flush();const third=workers.at(-1);third.reply();await flush();third.reply(undefined,[{close(){}},{close(){}}]);assert((await final).value.ground);
- assert.equal(warnings.length,0,'Superseded work must not permanently disable background rendering');raster.dispose();
+ assert.equal(warnings.length,0,'Superseded work must not permanently disable background rendering');
+ const broken=result(raster.tile(b,[4,4,8,8]));await flush();third.dispatchEvent(new Event('messageerror'));
+ assert.equal((await broken).value,null,'Unreadable worker replies use the foreground painter');
+ assert(third.terminated);raster.dispose();
  console.log('PASS replacement during prepare/completed tile, stale worker errors, bitmap cleanup and subsequent raster reuse');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -48,6 +48,73 @@ def fixture(out):
 
 
 class Maintenance(unittest.TestCase):
+    def test_budget_failure_preserves_archive_and_checksum(self):
+        builder = importlib.import_module('build-toy')
+        with tempfile.TemporaryDirectory(dir=QA) as temporary:
+            base = Path(temporary)
+            site, archive = base/'site', base/'toy.zip'
+            manifest = fixture(site)
+            builder.finalize(site, manifest, archive)
+            checksum = archive.with_suffix('.zip.sha256')
+            manifest_path = site/'build-manifest.json'
+            previous = archive.read_bytes(), checksum.read_bytes(), manifest_path.read_bytes()
+            manifest['zipBudgetBytes'] = 1
+            with self.assertRaisesRegex(ValueError, 'ZIP exceeds budget'):
+                builder.finalize(site, manifest, archive)
+            self.assertEqual((archive.read_bytes(), checksum.read_bytes(), manifest_path.read_bytes()), previous)
+
+    def test_failed_refresh_keeps_live_site_and_rolls_back_failed_install(self):
+        from argparse import Namespace
+        live = importlib.import_module('build-toy-live')
+        builder = importlib.import_module('build-toy')
+        with tempfile.TemporaryDirectory(dir=QA) as temporary:
+            base = Path(temporary)
+            site = base/'site'
+            manifest = fixture(site)
+            builder.finalize(site, manifest, make_archive=False)
+            before = (site/'build-manifest.json').read_bytes()
+            def fail(args):
+                (args.output/'build-manifest.json').write_bytes(b'partial')
+                raise FileNotFoundError('missing navigation cache')
+            with patch.object(live, '_refresh_ui', side_effect=fail), self.assertRaises(FileNotFoundError):
+                live.refresh_ui(Namespace(output=site, source=base/'source', archive=None))
+            self.assertEqual((site/'build-manifest.json').read_bytes(), before)
+            prepared = base/'prepared'
+            prepared.write_bytes(b'new')
+            with self.assertRaises(FileNotFoundError):
+                builder.publish_files([(prepared, site/'build-manifest.json'), (base/'missing', site/'extra')])
+            self.assertEqual((site/'build-manifest.json').read_bytes(), before)
+            self.assertFalse((site/'extra').exists())
+            prepared.write_bytes(b'concurrent winner')
+            builder.publish_files([(prepared,site/'build-manifest.json')], expected_manifest=(site/'build-manifest.json',before))
+            prepared.write_bytes(b'stale generation')
+            with self.assertRaisesRegex(RuntimeError, 'changed during refresh'):
+                builder.publish_files([(prepared,site/'build-manifest.json')], expected_manifest=(site/'build-manifest.json',before))
+            self.assertEqual((site/'build-manifest.json').read_bytes(),b'concurrent winner')
+
+    def test_catalog_only_changes_invalidate_browser_cache(self):
+        builder=importlib.import_module('build-toy-live')
+        with tempfile.TemporaryDirectory(dir=QA) as temporary:
+            out=Path(temporary);path=out/'catalog.json';path.write_text('{"label":"old"}','utf8')
+            old=builder.data_revision(out);path.write_text('{"label":"new"}','utf8')
+            self.assertNotEqual(builder.data_revision(out),old)
+            path.write_text('{"label":"old"}','utf8');self.assertEqual(builder.data_revision(out),old)
+
+    def test_regrouping_preserves_known_result_urls(self):
+        builder=importlib.import_module('build-toy-live')
+        with tempfile.TemporaryDirectory(dir=QA) as temporary:
+            out=Path(temporary)
+            old=dict(schemaVersion=1,precomputed=True,default='a',maps=[dict(id=id,variants={'yr':dict(file='same.map',reports={'ore':f'data/{id}/result.json.gz'})}) for id in ('a','b')],counts={})
+            entry=dict(id='new',name='Map',mode='standard',modes=['standard'],aliases=['a','b'],variants={'yr':dict(file='same.map',crateFingerprint='verified')},sources=[dict(version='yr',file='same.map')])
+            official=dict(comparison='test',maps=[entry],modes=[dict(id='standard',name='Battle')])
+            (out/'catalog.json').write_text(json.dumps(old),'utf8')
+            with patch('official_maps.catalog',return_value=official):
+                self.assertTrue(builder.refresh_catalog(out))
+                data=json.loads((out/'catalog.json').read_text('utf8'))
+                self.assertEqual(data['default'],'new')
+                self.assertEqual(data['legacyReports'],[dict(version='yr',file='same.map',layout='ore',path='data/a/result.json.gz',id='new')])
+                self.assertFalse(builder.refresh_catalog(out))
+
     def test_parallel_same_shared_source_is_byte_identical(self):
         with tempfile.TemporaryDirectory(dir=QA) as temp:
             base = Path(temp).resolve()

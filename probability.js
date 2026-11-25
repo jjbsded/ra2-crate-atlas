@@ -137,11 +137,27 @@
    scope:_t`全部 ${N} 个起点 × ${period} 个等权帧余数精确平均；每次调用固定同一个帧至最多 ${limit} 轮结束；均匀独立起点、静态平地模型；不是实际游戏的时间或 PRNG 分布`,cells};
   if(randomCache.size>=8)randomCache.delete(randomCache.keys().next().value);randomCache.set(signature,result);return result;
  }
- function decorate(trace){
+ function decorate(trace,{retryOrigin}={}){
   if(trace.probability)return trace;
-  trace.probability=computeRandom(trace.world);
+  const probability=computeRandom(trace.world);
+  const failed=trace.steps.at(-1);
+  if(failed?.phase==='exhausted'&&trace.initial){
+   const next=retryOrigin??M.randomOrigin();
+   if(!Array.isArray(next)||next.length!==2||next.some(v=>!Number.isInteger(v)||v<1||v>13))throw Error(_t('重抽起点必须是 1～13 的整数坐标。'));
+   const limit=probability.limit;
+   trace.retryOrigin=[...next];
+   trace.duration+=6-failed.duration;
+   Object.assign(failed,{
+    phase:'retry',attempt:2,previousOrigin:trace.initial,origin:trace.retryOrigin,
+    failedCell:trace.steps.findLast(step=>step.phase==='put')?.selected,
+    title:_t('本轮失败，重新抽取起点'),
+    text:_t`仅自然刷新会重抽。单次生成总计至多 ${limit} 轮，包含首次尝试和最多 ${limit-1} 次重抽。`,
+    duration:6,end:trace.duration
+   });
+  }
+  trace.probability=probability;
   const duration=10,start=trace.duration;
-  trace.steps.push({i:trace.steps.length,phase:'heatmap',title:_t('最终落点 · 概率倍率热力图'),
+  trace.steps.push({i:trace.steps.length,phase:'heatmap',title:_t('概率总览'),
    text:_t('1× = 仅直接抽中、无邻格转入的基准格。枚举起点并对随机帧精确平均，按统一基准显示倍率。'),
    candidates:[],visits:[],start,end:start+duration,duration});
   trace.duration+=duration;return trace;
@@ -168,12 +184,12 @@
  function opacityCurve(maximum,configuration=paletteConfig){
   maximum=Number.isFinite(maximum)?Math.max(0,maximum):0;
   const values=['opacityZero','opacityStart','opacity50','opacity75','opacityMax'].map(key=>paletteNumber(configuration,key));
-  const key=maximum+'|'+values.join(',');if(opacityCurves.has(key))return opacityCurves.get(key);
+  const key=maximum+'|'+values.join(',')+'|'+!!configuration?.difference;if(opacityCurves.has(key))return opacityCurves.get(key);
   const points=[[0,values[0]],[1,values[1]]];
   for(const [x,y]of [[maximum*.5,values[2]],[maximum*.75,values[3]],[maximum,values[4]]])if(!points.some(p=>Math.abs(p[0]-x)<=1e-10*Math.max(1,x)))points.push([x,y]);
   points.sort((a,b)=>a[0]-b[0]);for(const point of points)Object.freeze(point);Object.freeze(points);
   const slopes=points.slice(1).map((p,i)=>(p[1]-points[i][1])/(p[0]-points[i][0]));
-  const curve=value=>{if(!(value>0))return points[0][1];for(let i=1;i<points.length;i++)if(value<=points[i][0])return Math.max(0,points[i-1][1]+(value-points[i-1][0])*slopes[i-1]);return points.at(-1)[1];};curve.points=points;
+  const curve=value=>{if(configuration?.difference)value=Math.abs(value);if(!(value>0))return points[0][1];for(let i=1;i<points.length;i++)if(value<=points[i][0])return Math.max(0,points[i-1][1]+(value-points[i-1][0])*slopes[i-1]);return points.at(-1)[1];};curve.points=points;
   if(opacityCurves.size>=32)opacityCurves.delete(opacityCurves.keys().next().value);opacityCurves.set(key,curve);return curve;
  }
  const paletteOpacity=(value,maximum,configuration=paletteConfig)=>opacityCurve(maximum,configuration)(value);
@@ -181,6 +197,10 @@
  function labelStrokeWidth(size,configuration=paletteConfig){return Math.max(3,size*paletteNumber(configuration,'labelStrokeRatio'));}
  function heatStyle(configuration=paletteConfig){const {labelMinRatio,labelBase,labelMix,labelStrokeRatio,...heat}=configuration;return heat;}
  function color(value,palette='multi',maximum=MAX_MULTIPLIER,configuration=paletteConfig){
+  if(configuration?.difference){
+   if(palette==='warm'||palette==='cool'){if(value<0)palette=palette==='warm'?'cool':'warm';value=Math.abs(value);}
+   else{const t=maximum>0?Math.sign(value)*Math.min(1,Math.log1p(Math.abs(value))/Math.log1p(maximum)):0;value=Math.expm1(Math.log1p(stops.at(-1)[0])*(.5+.5*t));}
+  }
   if(palette==='warm'||palette==='cool'){
    const pick=suffix=>{const key=palette+suffix;return rgb(validHex(configuration?.[key])?configuration[key]:paletteDefaults[key]);};
    const start=pick('Start'),end=pick('Max'),t=value<=1?Math.max(0,value):rangePosition(value,maximum);
@@ -201,9 +221,10 @@
   const a=rgb(base),b=rgb(target);return '#'+a.map((v,k)=>Math.round(Math.max(0,Math.min(255,v+(b[k]-v)*mix))).toString(16).padStart(2,'0')).join('');
  }
  function legend(palette,maximum){return palette==='multi'?stops.map(s=>s[0]):Array.from({length:8},(_,i)=>Math.expm1(Math.log1p(Math.max(0,maximum))*i/7));}
+ function legendValue(position,maximum,difference=false){return difference?Math.sign(position-.5)*Math.expm1(Math.log1p(maximum)*Math.abs(2*position-1)):Math.expm1(Math.log1p(maximum)*position);}
  const format=value=>value===0?'0':value>=10?value.toFixed(1):value.toFixed(2).replace(/\.?0+$/,'');
  function settings(value={}){return {enabled:value.enabled!==false,showBaselineValues:value.showBaselineValues===true,showBlocked:value.showBlocked!==false,opacity:typeof value.opacity==='number'&&Number.isFinite(value.opacity)?Math.max(0,Math.min(1,value.opacity)):.55,filter:FILTERS.includes(value.filter)?value.filter:'all',palette:PALETTES.includes(value.palette)?value.palette:'warm',minMultiplier:typeof value.minMultiplier==='number'&&Number.isFinite(value.minMultiplier)?Math.max(0,Math.min(MAX_MULTIPLIER,value.minMultiplier)):0};}
  function clearCache(){cache.clear();randomCache.clear();I.clearCache();}
- const api={compute,computeRandom,decorate,exactFraction,meetsThreshold,clearCache,matches,alpha,color,labelColor,paletteDefaults,paletteSettings,configurePalette,paletteOpacity,opacityCurve,labelSize,labelStrokeWidth,heatStyle,legend,format,settings,FILTERS,PALETTES,PALETTE_NAMES,MAX_MULTIPLIER};
+ const api={compute,computeRandom,decorate,exactFraction,meetsThreshold,clearCache,matches,alpha,color,labelColor,paletteDefaults,paletteSettings,configurePalette,paletteOpacity,opacityCurve,labelSize,labelStrokeWidth,heatStyle,legend,legendValue,format,settings,FILTERS,PALETTES,PALETTE_NAMES,MAX_MULTIPLIER};
  if(typeof module!=='undefined')module.exports=api;root.CrateProbability=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

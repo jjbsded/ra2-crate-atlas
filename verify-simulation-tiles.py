@@ -29,7 +29,12 @@ def replay(tile, box, events):
     return ground, objects
 
 
+def object_signature(tile, events, bridge_flags):
+    return tile, objects.getpixel((120, 135)), bridge_flags
+
+
 scene.flat_replay = replay
+scene.tile_signature = object_signature
 first = scene.paint({}, 0)
 tile = first['patches'][0]
 assert decode(tile['ground']).tobytes() == ground.tobytes()
@@ -53,6 +58,15 @@ legacy = scene.paint({}, 1)
 assert legacy['patches'][0]['ground'] == tile['ground']
 assert decode(tile['objects']).tobytes() != objects.tobytes()
 assert scene.paint({}, 2)['patches'] == []
+# A visual input may change before a tile revision advances. Undo can still
+# reuse the first state's exact encoding from the same bounded cache.
+objects.putpixel((120, 135), (121, 44, 20, 255))
+same_revision = scene.paint({}, 1)
+assert decode(same_revision['patches'][0]['objects']).tobytes() == objects.tobytes()
+objects.putpixel((120, 135), (72, 255, 104, 255))
+scene.tile_revisions[(0, 0)] = 3
+undone = scene.paint({}, 2)
+assert undone['tileReused'] == 1 and undone['patches'][0]['objects'] == tile['objects']
 # Preserve RGB even under fully transparent pixels (exports and comparisons).
 alpha = Image.new('RGBA', (16, 16), (81, 32, 159, 0))
 alpha.putpixel((7, 7), (240, 180, 35, 127))
@@ -63,7 +77,7 @@ assert png.startswith('data:image/png;') and decode(png).tobytes() == alpha.toby
 for x in range(1, 99):
     scene.tile_revisions = {(x, 0): 3}
     scene.paint({}, 2)
-assert len(scene.ground_encodings) == 99 and len(scene.painted_tiles) == 99
+assert len(scene.ground_encodings) == 99 and len(scene.painted_tiles) == 101
 assert scene.ground_encodings.bytes <= scene.ground_encodings.budget
 assert scene.painted_tiles.bytes <= scene.painted_tiles.budget
 from types import SimpleNamespace

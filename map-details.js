@@ -4,13 +4,18 @@
  const _i18n=globalThis.CrateI18n||(typeof require==='function'?require('./i18n.js'):null);
  const _t=_i18n?.t||((s,...v)=>Array.isArray(s)?s.reduce((a,p,i)=>a+(i?v[i-1]:'')+p,''):s);
  const probability=root.CrateProbabilityDisplay||(typeof require==='function'?require('./probability-display.js'):null);
+ const finite=root.CrateFiniteRetry||(typeof require==='function'?require('./finite-retry.js'):null);
+ const opening=root.CrateOpeningProbability||(typeof require==='function'?require('./opening-probability.js'):null);
+ const buffReference=root.CrateBuffReference||(typeof require==='function'?require('./buff-reference.js'):null);
  const riskPagination=root.CrateRiskPagination||(typeof require==='function'?require('./risk-pagination.js'):null);
+ const listOrder=root.CrateCellListOrder||(typeof require==='function'?require('./cell-list-order.js'):null);
  const fixed=n=>Number(n).toFixed(1),pct=probability.percent;
  const removalNames={building:_t('建筑'),mineral:_t('矿物'),terrain:_t('树木／地形物'),unit:_t('单位')};
  const removalText=c=>(c.removable||[]).map(o=>`${removalNames[o.category]||o.category} ${o.type}`).join('、')||_t('其他格子的占用（影响附近搜索）');
  const landNames=[_t('平地'),_t('道路'),_t('水面'),_t('不可通行地面'),_t('围墙'),_t('矿石'),_t('海滩'),_t('粗糙地面'),_t('冰面'),_t('铁轨'),_t('隧道')];
  const previewLabel=meta=>_t('外观预览');
- const failureText=new WeakMap(),superscript='⁰¹²³⁴⁵⁶⁷⁸⁹';
+ const convertedObjectTypes=new WeakMap();
+ const footerOrigins=new WeakMap(),outcomeLabels=new WeakMap(),footers=new WeakMap();
  const riskFields=['markers','potentialMarkers','zeroProbabilityRockCandidates'];
  // Keep an exact, bounded numeric snapshot. Updates need no joined strings or
  // temporary arrays and still detect a caller changing an array in place.
@@ -20,66 +25,157 @@
   for(let f=0;f<riskFields.length;f++){const list=data[riskFields[f]],flat=snapshot[f];if(!list){if(flat)return false;continue;}if(!flat||flat.length!==list.length*2)return false;for(let i=0;i<list.length;i++)if(list[i][0]!==flat[i*2]||list[i][1]!==flat[i*2+1])return false;}
   return true;
  }
- function failurePercent(p){
-  const n=p.exact?.failureNumerator,d=p.exact?.denominator,cached=failureText.get(p);
-  if(cached&&cached.value===p.finalFailure&&cached.n===n&&cached.d===d)return cached.text;
-  let text=pct(p.finalFailure);
-  if(!(p.finalFailure>=1e-8)){
-   const numerator=String(n??'0').replace(/^0+/,''),denominator=String(d??'0').replace(/^0+/,'');
-   if(numerator&&denominator){
-    // Leading decimal digits are enough for a two-significant-digit label;
-    // never parse huge retry integers or underflow their ratio to Number.
-    const head=s=>Number(s.slice(0,16))/10**(Math.min(16,s.length)-1);
-    let m=head(numerator)/head(denominator),e=numerator.length-denominator.length+2;
-    if(m<1){m*=10;e--;}else if(m>=10){m/=10;e++;}
-    m=Number(m.toPrecision(2));if(m>=10){m/=10;e++;}
-    text=e>=-6?pct(m*10**(e-2)):m+'×10'+String(e).replace(/-/g,'⁻').replace(/\d/g,k=>superscript[k])+'%';
-   }else if(p.finalFailure>0)text=p.finalFailure.toExponential(1).replace(/e([+-]?\d+)/,(_,e)=>'×10'+String(Number(e)+2).replace(/-/g,'⁻').replace(/\d/g,k=>superscript[k]))+'%';
+ const scientific=value=>value.toExponential(2).replace('e+','e');
+ function compactProbability(n,d){
+  if(!n)return '0.00';
+  let exponent=n.toString().length-d.toString().length;
+  if(n*10n**BigInt(-exponent)<d)exponent--;
+  const scaled=n*10n**BigInt(2-exponent);
+  let digits=Number((2n*scaled+d)/(2n*d));
+  if(digits===1000){digits=100;exponent++;}
+  return exponent>=-3?(digits*10**(exponent-2)).toFixed(2-exponent):(digits/100).toFixed(2)+'e'+exponent;
+ }
+ function outcomeText(exact){
+  const {failureNumerator,denominator}=exact,lang=_i18n?.language,cached=outcomeLabels.get(exact);
+  if(cached?.n===failureNumerator&&cached.d===denominator&&cached.lang===lang)return cached.text;
+  const d=BigInt(denominator),failure=BigInt(failureNumerator),success=d-failure;
+  const percent=n=>(Number((2000n*n+d)/(2n*d))/10).toFixed(1)+'%';
+  const text=success*1000n>=d&&failure*1000n>=d?
+   _t`生成成功 ${percent(success)} · 生成失败 ${percent(failure)}`:
+   _t`成功 ${compactProbability(success,d)} · 失败 ${compactProbability(failure,d)}`;
+  outcomeLabels.set(exact,{n:failureNumerator,d:denominator,lang,text});
+  return text;
+ }
+
+ function footer(data,regular,display,mode,radius){
+  const buff=mode==='buff'||mode==='units',r=buff?buffReference.radius(radius):0;
+  const cached=footers.get(display),lang=_i18n?.language;
+  if(cached?.r===r&&cached.lang===lang)return cached.lines;
+  const policy=display.metadata.probabilityPolicy,openingInfo=display.metadata.opening;
+  const summary=display.metadata.summary;
+  let counts=summary?.origins;
+  if(!counts){
+   counts=footerOrigins.get(data);
+   if(!counts){counts=opening.regularOrigins(data);footerOrigins.set(data,counts);}
   }
-  failureText.set(p,{value:p.finalFailure,n,d,text});return text;
+  const percent=n=>(100*n/counts.total).toFixed(1)+'%';
+  const origins=_t`重抽 ${percent(counts.retry)} · 转移 ${percent(counts.transfer)} · 落箱 ${percent(counts.land)}`+
+   (counts.ghost?_t` · 原地无箱 ${percent(counts.ghost)}`:'');
+  const outcomes=outcomeText(summary?.outcome||data.probability.exact);
+  const ordinary=regular._denominator?finite.ratio(regular.baselineNumerator,regular._denominator):regular.baselineProbability;
+  const open=openingInfo?.baselineProbability??ordinary,delta=open-ordinary;
+  const reference=display.difference?(Math.abs(delta)<=Number.EPSILON*Math.max(open,ordinary)?0:delta):open;
+  const value=scientific(buff?(r===1?0:reference*buffReference.baseline(r)):reference);
+  const base=display.difference?(buff?_t`基础期望差 ${value}`:_t`基础概率差 ${value}`):
+   (buff?_t`基础期望 ${value}`:_t`基础概率 ${value}`);
+  const lines={origins:(policy?_t('开局坐标占比'):_t('坐标占比'))+' · '+origins,
+   outcomes:(display.difference?_t('开局')+' · ':'')+outcomes,base};
+  footers.set(display,{r,lang,lines});return lines;
  }
 
  function completionText(data){
-  return _t('地图已加载');
+  const meta=data.metadata;
+  const name=meta.officialMap?_i18n?.mapName(meta)||meta.displayName:meta.displayName||meta.name;
+  const size=meta.size?.length>=4?`${meta.size[2]} × ${meta.size[3]}`:'';
+  const climates={TEMPERATE:'温和',SNOW:'雪地',URBAN:'城市',NEWURBAN:'新城市',DESERT:'沙漠',LUNAR:'月球'};
+  const archive=meta.officialMap?.sourceArchive;
+  const path=meta.localMap?.path||(archive&&meta.filename?`${archive}::${meta.filename}`:meta.filename);
+  return [_t('地图已加载'),name||meta.filename,size,meta.theater&&_t(climates[meta.theater]||meta.theater),path].filter(Boolean).join(' · ');
  }
  function completion(data){return completionText(data);}
- function create({document=root.document,onListFocus}={}){
-  const $=id=>document.getElementById(id);let lastReport=null,lastRisks=null,lastRiskStatus='',lastStatsKey='',technicalOpen=false,technicalNode=null;
-  const riskStatus=data=>[data.metadata.riskPredictionVersion,data.metadata.riskUnknownCellCount,data.clearance?.model,data.clearance?.unknownCellCount].join('|');
+ function retryDetails(data,lookup){
+  const approx=data.metadata.approximation;
+  if(!approx?.retryCellCount)return '';
+  const positions=approx.retryCells;
+  const cells=lookup&&Array.isArray(positions)&&positions.length===approx.retryCellCount?
+   positions.map(([x,y])=>lookup.get(x+','+y)||{x,y}):data.cells.filter(c=>c.assumedRetry);
+  return cells.map(c=>{
+   const reasons=(c.retryAssumptions||[]).map(reason=>_i18n?.message(reason)??reason);
+   return `(${c.x}, ${c.y}) · ${reasons.join('；')||_t('报告未记录原因')}`;
+  }).join('\n');
+ }
+ function create({document=root.document,onListFocus,onListStep,onListBoundary}={}){
+  const $=id=>document.getElementById(id);let lastReport=null,lastRisks=null,lastRiskStatus='',lastRetryDetails='',technicalOpen=false,technicalNode=null;
+  const riskStatus=data=>[data.metadata.riskPredictionVersion,data.metadata.riskUnknownCellCount,data.metadata.approximation?.retryCellCount,data.clearance?.model,data.clearance?.unknownCellCount].join('|');
   let focusCell=()=>{};
-  const emptyConnections=[];let connectionValue=null,riskSpecs=null,connectionLookup=null;
-  const lists=[{grid:$('markerList'),label:'放箱后禁行',kind:'blocked'},{grid:$('potentialList'),label:'清空对象后潜在禁行',kind:'blocked',title:removalText}];
+  const emptyConnections=[];let connectionValue=null,riskSpecs=null,connectionLookup=null,rankings=null,rankKind='crate',riskKind='current',asideMode='details',viewing=false;
+  const rankResults=new Map(),rankEmpty=[];
+  const rankTabs=[['crate','落箱概率'],['buff','Buff期望'],['cost','造价'],['sale','卖价']];
+  const rankAmount=(kind,key)=>{const result=rankResults.get(kind),value=result.values[key];return kind==='cost'||kind==='sale'?value.toLocaleString()+(result.conditionalKeys?.has(key)?'?':''):result.display?.format?result.display.format(value)+'×':listOrder.amount(value);};
+  const geographical=new Map();let riskOrderRevision=0,connectionOrderRevision=0,originY=0;
+  const lists=[{grid:$('markerList'),label:'放箱后禁行',kind:'blocked',group:'risks',onActivate:()=>setRiskKind('current')},{grid:$('potentialList'),label:'清空对象后潜在禁行',kind:'blocked',group:'risks',onActivate:()=>setRiskKind('potential'),title:removalText}];
   if($('seaLandList'))lists.push({grid:$('seaLandList'),label:'海陆直通格',kind:'connections'});
-  const risks=riskPagination.create({document,aside:$('mapAside'),host:$('coordinateLists'),onFocus:(c,list)=>{onListFocus?.(list.kind);focusCell(c);},lists});
-  function connections(value=connectionValue){connectionValue=value;if($('seaLandLists'))$('seaLandCount').textContent=_t`${value?.land.length||0} 格`;if(riskSpecs)risks.set([...riskSpecs,...(lists.length>2?[{items:value?.land||emptyConnections,immutable:true,lookup:connectionLookup,empty:_t('未检测到符合条件的格子。')}]:[])],false);}
+  for(const spec of lists)spec.coordinate=item=>Array.isArray(item)?item:[item&511,item>>>9];
+  for(const [kind,label]of rankTabs){const grid=$(kind+'RankList');if(grid)lists.push({grid,rankKind:kind,kind:'ranking',label,coordinate:key=>[key&511,key>>>9],text:(key,index)=>`${rankAmount(kind,key)} (${index+1})`});}
+  const risks=riskPagination.create({document,aside:$('mapAside'),host:$('coordinateLists'),onStep:onListStep,onBoundary:onListBoundary,onFocus:(c,list)=>{onListFocus?.(list.kind);focusCell(c);},lists});
+  const reverse=positions=>positions?{get:key=>positions[key]?positions[key]-1:undefined}:null;
+  function geographicSpec(name,spec,version){
+   if(!spec.items.length){geographical.delete(name);return {...spec,items:emptyConnections,immutable:true};}
+   let job=geographical.get(name);
+   if(job?.version!==version){
+    job={version,result:job?.result};geographical.set(name,job);
+    const valid=()=>geographical.get(name)===job;
+    const yieldToUI=async()=>{if(root.CrateMapPriority?.blocked)await root.CrateMapPriority.wait();await (root.scheduler?.postTask?root.scheduler.postTask(()=>{},{priority:'background'}):new Promise(resolve=>setTimeout(resolve,0)));};
+    void listOrder.coordinates(spec.items,spec.lookup,{originY,valid,yieldToUI}).then(result=>{if(valid()&&result){job.result=result;refreshLists();}}).catch(error=>{if(valid()){job.error=error.message;refreshLists();}});
+   }
+   return {...spec,items:job.result?.keys||emptyConnections,positions:reverse(job.result?.positions),immutable:true,empty:job.error?_t('列表加载失败'):job.result?spec.empty:_t('正在计算…')};
+  }
+  function listSpecs(){return [...riskSpecs.map((spec,i)=>geographicSpec('risk'+i,spec,riskOrderRevision)),...(lists.some(c=>c.kind==='connections')?[geographicSpec('connections',{items:connectionValue?.land||emptyConnections,lookup:connectionLookup,empty:_t('未检测到符合条件的格子。')},connectionOrderRevision)]:[]),...lists.filter(c=>c.kind==='ranking').map(c=>{
+   const result=rankResults.get(c.rankKind),positions=result?.positions;
+   return {items:result?.keys||rankEmpty,immutable:true,positions:reverse(positions),resolve:resolveRankCell,empty:_t(result?'未检测到符合条件的格子。':lastReport?.metadata.previewOnly?'未计算':rankings?.status.error?'排名加载失败':'正在计算…')};
+  })];}
+  let resolveRankCell=()=>null;
+  function refreshLists(changed=false){if(riskSpecs)risks.set(listSpecs(),changed);}
+  function connections(value=connectionValue){if(connectionValue!==value)connectionOrderRevision++;connectionValue=value;if($('seaLandLists'))$('seaLandCount').textContent=_t`${value?.land.length||0} 格`;refreshLists();}
+  function shipyards(info){const node=$('shipyardStatus');if(!node)return;node.classList.toggle('shipyard-banned',!!info?.blocked?.length);node.title=info?[...info.blocked,...info.unknown].map(v=>v.code).join('\n'):'';
+   const names={GAYARD:_t('盟军船厂'),NAYARD:_t('苏军船厂'),YAYARD:_t('尤里船厂')},blocked=info?.blocked.map(v=>names[v.type]||v.type).join('、');
+   node.textContent=!info?_t('船厂：检查中…'):info.error?_t('船厂：暂无法检查'):info.allDisabled?_t('船厂：地图已禁用全部船厂'):blocked?_t('船厂：地图已禁用 ')+blocked:info.unknown.length?_t('船厂：存在无法判定的设置'):_t('船厂：未检测到禁用代码');risks.schedule();
+  }
+  function setRiskKind(kind){riskKind=kind;for(const [value,button,panel]of [['current','currentRiskTab','currentRiskPanel'],['potential','potentialRiskTab','potentialRiskPanel']]){if(!$(button))continue;$(button).setAttribute('aria-selected',String(value===kind));$(button).tabIndex=value===kind?0:-1;$(panel).hidden=value!==kind;}risks.schedule();}
+  function setRankKind(kind){rankKind=kind;for(const [value]of rankTabs){const button=$(value+'RankingTab');if(!button)continue;button.setAttribute('aria-selected',String(value===kind));button.tabIndex=value===kind?0:-1;$(value+'RankingPanel').hidden=value!==kind;}rankings?.setActive(asideMode==='ranking'&&viewing?kind:null,true);refreshLists();risks.schedule();}
+  function subTabs(entries,select){for(const [kind,id]of entries){if(!$(id))continue;$(id).onclick=()=>select(kind);$(id).onkeydown=e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();e.stopPropagation();const at=entries.findIndex(v=>v[1]===id),next=e.key==='Home'?0:e.key==='End'?entries.length-1:(at+(e.key==='ArrowRight'?1:-1)+entries.length)%entries.length;select(entries[next][0]);$(entries[next][1]).focus();};}}
+  subTabs([['current','currentRiskTab'],['potential','potentialRiskTab']],setRiskKind);subTabs(rankTabs.filter(([kind])=>$(kind+'RankingTab')).map(([kind])=>[kind,kind+'RankingTab']),setRankKind);
+  function rankingChanged(status){
+   for(const [kind,result]of rankResults)if(result.data!==lastReport)rankResults.delete(kind);
+   if(status.kind){if(status.result)rankResults.set(status.kind,status.result);else rankResults.delete(status.kind);}
+   if($('cellRankStatus')){$('cellRankStatus').hidden=!status.pending&&!status.error;$('cellRankStatus').textContent=status.error||_t('正在计算…');}
+   refreshLists();
+  }
   const rememberTechnical=()=>{if(technicalNode)technicalOpen=!!technicalNode.open;};
  function appendRow(table,label,value){const tr=document.createElement('tr'),th=document.createElement('th'),td=document.createElement('td');th.textContent=label;td.textContent=value;tr.append(th,td);table.append(tr);}
 
- function cell(c,data,display){
+ function cell(c,data,display,hover=false){
   rememberTechnical();const info=$('cellInfo');info.replaceChildren();const table=document.createElement('table');info.append(table);
-  risks.select(`${c.x},${c.y}`);
+  $('selectedCoord').textContent=`${c.x}, ${c.y}`;
+  if(!hover)risks.select(`${c.x},${c.y}`);
   if(c.virtual){appendRow(table,_t('地面'),_t('无地形格'));appendRow(table,_t('区域'),_t('有效坐标'));appendRow(table,_t('落箱概率'),'0%');return;}
-  const preview=!!data.metadata.previewOnly,approximate=!!data.metadata.approximate;
+  const preview=!!data.metadata.previewOnly;
   if(preview)appendRow(table,_t('模式'),_t('外观预览（未计算概率）'));
   else{
-   appendRow(table,_t('倍率'),fixed(display.get(c).multiplier)+'×');
-   appendRow(table,approximate?_t('近似概率'):_t('落箱概率'),pct(c.probability));
+   appendRow(table,_t('倍率'),(display.format?display.format(display.get(c).multiplier):fixed(display.get(c).multiplier))+'×');
+   appendRow(table,display.difference?_t('概率差'):_t('落箱概率'),pct(display.probability?display.probability(c):c.probability));
   }
   appendRow(table,_t('高度'),String(c.level));
   appendRow(table,_t('地面'),c.terrainError?_t('未知'):landNames[c.land]||_t('未知'));
-  appendRow(table,_t('对象'),c.objects.join(', ')||_t('无'));
-  const hasOverlay=!!c.overlayName||Number.isInteger(c.overlay)&&c.overlay!==255;
-  appendRow(table,'Overlay',hasOverlay?(c.overlayName||_t('未知类型 ')+c.overlay):_t('无'));
-  if(hasOverlay)appendRow(table,_t('变体编号'),Number.isInteger(c.overlayData)?String(c.overlayData):'—');
-  if(!preview&&!c.marked&&c.status==='crate'&&c.postLand!==c.land&&Number.isInteger(c.postLand))appendRow(table,_t('放箱后地面'),landNames[c.postLand]||_t('未知'));
+  const hidden=data.rendering?.objects?.hidden;
+  let converted=hidden&&convertedObjectTypes.get(hidden);
+  if(hidden&&!converted){
+   converted=new Set(hidden.filter(o=>o.reason==='converted-to-overlay').map(o=>o.type));
+   convertedObjectTypes.set(hidden,converted);
+  }
+  const objectNames=(objects,separator)=>objects.map(name=>converted?.has(name)?_t`${name}(转Overlay)`:name).join(separator)||_t('无');
+  appendRow(table,_t('对象'),objectNames(c.objects,', '));
+  const [name,variant]=c.visualOverlay||[c.overlayName,c.overlayData];
+  const overlayName=name||(Number.isInteger(c.overlay)&&c.overlay!==255?_t('未知类型 ')+c.overlay:null);
+  appendRow(table,'Overlay',overlayName?(Number.isInteger(variant)?`${overlayName}:${variant}`:overlayName):_t('无'));
   if(!c.usable)appendRow(table,_t('区域'),c.visibleBand?_t('顶部禁区'):_t('地图边界外'));
   if(c.terrainError)appendRow(table,_t('地形告警'),c.terrainError);
   if(c.assumedRetry)appendRow(table,_t('未知对象'),(c.retryAssumptions||[]).join('；'));
   if(c.bridge){
    appendRow(table,_t('桥梁'),c.bridge.kind==='high'?_t`高桥 · 桥面高度 ${c.bridge.deckLevel}`:_t('低桥'));
-   if(c.bridge.kind==='high'&&c.objectsGround){appendRow(table,_t('桥面对象'),c.objectsDeck.join('、')||_t('无'));appendRow(table,_t('桥下对象'),c.objectsGround.join('、')||_t('无'));}
+   if(c.bridge.kind==='high'&&c.objectsGround){appendRow(table,_t('桥面对象'),objectNames(c.objectsDeck,'、'));appendRow(table,_t('桥下对象'),objectNames(c.objectsGround,'、'));}
   }
-  const text=preview?'':c.riskKnown===false?_t('该格放箱后的地面暂无法判断。'):c.marked?_t('放箱后无法通行。'):c.potentialMarked?_t('清空对象后放箱将无法通行。'):c.status==='ghost'?_t('此格不会生成箱子。'):c.bridge&&c.status==='retry'?_t('桥梁所在格无法放箱。'):'';
+  const text=preview?'':c.riskKnown===false?_t('该格放箱后的地面暂无法判断。'):c.marked?_t('放箱后无法通行。'):c.potentialMarked?_t('清空对象后放箱将无法通行。'):c.bridge&&c.status==='retry'?_t('桥梁所在格无法放箱。'):'';
   if(text){const note=document.createElement('p');note.className='cause';note.textContent=text;info.append(note);}
   const technical=document.createElement('details'),summary=document.createElement('summary'),fields=document.createElement('table');summary.textContent=_t('技术详情');
   technical.id='cellTechnicalDetails';technical.open=technicalOpen;technicalNode=technical;technical.ontoggle=()=>{if(technicalNode===technical)technicalOpen=technical.open;};
@@ -87,25 +183,16 @@
   appendRow(fields,_t('坡型'),String(c.slope));if(!preview)appendRow(fields,_t('投影分组'),c.primary?_t('首选'):_t('次选'));
   technical.append(summary,fields);info.append(technical);
  }
- function clear(){
+ function clear(hover=false){
   rememberTechnical();technicalNode=null;
-  $('selectedCoord').textContent=_t('点击地图');$('cellInfo').textContent=_t('点击格子查看详情，再次点击取消。');
-  $('transferInfo').hidden=true;$('transferInfo').textContent='';
-  risks.select(null);
+  $('selectedCoord').textContent=hover?'—':_t('点击地图');
+  $('cellInfo').textContent=hover?_t('将指针移到地图格上查看详情。'):_t('点击格子查看详情，再次点击取消。');
+  if(!hover)risks.select(null);
  }
- function transfer(incoming,error=''){
-  $('transferInfo').hidden=!incoming&&!error;$('transferInfo').textContent=error;
-  if(incoming)$('transferInfo').textContent=_t`青蓝：${incoming.sources.length} 个来源格 · 再次点击取消`;
-
- }
- function report({data,base,url},display,{busy=false,lookup,onFocus}){
+ function report({data,base,url},display,{busy=false,lookup,onFocus},retryText=retryDetails(data,lookup)){
+  if(connectionLookup!==lookup){geographical.clear();connectionOrderRevision++;}originY=data.rendering.origin[1];
   if(lastReport&&['sourceSha256','version','rulesSha256'].some(key=>lastReport.metadata[key]!==data.metadata[key])){connectionValue=null;if($('seaLandCount'))$('seaLandCount').textContent=_t`${0} 格`;}
   const objectInfo=data.rendering.objects,p=data.probability;
-  const missing=objectInfo?.missing?.length||0,objectWarnings=objectInfo?.warnings?.length||0;
-  $('objectStatus').hidden=!missing&&!objectWarnings;
-  $('objectStatus').textContent=missing?_t`缺少 ${missing} 个对象素材`:objectWarnings?_t`素材告警：${objectWarnings} 项`:'';
-  $('objectDetails').hidden=!objectInfo?.missing.length&&!objectInfo?.warnings.length;
-  $('objectWarnings').replaceChildren();for(const warning of [...(objectInfo?.warnings||[]),...(objectInfo?.missing||[]).map(o=>`${o.type}：${o.reason}`)]){const el=document.createElement('p');el.textContent=warning;$('objectWarnings').append(el);}
   $('objectAudit').href=base+'object-audit.json';
   $('objectAudit').hidden=!!data.precomputed;
   const directoryResult=['directory','shikong'].includes(data.metadata.version);
@@ -118,55 +205,89 @@
   for(const key of ['heatmap','markers','values','baselineLayer','baselineValues','palette','filter','opacity','opacityRange','threshold','thresholdRange','cellFraction'])$(key).disabled=preview;
   // An empty or approximate result must not lock the user's layer preference.
   $('markers').disabled=false;
-  $('cellFraction').textContent=approximate?_t('下载选中格子的近似分数'):_t('下载选中格子的精确分数');
+  $('cellFraction').textContent=_t('下载选中格子的分数');
   for(const key of ['rockDownload','potentialDownload'])$(key).hidden=!riskAvailable;
-  $('jsonDownload').textContent=preview?_t('下载外观预览 JSON'):approximate?_t('下载近似概率 JSON'):_t('下载精确概率 JSON');
+  $('jsonDownload').textContent=preview?_t('下载外观预览 JSON'):_t('下载概率 JSON');
   $('markerCount').textContent=riskAvailable?_t`${data.markers.length} 格`:_t('未计算');
   $('potentialCount').textContent=clearanceAvailable&&data.potentialMarkers?_t`${data.potentialMarkers.length} 格`:_t('未计算');
   focusCell=onFocus;connectionLookup=lookup;riskSpecs=[{items:data.markers,lookup,empty:!riskAvailable?_t('此结果尚无禁行预测，请重新分析。'):data.metadata.riskUnknownCellCount?_t('可判断格子中未检出；部分格子暂无法判断。'):_t('未检测到符合条件的格子。')},{items:data.potentialMarkers||[],lookup,empty:!clearanceAvailable?_t('此结果尚无禁行预测，请重新分析。'):data.clearance?.unknownCellCount?_t('可判断格子中未检出；部分格子暂无法判断。'):data.potentialMarkers?_t('未检测到符合条件的潜在格。'):_t('这是旧分析结果，请重新分析地图以计算潜在格。')}];
-  risks.set([...riskSpecs,...(lists.length>2?[{items:connectionValue?.land||emptyConnections,immutable:true,lookup,empty:_t('未检测到符合条件的格子。')}]:[])],!sameRisks(data,lastRisks));
+  for(const [kind,result]of rankResults)if(result.data!==data)rankResults.delete(kind);
+  if(!sameRisks(data,lastRisks))riskOrderRevision++;
+  refreshLists();
   $('potentialDownload').hidden=!clearanceAvailable||!data.potentialMarkers;
-  updateStats(data);
+
   $('crateLimitNote').hidden=data.metadata.crateLimits?.maximum!==0;
   $('crateLimitNote').textContent=_t('本地图的随机箱数量上限为 0。');
   $('jsonDownload').href=url;$('csvDownload').href=base+'cells.csv';$('rockDownload').href=base+'rock-cells.csv';
   $('potentialDownload').href=base+'potential-rock-cells.csv';
-  $('scope').replaceChildren();for(const s of [_t`源文件 SHA-256：${data.metadata.sourceSha256}`,_t`Size=${data.metadata.size}；LocalSize=${data.metadata.localSize}；运行时可用矩形=${data.metadata.visibleRect}`,_t`候选联合周期 ${(p?.period||0).toLocaleString()}；${data.metadata.elapsedSeconds} 秒。整数概率守恒已验证。`,_t`${data.zeroProbabilityRockCandidates.length} 个地形候选当前没有随机落箱路径，不加实色粉色标记。`,data.clearance?.description||_t('旧结果未计算移除占用后的风险，请重新分析。'),...data.metadata.warnings]){const el=document.createElement('p');el.textContent=s;$('scope').append(el);}
-  if(preview){
-   $('scope').replaceChildren();for(const line of data.metadata.warnings){const el=document.createElement('p');el.textContent=line;$('scope').append(el);}
-   $('crateLimitNote').hidden=false;$('crateLimitNote').textContent=data.metadata.warnings[0];
+  const meta=data.metadata,approx=meta.approximation;
+  // Already-saved reports may include resource discovery notes among map issues.
+  const archiveNote=/^(资源包索引采用实际文件边界校验 |资源包无法读取，已跳过 |非常规命名的 MIX |MIX index checked against physical file bounds|Unreadable archive skipped: |Nonstandard MIX names are loaded at lowest priority)/;
+  const artworkNotice=/^(地形物／覆盖物贴图未能绘制：|贴图加载失败|Terrain \/ overlay sprites could not be rendered:|Artwork could not load)/;
+  const stockRedundancy=/^\[(?:官方版冗余配置|Redundant stock configuration)\]/;
+  const notes=new Set(),assetNotes=new Set((objectInfo?.warnings||[]).filter(warning=>!stockRedundancy.test(warning)));
+  for(const issue of meta.loadIssues||[]){
+   if(archiveNote.test(issue.message))continue;
+   const positions=(issue.cells||[]).slice(0,6).map(([x,y])=>`(${x}, ${y})`).join('、');
+   const message=issue.message.replace(/，概率不保证准确$/, '');
+   const text=`${message}${issue.count>1?' · '+issue.count+_t(' 处'):''}${positions?' · '+positions:''}${issue.cells?.length>6?' …':''}`;
+   (issue.category==='artwork'||artworkNotice.test(issue.message)?assetNotes:notes).add(text);
   }
-  const issues=data.metadata.loadIssues||[],partial=!!data.metadata.partialAnalysis,warningOnly=issues.length&&!partial&&!preview&&!approximate;
-  $('analysisNotice').hidden=!partial&&!preview&&!issues.length&&!data.metadata.analysisError;
+  const missingObjects=new Map();
+  for(const object of objectInfo?.missing||[]){
+   const text=`${object.type}：${object.reason}`;
+   missingObjects.set(text,(missingObjects.get(text)||0)+1);
+  }
+  for(const [text,count] of missingObjects)assetNotes.add(count===1?text:`${text} · ${count}${_t(' 处')}`);
+  const hybrid=data.rendering.hybrid;
+  for(const [type,file] of Object.entries(hybrid?.replacements||{}))assetNotes.add(`${type} → ${file}`);
+  for(const [key,count] of Object.entries(hybrid?.emptyBridgeFrames||{})){
+   const [,type,frame]=key.split('/');
+   assetNotes.add(_t`${type} 第 ${frame} 帧越界，${count} 格无桥面贴图`);
+  }
+  if(hybrid?.fallbackTiles>0)assetNotes.add(_t`${hybrid.fallbackTiles} 格地形使用简绘`);
+  if(hybrid?.fallbackSprites>0)assetNotes.add(_t`${hybrid.fallbackSprites} 个地形物或覆盖物使用简绘`);
+  if(hybrid?.fallbackObjects>0)assetNotes.add(_t`${hybrid.fallbackObjects} 个对象使用简绘`);
+  const retrySummary=approx?.retryCellCount>0?_t`${approx.retryCellCount} 格按放箱失败处理`:'';
+  if(retrySummary)notes.add(retrySummary);
+  if(meta.riskUnknownCellCount>0)notes.add(_t`${meta.riskUnknownCellCount} 格禁行风险未知`);
+  const ruleFallbacks=approx?.ruleFallbacks??(approx?.assumptions||[]).filter(s=>
+   (/^\[[^\]]+\] .+ 无法解释，使用 |^Cannot interpret \[|^(未知 |Unknown )CliffBackImpassability/).test(s));
+  for(const fallback of ruleFallbacks)notes.add(fallback);
+  const notice=meta.analysisError||(preview?_t('本图未计算概率'):'');
+  $('analysisNotice').hidden=!notice&&!notes.size&&!assetNotes.size;
   $('retryApprox').hidden=!preview;
-  $('analysisNoticeTitle').textContent=approximate?_t('近似概率'):preview?_t('外观预览'):_t('加载告警');
-  $('analysisNoticeText').textContent=data.metadata.analysisError||'';
-  $('analysisNoticeText').hidden=!data.metadata.analysisError;
-  $('retryMod').hidden=!partial||directoryResult;
+  $('analysisNoticeText').textContent=notice;
+  $('analysisNoticeText').hidden=!notice;
+  $('retryMod').hidden=!meta.partialAnalysis||directoryResult;
   $('retryMod').title=_t('使用游戏目录重新分析');
   $('analysisIssues').replaceChildren();
-  for(const issue of issues){const p=document.createElement('p'),positions=(issue.cells||[]).slice(0,6).map(([x,y])=>`(${x}, ${y})`).join('、');p.textContent=`${issue.message}${issue.count>1?' · '+issue.count+_t(' 处'):''}${positions?' · '+positions:''}${issue.cells?.length>6?' …':''}`;$('analysisIssues').append(p);}
-  if(approximate)for(const text of (data.metadata.approximation?.assumptions||[]).filter(Boolean)){const p=document.createElement('p');p.textContent=text;$('analysisIssues').append(p);}
-  $('analysisIssueDetails').hidden=!issues.length&&!approximate;
-  $('analysisIssueSummary').textContent=_t`加载告警（${issues.length} 类）`;
-  if(partial)$('crateLimitNote').hidden=true;
-  lastReport=data;lastRisks=riskSnapshot(data);lastRiskStatus=riskStatus(data);
- }
- function updateStats(data){
-  const p=data.probability,info=data.rendering.objects,preview=!!data.metadata.previewOnly;
-  const values=preview?[[data.metadata.cellCount.toLocaleString(),_t('真实地图格子')],[String(info?.total||0),_t('已绘制建筑／单位')]]:[[data.metadata.cellCount.toLocaleString(),_t('真实地图格子')],[pct(p.finalSuccess),_t('生成成功')],[failurePercent(p),_t('生成失败')]];
-  const stamp=JSON.stringify(values);if(stamp===lastStatsKey)return;lastStatsKey=stamp;
-  const host=$('stats');
-  if(host.children.length===values.length){for(let i=0;i<values.length;i++){const [value,label]=values[i],node=host.children[i];if(node.children[0].textContent!==value)node.children[0].textContent=value;if(node.children[1].textContent!==label)node.children[1].textContent=label;}return;}
-  host.replaceChildren();for(const[value,label]of values){const div=document.createElement('div');div.className='stat';const n=document.createElement('strong'),name=document.createElement('span');n.textContent=value;name.textContent=label;div.append(n,name);host.append(div);}
+  for(const text of notes){
+   const p=document.createElement('p');p.textContent=text;$('analysisIssues').append(p);
+   if(text===retrySummary&&retryText){
+    const cells=document.createElement('div');
+    cells.className='analysis-retry-cells';cells.tabIndex=0;
+    cells.setAttribute('aria-label',retrySummary);cells.textContent=retryText;
+    $('analysisIssues').append(cells);
+   }
+  }
+  $('analysisIssueDetails').hidden=!notes.size;
+  $('analysisIssueSummary').textContent=_t`加载告警（${notes.size} 类）`;
+  $('objectWarnings').replaceChildren();
+  for(const text of assetNotes){const p=document.createElement('p');p.textContent=text;$('objectWarnings').append(p);}
+  $('objectDetails').hidden=!assetNotes.size;
+  $('objectIssueSummary').textContent=_t`素材告警（${assetNotes.size} 类）`;
+  lastReport=data;lastRisks=riskSnapshot(data);lastRiskStatus=riskStatus(data);lastRetryDetails=retryText;
+  rankings?.refresh();if(rankings)rankingChanged(rankings.status);
  }
  function update(context,display,options){
-  const data=context.data;
-  if(!lastReport||data.metadata.sourceSha256!==lastReport.metadata.sourceSha256||data.metadata.previewOnly!==lastReport.metadata.previewOnly||data.metadata.approximate!==lastReport.metadata.approximate||data.probability?.period!==lastReport.probability?.period||riskStatus(data)!==lastRiskStatus||!sameRisks(data,lastRisks)){report(context,display,options);return;}
-  updateStats(data);lastReport=data;
+  const data=context.data,retryText=retryDetails(data,options.lookup);
+  if(!lastReport||data.metadata.sourceSha256!==lastReport.metadata.sourceSha256||data.metadata.previewOnly!==lastReport.metadata.previewOnly||data.metadata.approximate!==lastReport.metadata.approximate||data.probability?.period!==lastReport.probability?.period||riskStatus(data)!==lastRiskStatus||retryText!==lastRetryDetails||!sameRisks(data,lastRisks)){report(context,display,options,retryText);return;}
+lastReport=data;rankings?.refresh();
  }
- return {cell,clear,transfer,report,update,connections,get riskPages(){return risks.status.slice(0,2);},get connectionPages(){return risks.status[2];}};
+ setRiskKind(riskKind);setRankKind(rankKind);
+ return {cell,clear,report,update,connections,shipyards,rankingChanged,refreshListLayout:risks.refreshLayout,bindRankings(value,resolve){rankings=value;resolveRankCell=resolve;},setAside(mode,isViewing){asideMode=mode;viewing=isViewing;rankings?.setActive(mode==='ranking'&&viewing?rankKind:null);rankingChanged(rankings?.status||{});risks.schedule();},step:direction=>risks.step(direction),get riskPages(){return risks.status.slice(0,2);},get connectionPages(){return risks.status[2];},get rankingPages(){return risks.status.slice(3);}};
  }
- const api={create,previewLabel,failurePercent,completion};root.CrateMapDetails=api;
+ const api={create,previewLabel,footer,outcomeText,completion};root.CrateMapDetails=api;
  if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

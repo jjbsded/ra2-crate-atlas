@@ -6,6 +6,10 @@ const parser=require('./toy-live/parser.js');
 const out=path.resolve(process.argv[2]||'output/toy-components-20261104'),site=path.resolve(process.argv[3]||path.join(out,'site'));
 const read=file=>JSON.parse(zlib.gunzipSync(fs.readFileSync(file))),lib=read(path.join(site,'live/objects/index.json.gz')),data=JSON.parse(fs.readFileSync(path.join(out,'cases.json')));
 (async()=>{
+ // Load through the same unpacking path used for real maps before inspecting recipes.
+ global.CrateWebConfig={liveVersion:'components-test'};
+ global.CrateMapPlatform={readJSON:async()=>lib};
+ await CrateLiveObjects.prepare({metadata:{version:'yr',theater:'TEMPERATE'},rendering:{visualObjects:[{key:'["STRUCTURES",["NONE"]]',type:'NONE'}]}},()=>true);
  const pages=new Map(),fingerprints=new Map();let parts=0;
  for(const c of data.cases){
   const before=JSON.stringify(c.meta),refs=compose(lib,c.scope,c.meta);assert.ok(refs,JSON.stringify(c.meta));assert.equal(JSON.stringify(c.meta),before);

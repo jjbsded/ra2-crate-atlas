@@ -23,7 +23,7 @@ function element(tag='div'){
  const doc=R.defaults();while(doc.regions.length<12){const n=doc.regions.length+1;doc.regions.push({id:`r${n}`,name:`区域 ${n}`,color:R.colors[(n-1)%R.colors.length],cells:new Set()});}doc.next=13;
  for(const c of cells)if(c.x%4!==0)doc.regions[Math.floor(c.x/20)%12].cells.add(R.key(c));
  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);};
- $('regionTool').value='brush-circle';$('regionOperation').value='add';$('regionWidth').value=$('regionHeight').value='5';$('regionSort').value='all.total';
+ $('regionTool').value='brush-ellipse';$('regionOperation').value='add';$('regionWidth').value=$('regionHeight').value='5';$('regionSort').value='all.total';
  const memory=new Map([['crate-atlas.regions.v1.'+data.metadata.sourceSha256,R.encode(doc)]]);
  const context={CrateRegionStatistics:R,CrateMapRenderer:renderer,Path2D,performance,console,document:{getElementById:$,createElement:element,createTextNode:s=>s,addEventListener(){},activeElement:null,querySelector(){return null;}},
   window:{addEventListener(){}},localStorage:{getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v)},setTimeout:()=>1,clearTimeout(){},requestAnimationFrame:()=>1};
@@ -39,7 +39,7 @@ function element(tag='div'){
  const miniRegions=timing(()=>{ctx.clearRect(0,0,1600,1050);ui.minimap(ctx,mini);});
  const a=cells[12000],b=cells[12020],from={x:a.px,y:a.py,game:a},to={x:b.px,y:b.py,game:b};
  const index=R.createSelectionIndex?.(cells);
- const brush=timing(()=>index?index.selected('brush-circle',from,to,5,5):R.selected(cells,'brush-circle',from,to,5,5),60);
+ const brush=timing(()=>index?index.selected('brush-ellipse',from,to,5,5):R.selected(cells,'brush-ellipse',from,to,5,5),60);
  const options={...opts,regionLayer:(ctx,v,c)=>ui.render(ctx,v,c)},view=renderer.createViewCache?.(()=>createCanvas(1600,1050));
  const draw=()=>{ctx.clearRect(0,0,1600,1050);if(view)view.render(ctx,state,area,display,options);else renderer.render(ctx,state,area,display,options);ui.minimap(ctx,mini);};
  const frame=timing(draw);

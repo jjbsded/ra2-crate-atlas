@@ -48,7 +48,7 @@ const out=process.env.DISPLAY_QA||'output/display-verification-20261103';fs.mkdi
   await page.locator('#minimapClose').click();await page.locator('#minimapMinimize').waitFor({state:'hidden'});
   await page.locator('#minimapToggle').click();await page.locator('#minimapMinimize').waitFor({state:'visible'});
   if(dpr===2)await page.screenshot({path:path.join(out,'fullscreen-dpi200.png')});
-  await page.locator('#exitFullscreen').click();
+  await page.locator('#fullscreen').click();
   const layers=await page.evaluate(()=>{
    const v=CrateMapViewer,s={...v.state,selected:null,scale:1,x:0,y:0},c=document.createElement('canvas');c.width=1600;c.height=1050;const ctx=c.getContext('2d'),area={x:0,y:0,w:1600,h:1050};
    const baseline=s.cells.find(c=>v.display.get(c).isBaseline&&CrateMapRenderer.surface(c).length);if(!baseline)throw Error('Missing baseline fixture');s.x=800-baseline.px;s.y=500-baseline.py;

@@ -27,6 +27,7 @@ assert(map&&planFile,'Set SIM_MAP and SIM_PLAN to the map and its exported layou
   s=s.replace('  window.CrateMapViewer={state',`  if(!bulkQA.drawHook){bulkQA.drawHook=true;draw=bulkQA.wrap('draw.frame',draw);}\n  window.CrateMapViewer={state`);await route.fulfill({response,body:s});
  });
  console.log('Starting',base);await p.goto(base+(toy?'index.html':'maps.html'));if(toy)await p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:180000});
+ if(process.env.SIM_VERSION)await p.locator('#version').selectOption(process.env.SIM_VERSION);
  await p.locator('#mapFile').setInputFiles(map);await p.waitForFunction(name=>window.CrateMapViewer?.state.data.metadata.filename===name&&!CrateMapViewer.state.busy&&CrateMapViewer.simulation.model,path.basename(map),{timeout:180000});
  const ready=()=>p.waitForFunction(()=>{const v=CrateMapViewer,s=v.state;return !s.busy&&!v.simulation.computing&&!v.simulation.waiting&&!s.regionPending&&!s.unitBuffPending&&!s.regionRecolorPending&&!s.buffExpectationPending&&!v.regionRefresh.thumbnails?.pending;},null,{timeout:180000});await ready();
  const plan=JSON.parse(fs.readFileSync(planFile,'utf8').replace(/^\uFEFF/,'')),placementCount=plan.placements.length;plan.map.version=await p.evaluate(()=>CrateMapViewer.simulation.model.source.version);
@@ -37,6 +38,6 @@ assert(map&&planFile,'Set SIM_MAP and SIM_PLAN to the map and its exported layou
  const augmented=await p.evaluate(()=>{const v=CrateMapViewer,m=CrateSimulationModel.create(v.simulation.model.source);m.import(v.simulation.model.plan);m.beginPlacement();let n=0;for(const c of m.source.cells)if(m.appendPlacement('MTNK',c.x,c.y,{})){if(++n===500)break;}m.endPlacement();if(n!==500)throw Error('Not enough positions');return m.plan;});
  await measure('import +500 tanks',async()=>{await importPlan(augmented);await p.waitForFunction(n=>CrateMapViewer.state.data.metadata.simulationPlan?.placements.length===n,placementCount+500,{timeout:180000});});
  if(process.env.PROFILE_TWO==='1'){console.log('PASS two imports');return;}
- for(const[id,label]of [['simulationUnits','delete units'],['simulationUndo','undo units'],['simulationChronoBuildings','erase buildings/rubble'],['simulationUndo','undo buildings/rubble'],['simulationReset','reset all']])await measure(label,()=>p.locator('#'+id).click());
+ for(const[id,label]of [['simulationUnits','delete units'],['editUndo','undo units'],['simulationChronoBuildings','erase buildings/rubble'],['editUndo','undo buildings/rubble'],['simulationReset','reset all']])await measure(label,()=>p.locator('#'+id).click());
  assert.deepEqual(errors,[]);console.log('PASS',toy?'Toy':'Full');
 }finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

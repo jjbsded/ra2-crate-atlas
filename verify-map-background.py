@@ -13,6 +13,7 @@ ImageDraw.Draw(tile).polygon([(30,0),(59,15),(30,29),(0,15)], fill=(120,140,160,
 mask = np.asarray(tile.getchannel('A')) != 0
 class Assets:
     tile_heights = {}
+    surface_stats = {'tile': (int(mask.sum()), (.5,.5), (0,0,59,29))}
     def ground(self, *args):
         return 'tile', ([(tile,0,0)],mask,-30,-15,[[[0,-15],[30,0],[0,15],[-30,0]]])
     def sprite(self, *args):

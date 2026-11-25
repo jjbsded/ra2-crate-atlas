@@ -6,11 +6,12 @@
   let cached=null,overview=null,latest=null,refined=false;
   const refiner=root.CrateRasterRefinement?.create({makeCanvas,schedule});
   const overviewRefiner=root.CrateRasterRefinement?.create({makeCanvas,schedule});
+  const patchRefiner=root.CrateRasterRefinement?.create({makeCanvas,schedule});let patchRevision=0;
   const previews=root.CrateRasterPreviewCache?.create({makeCanvas,schedule,maxPixels:7000000});
   const budget=8000000;
   function invalidate(rectangles){
    previews?.invalidate(rectangles);
-   refiner?.cancel();overviewRefiner?.cancel();
+   refiner?.cancel();overviewRefiner?.cancel();patchRefiner?.cancel();patchRevision++;
    for(const entry of new Set([cached,overview]))if(entry){
     entry.dirty??=[];
     for(const rect of rectangles){let next={...rect};for(let i=entry.dirty.length-1;i>=0;i--){const p=entry.dirty[i];if(next.x<=p.x+p.w&&next.x+next.w>=p.x&&next.y<=p.y+p.h&&next.y+next.h>=p.y){const x=Math.min(next.x,p.x),y=Math.min(next.y,p.y);next={x,y,w:Math.max(next.x+next.w,p.x+p.w)-x,h:Math.max(next.y+next.h,p.y+p.h)-y};entry.dirty.splice(i,1);}}entry.dirty.push(next);}
@@ -19,6 +20,20 @@
   function patch(entry,paint){
    if(!entry?.dirty?.length)return 0;
    const target=entry.image.getContext('2d'),ratio=entry.ratio,local={x:-entry.left,y:-entry.top,scale:entry.scale};let count=0;
+   const pixels=entry.dirty.reduce((n,r)=>n+Math.max(0,Math.min(entry.image.width,(r.x+r.w)*entry.scale*ratio-entry.left*ratio)-Math.max(0,r.x*entry.scale*ratio-entry.left*ratio))*Math.max(0,Math.min(entry.image.height,(r.y+r.h)*entry.scale*ratio-entry.top*ratio)-Math.max(0,r.y*entry.scale*ratio-entry.top*ratio)),0);
+   if(pixels>65536&&patchRefiner?.available){
+    if(entry!==cached&&cached?.dirty?.length)return 0;
+    const image=entry.image,left=entry.left,top=entry.top,revision=patchRevision,dirty=entry.dirty.slice();
+    patchRefiner.start({key:[revision,entry.stamp,left,top,entry.scale,image.width,image.height].join('|'),width:image.width,height:image.height,ratio,tileSize:256,
+     valid:()=>revision===patchRevision&&(entry===cached||entry===overview)&&entry.image===image&&entry.left===left&&entry.top===top&&latest?.stamp===entry.stamp,
+     paint:([buffer],part)=>{
+      buffer.drawImage(image,0,0,image.width/ratio,image.height/ratio);
+      for(const rect of dirty){const x=Math.max(part.x,Math.floor((rect.x*entry.scale-left)*ratio-3)/ratio),y=Math.max(part.y,Math.floor((rect.y*entry.scale-top)*ratio-3)/ratio),right=Math.min(part.x+part.w,Math.ceil(((rect.x+rect.w)*entry.scale-left)*ratio+3)/ratio),bottom=Math.min(part.y+part.h,Math.ceil(((rect.y+rect.h)*entry.scale-top)*ratio+3)/ratio);if(right<=x||bottom<=y)continue;
+       const clip={x,y,w:right-x,h:bottom-y};buffer.save();buffer.beginPath();buffer.rect(x,y,clip.w,clip.h);buffer.clip();buffer.clearRect(x,y,clip.w,clip.h);paint(buffer,local,clip,true);buffer.restore();
+      }
+     },publish:([image])=>{entry.image=image;entry.dirty=[];refined=true;}
+    });return 0;
+   }
    target.setTransform(ratio,0,0,ratio,0,0);
    for(const rect of entry.dirty){const x=Math.max(0,Math.floor((rect.x*entry.scale-entry.left)*ratio-3)/ratio),y=Math.max(0,Math.floor((rect.y*entry.scale-entry.top)*ratio-3)/ratio),right=Math.min(entry.image.width/ratio,Math.ceil(((rect.x+rect.w)*entry.scale-entry.left)*ratio+3)/ratio),bottom=Math.min(entry.image.height/ratio,Math.ceil(((rect.y+rect.h)*entry.scale-entry.top)*ratio+3)/ratio);if(right<=x||bottom<=y)continue;
     const part={x,y,w:right-x,h:bottom-y};target.save();target.beginPath();target.rect(x,y,part.w,part.h);target.clip();target.clearRect(x,y,part.w,part.h);paint(target,local,part,true);target.restore();count++;
@@ -26,11 +41,11 @@
    entry.dirty=[];return count;
   }
   function render(ctx,view,area,bounds,stamp,paint){
-   if(!bounds){previews?.clear();refiner?.cancel();overviewRefiner?.cancel();overview=null;return {rebuilt:false,parts:0};}
+   if(!bounds){previews?.clear();refiner?.cancel();overviewRefiner?.cancel();patchRefiner?.cancel();overview=null;return {rebuilt:false,parts:0};}
    const ratio=Math.hypot(ctx.getTransform().a,ctx.getTransform().b)||1;
    const clipKey=[area.x,area.y,area.w,area.h].join('|');
    const boundsKey=[bounds.x,bounds.y,bounds.w,bounds.h].join('|');
-   latest={view,ratio,stamp,clipKey,boundsKey};refiner?.check();overviewRefiner?.check();
+   latest={view,ratio,stamp,clipKey,boundsKey};refiner?.check();overviewRefiner?.check();patchRefiner?.check();
    let patched=0;for(const entry of new Set([cached,overview]))if(entry?.stamp===stamp)patched+=patch(entry,paint);
    if(overview&&(overview.stamp!==stamp||overview.ratio!==ratio))overview=null;
    if(!overview&&!view.navigating&&overviewRefiner?.available&&(bounds.w*view.scale*ratio+8)*(bounds.h*view.scale*ratio+8)>budget){
@@ -116,7 +131,7 @@
    ctx.drawImage(cached.image,Math.round((view.x+left)*ratio)/ratio,Math.round((view.y+top)*ratio)/ratio,w,h);
    const result={rebuilt,parts:parts.length,patched,pixels:width*height,full,refined};refined=false;return result;
   }
-  return {render,invalidate,*warmup(target){if(cached?.image){target.drawImage(cached.image,0,0,64,64);yield;}},get previewStatus(){return previews?.status;},cancelRefinement(){previews?.cancel();refiner?.cancel();overviewRefiner?.cancel();},clear(){previews?.clear();refiner?.cancel();overviewRefiner?.cancel();cached=null;overview=null;latest=null;refined=false;}};
+  return {render,invalidate,*warmup(target){if(cached?.image){target.drawImage(cached.image,0,0,64,64);yield;}},get previewStatus(){return previews?.status;},cancelRefinement(){previews?.cancel();refiner?.cancel();overviewRefiner?.cancel();patchRefiner?.cancel();},clear(){previews?.clear();refiner?.cancel();overviewRefiner?.cancel();patchRefiner?.cancel();patchRevision++;cached=null;overview=null;latest=null;refined=false;}};
  }
  const api={create};root.CrateRegionOverlayCache=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

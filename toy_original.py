@@ -61,8 +61,9 @@ class Pixels:
 def capture(report_path, cache):
     import realmap_render as painter
     from realmap_sprites import tile_parts, palette, sprite_spec, shp_frame
-    from realmap_bridges import sprite_frame
+    from realmap_bridges import overlay_sprite
     from realmap_objects import ObjectPainter
+    from realmap_refresh import rebuild_overlay_art
     path, cache = Path(report_path), Path(cache)
     report = json.loads(path.read_text('utf8'))
     res, theater = resource_context(report,path)
@@ -71,11 +72,15 @@ def capture(report_path, cache):
     audit = json.loads((path.parent/'object-audit.json').read_text('utf8'))
     theater['emptyFoundationObjectIds'] = [v['id'] for v in audit.get('hidden',[]) if v.get('reason') == 'registered-empty-foundation']
     theater['mapHouses'] = {o['house']:content[o['house']] for o in theater['mapObjects'] if o['house'] in content}
+    rebuild_overlay_art(cells, theater, res.art)
     pixels = Pixels(cache/'pixels'); layers = []
     class Surface:
         def __init__(self,size):
             self.size=size; self.width,self.height=size; self.commands=[]; layers.append(self)
         def copy(self): return Surface(self.size)
+        def alpha_composite(self,image,at):
+            ref=pixels.add(image)
+            if ref: self.commands.append([ref[0],at[0]+ref[1],at[1]+ref[2]])
         def paste(self,image,box,mask=None):
             if isinstance(image,tuple):
                 sprite=Image.new('RGBA',mask.size,image+(255,) if len(image)==3 else image)
@@ -84,26 +89,17 @@ def capture(report_path, cache):
                 sprite=image
                 if mask is not None and mask is not image:
                     sprite=image.copy(); sprite.putalpha(mask if mask.mode=='L' else mask.getchannel('A'))
-            ref=pixels.add(sprite)
-            if ref: self.commands.append([ref[0],box[0]+ref[1],box[1]+ref[2]])
-        def save(self,*args,**kwargs): pass
-    class Imaging:
-        def new(self,mode,size,*args,**kwargs):
-            return Surface(size) if mode=='RGB' else Image.new(mode,size,*args,**kwargs)
-        def __getattr__(self,name): return getattr(Image,name)
+            self.alpha_composite(sprite,box[:2])
     raw_tiles={name:res.get(theater['tilemix'],name) for name in {c['file'] for c in cells.values()}}
-    original=painter.Image; original_contours=painter.contours
+    original_contours=painter.contours
     folder=cache/'traces'/path.parent.name; folder.mkdir(parents=True,exist_ok=True)
     try:
-        painter.Image=Imaging()
         # Display contours are already authoritative in the precomputed report;
         # recapturing them cannot affect pixels, depth stencils or shadows.
         painter.contours=lambda *args: []
-        rendering=painter.render(cells,res,theater,raw_tiles,folder,metadata,lambda *args:None,save_images=False)
+        rendering=painter.render(cells,res,theater,raw_tiles,folder,metadata,lambda *args:None,save_images=False,canvas_factory=Surface)
     finally:
-        painter.Image=original
         painter.contours=original_contours
-    assert len(layers)==2
     # Source sprites at native size, for 3D unprojection and billboards. Shared
     # with 2D whenever the final painter did not clip their alpha.
     from realmap_terrain_variants import TerrainVariants
@@ -119,7 +115,8 @@ def capture(report_path, cache):
             if ref: parts.append([ref[0],x+ref[1],y+ref[2]])
         tiles[name+'/'+str(sub)]=parts
     sprites={}
-    for kind,overlay,frame in sorted({(c['terrain'],False,0) for c in cells.values() if c['terrain']}|{(c['overlayName'],True,sprite_frame(c)) for c in cells.values() if c['overlayName']}):
+    overlay_frames = {(name, True, frame) for c in cells.values() for name, frame in (overlay_sprite(c),) if name}
+    for kind,overlay,frame in sorted({(c['terrain'],False,0) for c in cells.values() if c['terrain']} | overlay_frames):
         raw,colors,offset,_=sprite_spec(kind,overlay,frame,res,theater)
         im=shp_frame(raw,frame,colors); ref=pixels.add(im)
         sprites[f'{int(overlay)}/{kind}/{frame}']=None if not ref else [ref[0],ref[1]-im.width//2,ref[2]-im.height//2+offset]
@@ -140,7 +137,7 @@ def capture(report_path, cache):
     finally:
         if op.voxels: op.voxels.close()
     # Source/build cache only. The packer replaces hashes with compact atlas IDs.
-    value=dict(version=VERSION,assets=pixels.records,ground=layers[0].commands,objectsLayer=layers[1].commands,
+    value=dict(version=VERSION,assets=pixels.records,ground=layers[0].commands,objectsLayer=layers[-1].commands,
                tiles=tiles,terrainVariants=variants.metadata(),sprites=sprites,objects=objects,rasterScale=rendering['rasterScale'],
                size=list(layers[0].size),modelSource=metadata['sourceSha256'])
     target=cache/'maps'/(path.parent.name+'.json.gz'); target.parent.mkdir(exist_ok=True)

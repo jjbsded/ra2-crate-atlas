@@ -12,6 +12,20 @@ for(const size of [0,1,256,257,24572])for(const includeSource of [false,true]){
  assert(messages.every(m=>(m.reportCells?.length||m.sourceCells?.length||0)<=256));
 }
 const legacy={report:{cells:[]}},job={};assert.equal(T.receive(job,legacy),legacy);
+{
+ const base={probabilityRevision:'base',metadata:{sourceSha256:'map',version:'yr'},cells:Array.from({length:20000},(_,i)=>({x:i%200,y:Math.floor(i/200),terms:[[0,1]]}))};
+ const saved=structuredClone(base),changed={...base.cells[777],terms:[[1,3]]},delta={baseRevision:'base',probabilityRevision:'next',sourceSha256:'map',version:'yr',cellCount:20000,cells:[changed]};
+ const wire={report:{...base,probabilityRevision:'next',cells:[]},probabilityDelta:delta,search:new Uint8Array([4,8]).buffer},packets=[];
+ T.send((data,transfer)=>packets.push(structuredClone(data,{transfer})),9,wire);assert.equal(packets.length,1,'A local edit must not transmit the other 19,999 cells');
+ const value=T.receive({baseReport:base},packets[0]);assert.equal(value.report.cells[777],value.probabilityDelta.cells[0]);assert.equal(value.report.cells[778],base.cells[778]);assert.deepEqual(base,saved);
+ assert.throws(()=>T.receive({}, {...packets[0],reportDelta:true}),/Invalid report delta base/);
+ assert.throws(()=>T.receive({baseReport:base},{...packets[0],reportDelta:true,probabilityDelta:{...delta,cells:[changed,changed]}}),/Invalid report delta cell/);
+ assert.throws(()=>T.receive({baseReport:base},{...packets[0],reportDelta:true,probabilityDelta:{...delta,baseRevision:'stale'}}),/Invalid report delta base/);
+ const many={...delta,cells:base.cells.slice(0,2000).map(c=>({...c,terms:[]}))},chunked=[];
+ T.send((data,transfer)=>chunked.push(structuredClone(data,{transfer})),10,{report:{...base,probabilityRevision:'many'},probabilityDelta:many,search:new ArrayBuffer(0)});
+ assert(chunked.length>2);assert(chunked.every(v=>!v.deltaCells||v.deltaCells.length<=256));let complete;const receiving={baseReport:base};for(const message of chunked)complete=T.receive(receiving,message)||complete;
+ assert.equal(complete.report.cells[1999].terms.length,0);assert.equal(complete.report.cells[2000],base.cells[2000]);assert(!receiving.deltaTransfer);
+}
 T.receive(job,{reportHeader:true,report:{cells:[]},cellCount:1,sourceCellCount:0});
 assert.throws(()=>T.receive(job,{reportDone:true}),/Incomplete/);
 T.receive(job,{reportHeader:true,report:{cells:[]},cellCount:1,sourceCellCount:0});

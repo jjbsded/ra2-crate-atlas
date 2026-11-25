@@ -54,7 +54,9 @@ def shade_vxl(raw, facing, tables):
     Span addresses are checked before touching compressed color/normal pairs.
     Original palette index zero remains empty even in a custom VPL. Reset
     consumed normals to zero so the DLL cannot re-light or read reserved normals
-    past a short table. The identity VPL then passes the shaded colors through.
+    past a short table. Normalize redundant trailing run counts in this private
+    copy: forward voxel readers use the leading count, while reverse walkers
+    need its duplicate to agree. Source files and voxel positions stay intact.
     """
     if len(raw) < 802 or not raw.startswith(b'Voxel Animation'):
         raise ValueError('Invalid VXL header')
@@ -87,8 +89,9 @@ def shade_vxl(raw, facing, tables):
                 skip, count = raw[pos:pos+2]
                 z += skip+count
                 pos += 2
-                if pos+2*count+1 > limit or z > nz or raw[pos+2*count] != count:
+                if pos+2*count+1 > limit or z > nz:
                     raise ValueError('Invalid VXL span run')
+                result[pos+2*count] = count
                 for offset in range(pos, pos+2*count, 2):
                     color, normal = raw[offset:offset+2]
                     shaded = int(tables[pages[normal], color]) if color else 0

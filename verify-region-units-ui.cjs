@@ -18,7 +18,7 @@ const base=process.env.SIM_BASE,toy=process.env.SIM_EDITION==='toy',qa=path.reso
  assert.equal(await page.evaluate(()=>JSON.stringify(CrateMapViewer.state.data.probability)),originalProbability);
  await page.locator('#simulationPlaceTab').click();await page.waitForFunction(()=>CrateMapViewer.simulation.model);
  await page.evaluate(()=>{const m=CrateMapViewer.simulation.model;if(!m.place('MTNK',21,20))throw Error('Fixture placement blocked');});
- await page.locator('#recompute').click();await page.waitForFunction(()=>CrateMapViewer.state.data.metadata.simulationPlan?.placements.length===1&&!CrateMapViewer.state.busy,null,{timeout:120000});
+ await page.evaluate(()=>{void CrateMapViewer.simulation.recompute();});await page.waitForFunction(()=>CrateMapViewer.state.data.metadata.simulationPlan?.placements.length===1&&!CrateMapViewer.state.busy,null,{timeout:120000});
  await page.locator('#regionToggle').click();await page.locator('#regionAutoSettings').evaluate(el=>el.open=true);await page.evaluate(()=>{lastUnitRegionRun=null;});
  await page.locator('#regionAutoRun').click();await page.waitForFunction(()=>globalThis.lastUnitRegionRun?.result.regions[0]?.keys.includes(21*1024+20),null,{timeout:120000});
  assert(await page.evaluate(()=>CrateMapViewer.state.lookup.get('21,20').occupied));

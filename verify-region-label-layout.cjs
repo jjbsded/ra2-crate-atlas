@@ -1,5 +1,12 @@
 'use strict';
 const assert=require('node:assert/strict'),L=require('./region-label-layout.js');
+for(const count of [1,4,16,100,810,20849])assert.equal(L.fontSize(count),Math.min(55,28+Math.sqrt(count)*1.44),'Default sizing follows the accepted screenshot');
+assert.deepEqual(Object.fromEntries(['sizeScale','baseSize','cellGrowth','cellExponent','maxSize','minSize','nameScale','probabilityScale','textGap','paddingFixed','paddingRatio','outerStrokeRatio','outerStrokeMin','innerStrokeRatio','innerStrokeMin'].map(k=>[k,L.defaults[k]])),{sizeScale:1,baseSize:28,cellGrowth:1.44,cellExponent:.5,maxSize:55,minSize:3,nameScale:.75,probabilityScale:1,textGap:.3,paddingFixed:3,paddingRatio:.11,outerStrokeRatio:.15,outerStrokeMin:.8,innerStrokeRatio:.11,innerStrokeMin:.35});
+const sizes={...L.defaults,sizeScale:2,baseSize:10,cellGrowth:3,cellExponent:1,maxSize:1000};assert.equal(L.fontSize(5,sizes),50);sizes.maxSize=12;assert.equal(L.fontSize(5,sizes),24);sizes.maxSize=100000;assert.equal(L.fontSize(5000,sizes),30020,'Debug size parameters have no hidden heuristic cap');
+assert.equal(L.padding(68),3+68*.11);assert.equal(L.fixedPadding(),3);assert.equal(L.padding(40,{...L.defaults,paddingFixed:0,paddingRatio:0,outerStrokeRatio:1,innerStrokeRatio:0}),20,'A large tuned outline is included in the collision extent');
+const fitSample={halfWidth:100,height:20,pad:10},fitClip={l:0,r:1000,t:0,b:600},fitRegion={l:0,r:100,t:0,b:30};assert.equal(L.fitRatio(fitSample,fitClip,fitRegion),Math.min(1,1000/220,600/40,.92*100/220,.92*30/40));assert.equal(L.fitRatio(fitSample,fitClip,fitRegion,{...L.defaults,regionWidth:5,regionHeight:5}),1);
+const eased={x:25,y:0,targetX:100,targetY:0,displaySize:10};L.prepareTravelSize(eased,50);eased.sizeTravel.fromX=0;L.advanceTravelSize(eased,16,true,{...L.defaults,travelSizeEase:false});assert.equal(eased.displaySize,20);eased.sizeTravel.progress=0;L.advanceTravelSize(eased,32,true);assert.equal(eased.displaySize,16.25);
+const exactSize={displaySize:10,sizeAt:0};for(let t=16;t<20000&&exactSize.displaySize!==40;t+=16)L.advanceSize(exactSize,40,t,{...L.defaults,sizeEpsilon:0});assert.equal(exactSize.displaySize,40,'Zero settling tolerance cannot create an endless subpixel animation');
 const area={x:0,y:0,w:1000,h:600},view={x:0,y:0,scale:1,drag:{mode:'pan'}},tracker=L.createMotion({settle:300});
 const fixed=L.createMotion(),fixedView={x:0,y:0,scale:1};assert(fixed.observe(fixedView,area,0).settled);fixedView.x=20;assert(!fixed.observe(fixedView,area,100).settled);assert(!fixed.observe(fixedView,area,149).settled);assert(fixed.observe(fixedView,area,150).settled,'Production titles require exactly 50 ms of actual stillness');
 assert(tracker.observe(view,area,0).settled);
@@ -80,11 +87,19 @@ for(let now=16;now<=8000;now+=16){const x=line.x,y=line.y;L.advance(line,clip,40
 assert.equal(line.x,800);assert.equal(line.y,500);
 const item=(id,x=250,y=200)=>({id,x,y,preferredX:x,preferredY:y,halfWidth:100,halfHeight:30,priority:1,contains:(x,y)=>x>=110&&x<=690&&y>=40&&y<=560});
 let input=[item('r1'),item('r2'),item('r3')],solved=L.avoid(input);
+const lazySolved=[...L.avoid(input.map(p=>({...p,locked:true}))).positions.values()];
+for(let i=0;i<lazySolved.length;i++)for(let j=0;j<i;j++)assert.equal(L.overlap(lazySolved[i],lazySolved[j]),0,'Lazy retention yields to an actual collision');
 assert.equal(L.avoid([{...item('invalid'),x:20,y:20,preferredX:40,preferredY:40,contains:()=>false}]).positions.size,0,'Collision avoidance must reject invalid current and preferred anchors');
 const boxes=[...solved.positions.values()];for(let i=0;i<boxes.length;i++)for(let j=0;j<i;j++)assert.equal(L.overlap(boxes[i],boxes[j]),0,'Avoidable title overlaps must be removed');
 for(const box of boxes)assert(box.contains(box.x,box.y));
+const islands=[{l:240,r:260,t:210,b:220},{l:400,r:450,t:100,b:120}],narrow={...item('water',250,215),priority:2,bounds:{l:110,r:690,t:40,b:560},contains:(x,y)=>islands.some(r=>x>=r.l&&x<=r.r&&y>=r.t&&y<=r.b),anchor(clip,x,y){
+ let best=null,distance=Infinity;for(const r of islands){const l=Math.max(r.l,clip.l),right=Math.min(r.r,clip.r),t=Math.max(r.t,clip.t),b=Math.min(r.b,clip.b);if(l>right||t>b)continue;const p={x:Math.max(l,Math.min(right,x)),y:Math.max(t,Math.min(b,y))},d=(p.x-x)**2+(p.y-y)**2;if(d<distance){distance=d;best=p;}}return best;
+}};
+const noProjection={...narrow,anchor:null};assert(L.overlap(...L.avoid([item('land'),noProjection]).positions.values())>0,'This disconnected region rejects the old fixed offset candidates');
+const projected=L.avoid([item('land'),narrow]);assert.equal(L.overlap(...projected.positions.values()),0,'Free-space projection finds the region beyond rejected axis/corner candidates');assert(narrow.contains(projected.positions.get('water').x,projected.positions.get('water').y));assert(projected.anchors>0&&projected.anchors<=12);
 const restricted=Array.from({length:80},(_,i)=>({...item('r'+(i+1),250,200),contains:(x,y)=>x>=249&&x<=251&&y>=199&&y<=201}));
 solved=L.avoid(restricted);const first=JSON.stringify([...solved.positions].map(([id,b])=>[id,b.x,b.y]));
+let queries=0;const constrained=restricted.map(p=>({...p,bounds:{l:110,r:690,t:40,b:560},anchor:()=>{queries++;return null;}})),bounded=L.avoid(constrained);assert(queries<=64&&bounded.anchors===queries&&bounded.checks<=16000,'Region projection and rectangle splitting obey a global work budget');
 input=restricted;
 for(let n=0;n<60;n++){
  const result=L.avoid(input);assert(result.checks<=16000,'Dense scenes must obey a fixed pair-check budget');

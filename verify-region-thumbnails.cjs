@@ -20,7 +20,7 @@ const button=image=>({children:[image],changes:0,replaceChildren(image){this.chi
 const targets=new Map();for(const r of doc.regions){const list=[button(controller.render(r,false)),button(controller.render(r,true))];targets.set(r.id,list);controller.setButtons(r.id,list);}
 const pixels=c=>Buffer.from(c.getContext('2d').getImageData(0,0,c.width,c.height).data);
 const original=targets.get('r1')[0].children[0],originalPixels=pixels(original);
-assert.equal(original.width,324);assert.equal(original.height,183);assert.equal(controller.render(first,false),original);
+assert.equal(original.width,405);assert.equal(original.height,228);assert.equal(controller.render(first,false),original);
 function step(){const [id,fn]=tasks.entries().next().value;tasks.delete(id);fn({timeRemaining:()=>10});}
 function drain(){let n=0;while(tasks.size){assert(++n<100);step();}}
 controller.request(true);step();assert(controller.status.pending,'Work is divided across regions');drain();
@@ -37,7 +37,7 @@ assert(pixels(original).equals(originalPixels),'Older displayed/exported canvase
 drawing=true;doc.transparency=20;controller.request();step();assert.equal(deferred,1);assert.equal(controller.status.pending,false);
 drawing=false;controller.request();drain();assert.equal(controller.status.pending,false);
 settings.size={width:1.4,height:.8};controller.request(true);drain();
-const resized=targets.get('r1')[0].children[0];assert.equal(resized.width,454);assert.equal(resized.height,146);
+const resized=targets.get('r1')[0].children[0];assert.equal(resized.width,567);assert.equal(resized.height,183);
 assert.equal(controller.render(first,false),resized);settings.objects=true;assert.notEqual(controller.render(first,false),resized);
 const cached=controller.render(first,false);controller.invalidate();assert.notEqual(controller.render(first,false),cached);
 
@@ -59,6 +59,22 @@ console.log('PASS region thumbnails: raster/cache reuse, no-op DOM refresh, part
  completeNew(source);await current.regionReady;assert(!pixels(current).equals(unchanged));
  controller.invalidate();const wrongDocument=controller.render(first,false),old=pixels(wrongDocument);
  doc={...doc};resolve(source);await wrongDocument.regionReady;assert(pixels(wrongDocument).equals(old));
+ controller.invalidate();
+ const earlier=controller.render(first,false),untouched=pixels(earlier);
+ state.artworkRevision=(state.artworkRevision||0)+1;
+ resolve(source);await earlier.regionReady;
+ assert(pixels(earlier).equals(untouched),'An in-place artwork change invalidates an outstanding thumbnail');
  delete source.prepareThumbnail;
+ const updated=controller.render(first,false),previousPixels=pixels(updated);
+ const brush=source.getContext('2d');brush.fillStyle='#223344';brush.fillRect(0,0,source.width,source.height);
+ state.artworkRevision++;controller.request(true);drain();
+ assert(!pixels(controller.render(first,false)).equals(previousPixels),'The same source wrapper must show newly patched pixels');
+ const toy={DOMException,setTimeout,clearTimeout};vm.createContext(toy);
+ vm.runInContext(fs.readFileSync('toy-live/raster.js','utf8'),toy);
+ const thumbnail=scene=>toy.CrateLiveRaster.thumbnail(scene,'ground',[0,0,16,16],[8,8]);
+ const sceneA={},sceneB={},queued=[thumbnail(sceneA),thumbnail(sceneB),thumbnail(sceneA)];
+ const settled=await Promise.allSettled(queued);
+ assert.deepEqual(settled.map(p=>p.reason?.name||p.status),['AbortError','AbortError','fulfilled'],'Late replies for A and B cannot remove the new A entry');
+ toy.CrateLiveRaster.dispose();
  console.log('PASS asynchronous thumbnail publication: retained canvas, deduplicated render, superseded style and map rejection');
 })().catch(error=>{console.error(error);process.exitCode=1;});

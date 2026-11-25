@@ -63,13 +63,19 @@ class SimulationLoading(unittest.TestCase):
         report['metadata'].update(version='directory',approximate=True,previewOnly=False)
         # Exercise routing with a pinned context, not global settings.
         from types import SimpleNamespace
-        res=SimpleNamespace(discovery={'config':{'root':'D:/selected-game'}})
+        selection={'root':'D:/selected-mod','baseSource':'directory','baseRoot':'E:/selected-base'}
+        res=SimpleNamespace(discovery={'config':{'root':'D:/selected-mod'},'selection':selection})
         plan=dict(schema=1,map=dict(sha256=report['metadata']['sourceSha256'],version='directory'),objects={},overlays={},placements=[])
         with patch('map_jobs.result_path',return_value=self.folder/'base/result.json'), patch('map_jobs.load_report',return_value=(report,{})), patch('map_jobs.resource_context',return_value=(res,{})), patch.object(MapJobs,'submit',return_value={'id':'test'}) as submit:
             MapJobs().simulate({'result':'test','plan':plan})
-        self.assertEqual(submit.call_args.kwargs['resource_root'],'D:/selected-game')
+        self.assertEqual(submit.call_args.kwargs['resource_root'],selection)
         self.assertEqual(submit.call_args.kwargs['simulation'],plan)
         self.assertIsNone(submit.call_args.args[3])
+        with patch('map_jobs.result_path',return_value=self.folder/'base/result.json'), patch('map_jobs.load_report',return_value=(report,{})), patch('map_jobs.resource_context',return_value=(res,{})), patch.object(MapJobs,'submit',return_value={'id':'test'}) as submit:
+            MapJobs().recompute({'result':'test'})
+            self.assertEqual(submit.call_args.kwargs['resource_root'],selection)
+            MapJobs().minerals({'result':'test','enabled':False})
+            self.assertEqual(submit.call_args.args[7],selection)
 
     def test_tree_bytes_and_climate_are_preserved(self):
         manifest=json.loads((ROOT/'assets/urban-trees/provenance.json').read_text('utf8'))

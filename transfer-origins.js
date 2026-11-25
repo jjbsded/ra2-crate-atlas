@@ -7,6 +7,15 @@
  const _t=_i18n?.t||((s,...v)=>Array.isArray(s)?s.reduce((a,p,i)=>a+(i?v[i-1]:'')+p,''):s);
  const D=typeof module!=='undefined'?require('./probability-display.js'):root.CrateProbabilityDisplay;
  const key=c=>c.y*512+c.x;
+ function conditional(hits,count,first,policy){
+  if(policy==='opening')return Number(first);
+  const regular=hits/count;
+  return policy==='difference'?Number(first)-regular:regular;
+ }
+ function percent(value,difference){
+  if(!difference)return D.percent(value);
+  return (value>0?'+':value<0?'−':'')+D.percent(Math.abs(value)).slice(0,-1)+' pp';
+ }
  function create(data,buffer){
   const count=data.probability.sampleCount,maximum=Math.sqrt(count);
   if(!Number.isInteger(maximum)||maximum<1||maximum>510)throw Error(_t('来源坐标范围无效'));
@@ -36,7 +45,7 @@
    }
    for(const[target,numerator]of weights){
     if(!byDestination.has(target))byDestination.set(target,[]);
-    byDestination.get(target).push({x,y,level:origin?.level||0,cell:origin||null,reason,numerator,candidateHits:hits.get(target),candidateCount:n});
+    byDestination.get(target).push({x,y,level:origin?.level||0,cell:origin||null,reason,numerator,candidateHits:hits.get(target),candidateCount:n,first:target===view.getUint32(offset,true)});
    }
    offset+=4*n;
   }
@@ -50,28 +59,44 @@
   }
   const results=new Map();let cachedSources=0;
   const lazy=(object,name,calculate)=>{let value;Object.defineProperty(object,name,{enumerable:true,get(){return value??=(calculate());}});};
-  return {directNumerator:cell=>direct.get(key(cell))||0n,outgoing(cell){
+  return {directNumerator:cell=>direct.get(key(cell))||0n,outgoing(cell,policy='regular'){
    const {x,y}=cell;if(x<1||y<1||x>maximum||y>maximum)return null;
    const at=offsets[(y-1)*maximum+x-1],n=view.getUint32(at,true),hits=new Map();
    for(let r=0;r<n;r++){const target=view.getUint32(at+4+4*r,true);hits.set(target,(hits.get(target)||0)+1);}
-   return {key:key(cell),candidateCount:n,retryHere:!n||hits.size===1&&hits.has(key(cell))&&cells.get(key(cell))?.status!=='crate',destinations:[...hits].map(([target,hits])=>({cell:cells.get(target),key:target,transferProbability:hits/n})).filter(v=>v.cell)};
-  },get(cell){
-   const target=key(cell);if(results.has(target)){const value=results.get(target);results.delete(target);results.set(target,value);return value;}
+   const first=n?view.getUint32(at+4,true):-1;
+   const destinations=[];
+   for(const [target,count] of hits){
+    if(!cells.has(target)||policy==='opening'&&target!==first)continue;
+    destinations.push({cell:cells.get(target),key:target,transferProbability:conditional(count,n,target===first,policy)});
+   }
+   const selfOnly=policy==='opening'?first===key(cell):hits.size===1&&hits.has(key(cell));
+   return {key:key(cell),policy,candidateCount:n,retryHere:!n||selfOnly&&cells.get(key(cell))?.status!=='crate',destinations};
+  },get(cell,policy='regular'){
+   const target=key(cell),cacheKey=target+':'+policy;if(results.has(cacheKey)){const value=results.get(cacheKey);results.delete(cacheKey);results.set(cacheKey,value);return value;}
    const entries=byDestination.get(target)||[];
    if(!entries.length)return null;
    // Uniform frames give each candidate residue equal weight. Repeated
    // occurrences of the same destination count separately; failures remain
    // in the denominator, with no retry or success-only renormalization.
-   const maximum=entries.reduce((best,c)=>Math.max(best,c.candidateHits/c.candidateCount),0);
-   let total;const sum=()=>total??=(entries.reduce((n,c)=>n+c.numerator,0n));
-   const result={key:target,sources:entries.map(c=>{
-    const source={...c,strength:(c.candidateHits/c.candidateCount)/maximum,transferProbability:c.candidateHits/c.candidateCount};
-    lazy(source,'contributionProbability',()=>D.ratio(c.numerator,denominator));return source;
-   }),maximumTransferProbability:maximum};
-   // Conditional source labels do not need thousands-digit final ratios.
-   // Preserve those exact-derived API fields, calculating only when requested.
-   lazy(result,'contributionProbability',()=>D.ratio(sum(),denominator));lazy(result,'shareOfSelected',()=>D.ratio(sum(),exactNumerator(cell)));
-   results.set(target,result);cachedSources+=entries.length;
+   const sources=[];let maximum=0;
+   for(const {x,y,level,cell:origin,reason,numerator,candidateHits,candidateCount,first} of entries){
+    if(policy==='opening'&&!first)continue;
+    const transferProbability=conditional(candidateHits,candidateCount,first,policy);
+    const source={x,y,level,cell:origin,reason,candidateHits,candidateCount,transferProbability};
+    if(policy==='regular'){
+     source.numerator=numerator;
+     lazy(source,'contributionProbability',()=>D.ratio(numerator,denominator));
+    }
+    sources.push(source);maximum=Math.max(maximum,Math.abs(transferProbability));
+   }
+   if(!sources.length)return null;
+   for(const source of sources)source.strength=maximum?Math.abs(source.transferProbability)/maximum:0;
+   const result={key:target,policy,sources,maximumTransferProbability:maximum};
+   if(policy==='regular'){
+    let total;const sum=()=>total??=(entries.reduce((n,c)=>n+c.numerator,0n));
+    lazy(result,'contributionProbability',()=>D.ratio(sum(),denominator));lazy(result,'shareOfSelected',()=>D.ratio(sum(),exactNumerator(cell)));
+   }
+   results.set(cacheKey,result);cachedSources+=sources.length;
    while(results.size>16||cachedSources>32768&&results.size>1){const first=results.keys().next().value;cachedSources-=results.get(first).sources.length;results.delete(first);}
    return result;
   }};
@@ -80,5 +105,5 @@
   const t=Math.max(0,Math.min(1,strength));
   return {fill:`rgba(${Math.round(145-125*t)},${Math.round(236-75*t)},${Math.round(250-40*t)},${.24+.34*t})`,stroke:'#68e9ff'};
  }
- const api={create,key,style};root.CrateTransferOrigins=api;if(typeof module!=='undefined')module.exports=api;
+ const api={create,key,style,percent};root.CrateTransferOrigins=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

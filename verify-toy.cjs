@@ -10,14 +10,24 @@ async function adapterChecks(){
  const api=create({base,fetch,Worker:null});
  assert.equal(await api.initial(''),'data/map/ore/result.json.gz');
  assert.equal(await api.minerals('data/map/ore/result.json.gz',false),'data/map/clear/result.json.gz');
- assert.deepEqual(await api.readJSON(await api.initial('')),json);
+ const report=await api.readJSON(await api.initial(''));
+ assert.equal(report.metadata.mineralsEnabled,true);assert.equal(report.metadata.officialMap.id,'fixture');
  assert.deepEqual(Buffer.from(await api.readBinary('search.bin.gz')),bytes);
  await assert.rejects(api.initial('?result=%2Fapi%2Fmaps%2Fhealth'));
  await assert.rejects(api.initial('?result=https%3A%2F%2Fother.test%2Ffile'));
  await assert.rejects(api.official('missing','yr'));
- const abort=new AbortController();abort.abort();assert.throws(()=>api.readJSON('data/map/ore/result.json.gz',{signal:abort.signal}));
+ const abort=new AbortController();abort.abort();await assert.rejects(api.readJSON('data/map/ore/result.json.gz',{signal:abort.signal}),{name:'AbortError'});
  const fallback=create({base,fetch,Worker:class{constructor(){throw Error('CSP');}}});
  assert.deepEqual(await fallback.readJSON('data/map/ore/result.json.gz'),json);
+ let brokenWorker;
+ class UnreadableWorker extends EventTarget{
+  constructor(){super();brokenWorker=this;}
+  postMessage(){queueMicrotask(()=>this.dispatchEvent(new Event('messageerror')));}
+  terminate(){this.terminated=true;}
+ }
+ const recovering=create({base,fetch,Worker:UnreadableWorker});
+ assert.deepEqual(await recovering.readJSON('data/map/ore/result.json.gz'),json);
+ assert(brokenWorker.terminated,'An unreadable reply retries by decoding on the page');
  const previousConfig=global.CrateWebConfig;global.CrateWebConfig={catalogVersion:'new-build'};
  try{
   let requested='';
@@ -83,10 +93,10 @@ async function browserChecks(){
   await page.waitForTimeout(450);
   const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256)));
   const count=saved.regions[0].cells.length;assert.ok(count>0,'Brush paints cells');
-  await page.locator('#regionUndo').click();
+  await page.locator('#editUndo').click();
   await page.waitForTimeout(400);
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256)).regions[0].cells.length),0);
-  await page.locator('#regionRedo').click();await page.waitForTimeout(400);
+  await page.locator('#editRedo').click();await page.waitForTimeout(400);
   await page.locator('#regionRows .region-preview').first().screenshot({path:path.join(out,label+'-region-thumbnails.png')});
   if(mobile){
    await page.locator('#touchMode').click();await page.locator('#map').scrollIntoViewIfNeeded();p=await point(page);
@@ -175,7 +185,7 @@ async function browserChecks(){
    assert.deepEqual(rotated,centered,'Rotation preserves deliberate zoom and selected center');
    await page.locator('#fullscreen').click();
    await page.waitForFunction(()=>{const r=document.getElementById('map').getBoundingClientRect();return r.width>=innerWidth-4&&r.height>=innerHeight-4;});
-   await page.locator('#exitFullscreen').click();
+   await page.locator('#fullscreen').click();
    findings.landscape={fitScaleRatio:landscape.scale/portrait.scale,viewportHeight:landscape.viewport,mapHeight:landscape.height,zoomPreserved:true,fullScreenFillsViewport:true};
   }
   assert.deepEqual(apis,[],'No local or remote analysis API requests');assert.deepEqual(errors,[],'No browser exceptions');

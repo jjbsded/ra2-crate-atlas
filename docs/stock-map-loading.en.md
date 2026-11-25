@@ -2,6 +2,8 @@
 
 # Official-map loading boundaries
 
+Full offers MOD in the official-map analysis rules, using the saved game directory. Missing directory configuration opens the existing resource setup prompt. The original RA2/YR file selected before switching to MOD remains independent of the analysis rules; double-clicking the same entry preserves this explicit choice. Switching the catalog filter to RA2 still selects stock RA2 rules. Toy retains bundled RA2/YR analysis without local MOD-directory access. `verify-official-mod-ui.cjs` covers both languages and request selection; `verify-official-maps.py` checks the submitted source bytes and directory resource identity.
+
 These rules resolved the last ten previously unsupported official map files. They apply to bundled RA2 1.006 / YR 1.001 resources and initial file state, without advancing triggers, missions or ore growth. Source map bytes remain unchanged.
 
 ## Version selection for custom imports
@@ -71,3 +73,12 @@ All 278 unique standard/team-game layouts were rebuilt with the current engine: 
 Toy probability refresh supports `jobs=4` with serial behavior as the default. Inputs are checked before writes; shared tables are replaced atomically and every report retains its lossless round-trip check. Baked layout/artwork provenance is preserved, probability provenance is separate, and all 294 auxiliary navigation masks were refreshed to version 4. `verify-official-precomputed.py --toy TOY_DIRECTORY` compares every Toy report with the rebuilt native cache.
 
 For directory-only validation, use `verify-toy.py TOY_DIRECTORY --directory-only --mode standard --mode teamgame`. `build-toy.finalize(..., make_archive=False)` updates the directory manifest without touching an archive. Browser checks cover five climates, both game rulesets, exact cache signatures, Buff precompute/display, enabled editors, placement and undo. Toy must make no analysis API requests. The nine native package-preflight checks now pass; no package, commit or push was made in this round.
+
+## Same-name files and shipyards (2026-11-14)
+
+All 335 engine/file sources were checked with native ordered searches and terminal placement states. Fourteen additional same-name groups merge into 199 choices; all 248 original files and their hashes remain intact. Each engine prefers its native file. Every original filename is listed in the entry metadata and selection details, not appended to the map name. Previous catalog IDs and baked Toy result URLs remain valid. Remaining candidates were also checked for positive-cell support; El Dorado's two ambiguous pairs have different exact integer probability distributions. Malibu Cliffs' battle/land-rush variants retain different player starts.
+
+The land-water contacts tab starts with a map-only shipyard notice: all disabled, partly disabled, or no ban detected. It detects explicit map `TechLevel` values below zero or above the normal vanilla ceiling of 10, including the official maps' -1, 11 and 12. Hover to inspect the actual declarations. `AIBuildThis=no` is not a player ban. Older baked reports inspect their existing source recipe asynchronously; this advisory does not alter probability or contact calculations, and does not claim to model every construction prerequisite, trigger or Mod extension.
+
+
+Version labels, badges and filters now describe actual official-menu registration via `menuVersions`, separately from `variants` (compatible analysis engines). A RA2 file absent from the YR menu is labeled RA2 even though YR analysis remains available. Same-name editions in the same mode stay adjacent with YR first under every sort; each group uses its first row as the sort anchor. IDs, original files and probability data are unchanged.

@@ -7,7 +7,7 @@ const map=process.env.SIM_MAP||'D:/SteamLibrary/steamapps/common/Command & Conqu
  const p=await browser.newPage({viewport:{width:1900,height:1300}}),errors=[];p.on('pageerror',e=>{errors.push(e.stack);console.error(e.stack);});
  await p.addInitScript(()=>{window.regionQA={stage:null,calls:{},long:[],beat:0,maxBeat:0,add(name,ms){if(!this.stage)return;const e=this.calls[name]??={count:0,ms:0,max:0};e.count++;e.ms+=ms;e.max=Math.max(e.max,ms);},wrap(name,fn){return function(...args){const at=performance.now();try{return fn(...args);}finally{regionQA.add(name,performance.now()-at);}};}};new PerformanceObserver(list=>{if(regionQA.stage)regionQA.long.push(...list.getEntries().map(e=>e.duration));}).observe({type:'longtask'});setInterval(()=>{const now=performance.now();if(regionQA.stage&&regionQA.beat)regionQA.maxBeat=Math.max(regionQA.maxBeat,now-regionQA.beat);regionQA.beat=now;},16);});
  await p.route('**/region-statistics.js*',async route=>{const response=await route.fetch();await route.fulfill({response,body:await response.text()+`\nfor(const name of ['apply','fillKeys','encode','playerStyles'])CrateRegionStatistics[name]=regionQA.wrap(name,CrateRegionStatistics[name]);`});});
- await p.route('**/region-statistics-ui.js*',async route=>{const response=await route.fetch();let body=await response.text();body=body.replace('  return {load,beforeLoad:',`
+ await p.route('**/region-statistics-ui.js*',async route=>{const response=await route.fetch();let body=await response.text();body=body.replace('  return {*warmup(target)',`
   for(const name of ['applyKeys','refreshNow','membership','pickerOptions','paintMembership','paintLiveOverlay','updateBuffs','updateMetrics','preview']){
    const fn=eval(name);eval(name+' = regionQA.wrap(name,fn)');
   }
@@ -31,7 +31,7 @@ const map=process.env.SIM_MAP||'D:/SteamLibrary/steamapps/common/Command & Conqu
    previewCell(c){const cell=lookup.get(R.key(c)),s=state();return{x:s.x+cell.px*s.scale,y:s.y+cell.py*s.scale};},
    fill(c){const cell=lookup.get(R.key(c)),s=state(),p={x:s.x+cell.px*s.scale,y:s.y+cell.py*s.scale};down(p);up();}
   };
-  return {load,beforeLoad:`);await route.fulfill({response,body});});
+  return {*warmup(target)`);await route.fulfill({response,body});});
  console.log('Opening region benchmark',base);await p.goto(base+(toy?'index.html':'maps.html'));
  if(toy)await p.waitForFunction(()=>window.CrateMapViewer?.state.data&&!CrateMapViewer.state.busy,null,{timeout:180000});
  console.log('Importing map');await p.locator('#mapFile').setInputFiles(map);await p.waitForFunction(name=>window.CrateMapViewer?.state.data?.metadata.filename===name&&!CrateMapViewer.state.busy&&CrateMapViewer.simulation.model,path.basename(map),{timeout:180000});console.log('Map ready');
@@ -49,7 +49,7 @@ const map=process.env.SIM_MAP||'D:/SteamLibrary/steamapps/common/Command & Conqu
   const point=await p.evaluate(seed=>{const v=CrateMapViewer,b=document.getElementById('map').getBoundingClientRect(),p=regionPerf.previewCell(seed),k=b.width/v.viewport.width;return{x:b.x+p.x*k,y:b.y+p.y*k};},info.seed);
   await p.mouse.move(point.x,point.y);await p.mouse.down();await p.mouse.move(point.x+45,point.y,{steps:18});await p.mouse.up();
  });assert(await p.evaluate(()=>regionPerf.current())<info.count);
- await measure('undo brush stroke',()=>p.locator('#regionUndo').click());assert.equal(await p.evaluate(()=>regionPerf.current()),info.count);
+ await measure('undo brush stroke',()=>p.locator('#editUndo').click());assert.equal(await p.evaluate(()=>regionPerf.current()),info.count);
  await p.locator('#regionOperation').selectOption('add');
  await p.locator('#regionTool').selectOption('fill');await p.evaluate(id=>regionPerf.select(id),info.empty);await ready();
  await measure('fill land to empty',()=>p.evaluate(seed=>regionPerf.fill(seed),info.seed));
@@ -57,13 +57,13 @@ const map=process.env.SIM_MAP||'D:/SteamLibrary/steamapps/common/Command & Conqu
  assert(await p.evaluate(()=>regionPerf.validate()),'Patched geometry, exact sums and temporary overlay match a full rebuild');
  await p.locator('#regionOperation').selectOption('remove');await measure('fill remove land',()=>p.evaluate(seed=>regionPerf.fill(seed),info.seed));
  assert.equal(await p.evaluate(()=>regionPerf.current()),0);
- await measure('undo fill remove',()=>p.locator('#regionUndo').click());assert.equal(await p.evaluate(()=>regionPerf.current()),info.count);
+ await measure('undo fill remove',()=>p.locator('#editUndo').click());assert.equal(await p.evaluate(()=>regionPerf.current()),info.count);
  await measure('clear region',()=>p.locator('#regionClear').click());assert.equal(await p.evaluate(()=>regionPerf.current()),0);
- await measure('undo clear',()=>p.locator('#regionUndo').click());assert.equal(await p.evaluate(()=>regionPerf.current()),info.count);
+ await measure('undo clear',()=>p.locator('#editUndo').click());assert.equal(await p.evaluate(()=>regionPerf.current()),info.count);
  assert(await p.evaluate(()=>regionPerf.validate()));
  const regionCount=await p.evaluate(()=>regionPerf.document().regions.length);
  await measure('delete region',()=>p.locator('#regionDelete').click());assert.equal(await p.evaluate(()=>regionPerf.document().regions.length),regionCount-1);
- await measure('undo delete region',()=>p.locator('#regionUndo').click());
+ await measure('undo delete region',()=>p.locator('#editUndo').click());
  assert.equal(await p.evaluate(id=>regionPerf.document().regions.find(r=>r.id===id)?.cells.length,info.empty),info.count);
  await p.evaluate(id=>regionPerf.select(id),info.empty);await ready();
  await p.locator('#regionTool').selectOption('box-screen');await p.evaluate(()=>CrateMapViewer.frame());await p.locator('#map').scrollIntoViewIfNeeded();

@@ -15,7 +15,41 @@ const report=cells=>({cells,metadata:{size:[0,0,2,2],sourceSha256:'fixture',rule
  R.render(ctx,view,area,display,options);assert(texts.includes('1.0×'),'selected baseline label bypasses the global 1x label switch');assert.equal(texts.filter(t=>t==='1.0×').length,1,'other baseline labels stay hidden');assert(ctx.getImageData(195,75,1,1).data[3]>0,'selected 1x heat bypasses its global switch');
  const zero=cell(3,1,0,{terms:[],status:'retry'});data=report([cell(1,1),zero]);Object.assign(view,{data,cells:data.cells,lookup:new Map(data.cells.map(c=>[c.x+','+c.y,c])),selected:data.cells[0]});texts.length=0;R.render(ctx,view,area,D.map(data),{...options,zeroValues:true,zeroLayer:true});assert(texts.includes('0.0×'),'zero labels are opt-in');
  view.selected=zero;view.outgoing={key:zero.y*512+zero.x,retryHere:true,destinations:[]};texts.length=0;R.render(ctx,view,area,D.map(data),{...options,values:false});assert(texts.includes('0×(重抽)'),'selected retry is explained even with labels off when heat is on');
- const target=data.cells[0];view.outgoing={key:zero.y*512+zero.x,retryHere:false,destinations:[{cell:target,key:target.y*512+target.x,transferProbability:.13},{cell:zero,key:zero.y*512+zero.x,transferProbability:.87}]};texts.length=0;R.render(ctx,view,area,D.map(data),options);assert(texts.includes('(13%)'));assert(texts.includes('0×(重抽)'));assert(texts.includes('(87%)'));assert.equal(texts.filter(t=>t==='1.0×').length,1,'outgoing two-line label replaces the normal one');
+ const target=data.cells[0],destination={cell:target,key:target.y*512+target.x,transferProbability:1};
+ view.outgoing={key:zero.y*512+zero.x,retryHere:false,destinations:[destination]};
+ texts.length=0;R.render(ctx,view,area,D.map(data),{...options,zeroValues:true});
+ assert.equal(texts.filter(t=>t==='0×(转移)').length,1);
+ assert(!texts.includes('0.0×'),'the transfer origin replaces its ordinary zero label');
+ assert(texts.includes('(100%)'),'the destination retains its transfer chance');
+ view.outgoing.destinations=[{...destination,transferProbability:.13},{cell:zero,key:zero.y*512+zero.x,transferProbability:.87}];
+ texts.length=0;R.render(ctx,view,area,D.map(data),options);
+ assert(texts.includes('(13%)'));assert(texts.includes('0×(转移)'));assert(texts.includes('(87%)'));
+ assert.equal(texts.filter(t=>t==='1.0×').length,1,'outgoing two-line label replaces the normal one');
+ // At overview scale the selected label stays above the badge and every destination.
+ view.scale=.12;
+ for(const [c,outgoing,expected] of [[target,null,'1.0×'],[zero,view.outgoing,'0×(转移)'],[zero,{key:zero.y*512+zero.x,retryHere:true,destinations:[]},'0×(重抽)']]){
+  view.selected=c;view.outgoing=outgoing;texts.length=0;
+  R.render(ctx,view,area,D.map(data),{...options,threshold:999,values:false,heatmap:false});
+  assert(texts.indexOf(expected)>texts.findIndex(t=>t.startsWith('选中 ')));
+  assert.equal(texts.filter(t=>t===expected).length,1);
+  assert(!texts.includes('(13%)'),'other destinations still follow zoom and visibility');
+ }
+ texts.length=0;R.render(ctx,view,area,D.map(data),{...options,probabilityMode:'off',values:false,heatmap:false});
+ assert(!texts.some(t=>t.includes('×')));
+ // Selection stacks are drawn once, after the badge, even at overview scale.
+ for(const [mode,extra,lines] of [
+  ['buff',{selectedBuffLabels:[{text:'2.25×',color:'#fc4',weight:700}]},['3,1','2.25×']],
+  ['units',{selectedBuffLabels:[{text:'1×',color:'#4f6'},{text:'3×',color:'#4f6',lift:60}]},['3,1','1×','3×']],
+  ['price',{objectAnnotations:{prices:new Map([['3,1',{cost:0,sale:0,count:2,unsellable:2,unavailableSale:20}]])}},['3,1','Sum:0','Sum:20']]
+ ]){
+  texts.length=0;
+  const result=R.render(ctx,view,area,D.map(data),{...options,...extra,probabilityMode:mode,coords:true,values:false,heatmap:false});
+  assert.deepEqual(texts.slice(-lines.length),lines);
+  assert.deepEqual(result.selection.rows.map(r=>r.text),lines);
+  if(mode==='price')assert.equal(result.selection.rows.at(-1).struck,true);
+  const ordered=result.selection.rows.slice().sort((a,b)=>a.y-b.y);
+  for(let i=1;i<ordered.length;i++)assert(ordered[i].y-ordered[i-1].y>=ordered[i].size);
+ }
  assert.equal(S.active(view,{...options,transfers:false}),null,'outgoing explanations belong only to crate view');
  const lines=[],mock={save(){},restore(){},setLineDash(v){this.dash=v;},stroke(){lines.push([this.lineWidth,this.strokeStyle,this.dash]);}};S.stroke(mock,()=>{},S.defaults);assert.equal(lines.length,2);lines.length=0;S.stroke(mock,()=>{},{...S.defaults,outerEnabled:false,innerDashed:true});assert.deepEqual(lines,[[2,S.defaults.innerColor,[7,5]]]);
  // A large checkerboard supplies thousands of contacts. Building yields and

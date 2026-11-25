@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 import runtime_bootstrap
 import numpy as np
-from realmap_palette_lighting import light_step, light_palette
+from realmap_palette_lighting import HECK_FREEZES_OVER, active_lighting, light_step, light_palette, terrain_gains, tint_palette, value
 
 ROOT = Path(__file__).resolve().parent
 
@@ -30,6 +30,28 @@ class PaletteLightingChecks(unittest.TestCase):
         self.assertEqual(bright[0], colors[0])
         self.assertEqual(light_palette(colors, 0)[100], (0, 0, 0))
         self.assertEqual(colors[100], (100, 200, 250))
+
+    def test_reference_and_dark_snow_palettes(self):
+        from official_maps import select
+        from realmap_format import ini
+        for version in ('ra2', 'yr'):
+            raw, _, _ = select('e09f4c92b4700d7adb61', version)
+            lighting = ini(raw)['LIGHTING']
+            self.assertEqual({key: value(lighting, key, None) for key in HECK_FREEZES_OVER}, HECK_FREEZES_OVER)
+        dark = dict(AMBIENT=.5, RED=.4, GREEN=.7, BLUE=.8, LEVEL=.01)
+        colors = [(200, 200, 200)]*256
+        snow = tint_palette(colors, terrain_gains(dark, 0))
+        raised = tint_palette(colors, terrain_gains(dark, 8))
+        reference_lighting = active_lighting(dark, False)
+        self.assertEqual(reference_lighting, HECK_FREEZES_OVER)
+        reference = tint_palette(colors, terrain_gains(reference_lighting, 0))
+        reference_raised = tint_palette(colors, terrain_gains(reference_lighting, 8))
+        self.assertLess(reference[32][0], reference[32][1])
+        self.assertLess(reference[32][1], reference[32][2])
+        self.assertTrue(all(a < b for a, b in zip(reference[32], reference_raised[32])))
+        self.assertLess(snow[32][0], snow[32][2])
+        self.assertTrue(all(a < b < c for a, b, c in zip(snow[32], raised[32], reference[32])))
+        self.assertEqual(tint_palette(colors, terrain_gains(dark, 0), emissive=True)[240], colors[240])
 
     def test_real_models_brightness_preserves_alpha_shadow_and_cache(self):
         from realmap_resources import resources

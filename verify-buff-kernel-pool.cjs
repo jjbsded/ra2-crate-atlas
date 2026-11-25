@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),P=require('./buff-kernel-pool.js');
-const workers=[];class Worker{constructor(){this.messages=[];workers.push(this);}postMessage(m){this.messages.push(m);}terminate(){this.terminated=true;}reply(){const m=this.messages.filter(m=>m.id).at(-1);this.onmessage({data:{id:m.id,results:m.jobs.map(j=>({key:j.key,values:new Float64Array(800),requested:j.requested}))}});}}
+const workers=[];class Worker extends EventTarget{constructor(){super();this.messages=[];workers.push(this);}postMessage(m){this.messages.push(m);}terminate(){this.terminated=true;}reply(){const m=this.messages.filter(m=>m.id).at(-1);this.onmessage({data:{id:m.id,results:m.jobs.map(j=>({key:j.key,values:new Float64Array(800),requested:j.requested}))}});}}
 const jobs=Array.from({length:40},(_,i)=>({sig:String(i),delta:new Map([[32,1]]),requested:2})),source={terminal:[[32,500]],N:1000,limit:1000};
 const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
 (async()=>{const pool=P.create({threads:2,makeWorker:()=>new Worker()}),seen=[];
@@ -12,5 +12,12 @@ const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
  const held=P.create({threads:1,wait:()=>paused?gate:Promise.resolve(),makeWorker:()=>new Worker()}),last=()=>workers.at(-1);
  const discarded=held.run(jobs.slice(0,1),source,3,()=>published++).catch(e=>e);await flush();assert.equal(held.status.active,0,'Recovery holds helper dispatch');held.cancel();paused=false;resume();assert((await discarded).cancelled);assert.equal(published,0);
  const deferred=held.run(jobs.slice(0,1),source,3,()=>published++);await flush();paused=true;gate=new Promise(resolve=>resume=resolve);last().reply();await flush();assert.equal(published,0,'Completed helper batches wait until input priority ends');paused=false;resume();await deferred;assert.equal(published,1);held.close();
- console.log('PASS bounded worker dispatch, warm-source reuse, latest-task cancellation, recovery dispatch/publication holds, handled failure and complete teardown');
+ const retry=P.create({threads:1,makeWorker:()=>new Worker()});
+ const broken=retry.run(jobs.slice(0,1),source,7,()=>{}).catch(e=>e);last().dispatchEvent(new Event('messageerror'));
+ assert.match((await broken).message,/decode/);assert(last().terminated);assert.equal(retry.status.active,0);
+ const recovered=retry.run(jobs.slice(0,1),source,7,()=>{});const next=last();assert.equal(next.messages.at(-1).source,source);next.reply();await recovered;
+ const send=next.postMessage.bind(next);next.postMessage=m=>{if(m.id)throw Error('test send failure');send(m);};
+ await assert.rejects(retry.run(jobs.slice(0,1),source,8,()=>{}),/send failure/);next.postMessage=send;
+ const resent=retry.run(jobs.slice(0,1),source,8,()=>{});assert.equal(next.messages.at(-1).source,source);next.reply();await resent;retry.close();
+ console.log('PASS bounded worker dispatch, warm-source reuse, latest-task cancellation, recovery holds, transport failure, source resend and teardown');
 })().catch(e=>{console.error(e);process.exitCode=1;});

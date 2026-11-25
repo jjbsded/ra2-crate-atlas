@@ -7,6 +7,7 @@ import html
 import io
 import json
 import math
+import mimetypes
 import os
 import re
 import shutil
@@ -54,6 +55,7 @@ def frontend_html(data):
 
 
 JOBS = {}
+VIDEO_HISTORY_LIMIT = 64
 LOCK = threading.Lock()
 MAPS = MapJobs()
 PICKER_LOCK = threading.Lock()
@@ -74,6 +76,8 @@ class LocalServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != 'nt'
 
     def __init__(self, *args, **kwargs):
+        # Load the OS MIME table once, before parallel script requests arrive.
+        mimetypes.guess_type('maps.html')
         super().__init__(*args, **kwargs)
         self.lifecycle = Lifecycle(self, INSTANCE_ID, service_busy)
 
@@ -92,6 +96,10 @@ def clean_timing(value):
         clean = {'speed': number(entry.get('speed', 1), '阶段速度', 10)}
         if entry.get('seconds') is not None:
             clean['seconds'] = number(entry['seconds'], '停留秒数', 600)
+        if phase == 'heatmap' and 'enabled' in entry:
+            if type(entry['enabled']) is not bool:
+                raise ValueError('概率总览启用状态必须是布尔值。')
+            clean['enabled'] = entry['enabled']
         timing['phases'][phase] = clean
     return timing
 
@@ -101,20 +109,29 @@ def export(job, config):
         folder.mkdir(parents=True)
         cfg, progress = folder / 'config.json', folder / 'progress.json'
         cfg.write_text(json.dumps(config), encoding='utf-8')
-        JOBS[job]['progress_file'] = progress
+        with LOCK:
+            JOBS[job]['progress_file'] = progress
         node = str(ROOT/'runtime/node/node.exe') if (ROOT/'runtime/node/node.exe').is_file() else shutil.which('node')
         if not node:
             node = str(Path.home() / '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe')
-        result = subprocess.run([node, str(ROOT / 'export.cjs'), str(cfg), str(folder / 'crate-demo.mp4'), str(progress)], cwd=ROOT, capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        result = subprocess.run([node, str(ROOT / 'export.cjs'), str(cfg), str(folder / 'crate-demo.mp4'), str(progress)], cwd=ROOT, capture_output=True, encoding='utf-8', errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if result.returncode:
             raise RuntimeError(result.stderr[-1200:] or '视频编码失败')
-        JOBS[job].update(done=True, progress=100, url=f'/output/{job}/crate-demo.mp4')
+        with LOCK:
+            JOBS[job].update(done=True, progress=100, url=f'/output/{job}/crate-demo.mp4')
     except Exception as error:
-        JOBS[job]['error'] = str(error)
+        with LOCK:
+            JOBS[job]['error'] = str(error)
 
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def end_headers(self):
+        # Generated URLs are unique per run. The viewer already retains the active pixels.
+        if re.match(r'^/output/map-[a-f0-9]{12}/', urlsplit(self.path).path):
+            self.send_header('Cache-Control', 'no-store')
+        super().end_headers()
 
     def send_head(self):
         from map_storage import storage_path, read_bytes, accepts_gzip, COMPRESSED_DOWNLOADS
@@ -145,13 +162,23 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header('Content-Type', self.guess_type(str(path)))
                 self.send_header('Content-Length', str(size))
-                self.send_header('Cache-Control', 'no-store')
+                if not re.match(r'^/output/map-[a-f0-9]{12}/', urlsplit(self.path).path):
+                    self.send_header('Cache-Control', 'no-store')
                 self.send_header('Vary', 'Accept-Encoding')
                 if encoded:
                     self.send_header('Content-Encoding', 'gzip')
                 self.end_headers()
                 return stream
         return super().send_head()
+
+    def copyfile(self, source, outputfile):
+        if MAPS.output_cache:
+            MAPS.output_cache.used(urlsplit(self.path).path)
+        try:
+            super().copyfile(source, outputfile)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # Switching pages can cancel a map image while it is streaming.
+            self.close_connection = True
 
     def json(self, value, code=200):
         data = json.dumps(value, ensure_ascii=False).encode('utf-8')
@@ -205,8 +232,11 @@ class Handler(SimpleHTTPRequestHandler):
                 path = result_path(query.get('result', [''])[0])
                 report, _ = load_report(path)
                 return self.json(preview(report, path, query.get('type', [''])[0].upper(),
-                                         int(query.get('level', ['0'])[0]), query.get('color', [''])[0]))
-            except (ValueError, OSError, KeyError) as error:
+                                         int(query.get('level', ['0'])[0]), query.get('color', [''])[0],
+                                         slope=int(query.get('slope', ['0'])[0]), facing=int(query.get('facing', ['64'])[0]),
+                                         frame=int(query.get('frame', ['0'])[0]), rubble=query.get('rubble', ['0'])[0]=='1',
+                                         named=query.get('named', ['0'])[0]=='1', object_id=query.get('object', [''])[0], overlay_only=query.get('overlay', ['0'])[0]=='1'))
+            except (ValueError, OSError, KeyError, IndexError) as error:
                 return self.json({'error': str(error)}, 400)
         if route.path == '/api/maps/simulation-source':
             try:
@@ -237,11 +267,24 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.json(catalog())
             except (ValueError, OSError) as error:
                 return self.json({'error': str(error)}, 400)
+        if route.path == '/api/maps/local':
+            try:
+                from local_game_maps import catalog
+                from realmap_mod import selected_configuration, primary_root
+                root = selected_configuration()
+                if not primary_root(root): raise ValueError('请先选择并保存游戏目录')
+                return self.json(catalog(root, refresh=parse_qs(route.query).get('refresh') == ['1']))
+            except (ValueError, OSError) as error:
+                return self.json({'error': str(error)}, 400)
         local = Path(self.translate_path(self.path)).resolve()
         if local.is_relative_to(ROOT/'assets/original') or any(local.is_relative_to(ROOT/name) for name in ('data','runtime','vendor','official-maps')):
             return self.send_error(404)
         if self.path == '/api/maps/health':
             return self.json({'feature': 'real-maps-v1', 'versions': ['yr', 'ra2'], 'instance': INSTANCE_ID})
+        preview = re.fullmatch(r'/api/maps/preview/([0-9a-f]{12})/probability\.json', route.path)
+        if preview:
+            value = MAPS.probability(preview[1], preview=True)
+            return self.json(value if value is not None else {'error': '概率快照已过期'}, 200 if value is not None else 404)
         if self.path.startswith('/api/maps/probability/'):
             value = MAPS.probability(self.path.rsplit('/', 1)[-1])
             return self.json(value if value else {'error': '概率快照已过期'}, 200 if value else 404)
@@ -249,7 +292,8 @@ class Handler(SimpleHTTPRequestHandler):
             job = MAPS.status(self.path.rsplit('/', 1)[-1])
             return self.json(job if job else {'error': '任务不存在'}, 200 if job else 404)
         if self.path.startswith('/api/job/'):
-            job = JOBS.get(self.path.rsplit('/', 1)[-1])
+            with LOCK:
+                job = JOBS.get(self.path.rsplit('/', 1)[-1], {}).copy()
             if not job:
                 return self.json({'error': '任务不存在'}, 404)
             value = {k: v for k, v in job.items() if k != 'progress_file'}
@@ -297,12 +341,25 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.json(i18n_settings.save(payload['language']))
             except (OSError, ValueError) as error:
                 return self.json({'error': str(error)}, 400)
+        if route.path == '/api/maps/retain':
+            if self.headers.get('Origin') != 'http://'+self.headers.get('Host', ''):
+                return self.json({'error': 'Local viewer required'}, 403)
+            try:
+                size = int(self.headers.get('Content-Length', 0))
+                if not 0 < size <= 1024:
+                    raise ValueError('Invalid lease')
+                value = json.loads(self.rfile.read(size))
+                if MAPS.output_cache:
+                    MAPS.output_cache.viewer(value['client'], value['urls'], value['sequence'])
+                return self.json({})
+            except (ValueError, TypeError, KeyError, OSError) as error:
+                return self.json({'error': str(error)}, 400)
         live_routes = {'/api/maps/simulation-live/open': 'open',
                        '/api/maps/simulation-live/edit': 'edit',
                        '/api/maps/simulation-live/paint': 'paint',
                        '/api/maps/simulation-live/sources': 'sources',
                        '/api/maps/simulation-live/close': 'close'}
-        if route.path in ('/api/maps/minerals', '/api/maps/recompute', '/api/maps/simulation', '/api/maps/simulation-patch') or route.path in live_routes:
+        if route.path in ('/api/maps/minerals', '/api/maps/recompute', '/api/maps/lighting', '/api/maps/simulation', '/api/maps/simulation-patch') or route.path in live_routes:
             expected = f'http://{self.headers.get("Host", "")}'
             if self.headers.get('Origin', expected) != expected:
                 return self.json({'error': '不接受其他网页的分析请求'}, 403)
@@ -320,7 +377,7 @@ class Handler(SimpleHTTPRequestHandler):
                                 release_session(payload) if live_action == 'close' else request(payload, live_action))
                 else:
                     from simulation_visual import patch
-                    action = {'/api/maps/recompute': MAPS.recompute, '/api/maps/minerals': MAPS.minerals,
+                    action = {'/api/maps/recompute': MAPS.recompute, '/api/maps/minerals': MAPS.minerals, '/api/maps/lighting': MAPS.relight,
                               '/api/maps/simulation': MAPS.simulate, '/api/maps/simulation-patch': patch}[route.path]
                     response = action(payload)
                 return self.json(response, 202 if 'id' in response else 200)
@@ -328,26 +385,34 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.json({'error': str(error)}, 409)
             except (ValueError, OSError, KeyError, TypeError) as error:
                 return self.json({'error': str(error), **({key:getattr(error,key) for key in ('code','reason') if hasattr(error,key)})}, 400)
-        if route.path == '/api/resources/directory':
-            expected = f'http://{self.headers.get("Host", "")}'
-            if self.headers.get('Origin', expected) != expected:
+        if route.path in ('/api/resources/folders', '/api/resources/native-folder-picker'):
+            port = self.server.server_address[1]
+            host = self.headers.get('Host')
+            if (self.client_address[0] != '127.0.0.1' or
+                    host not in (f'127.0.0.1:{port}', f'localhost:{port}') or
+                    self.headers.get('Origin') != f'http://{host}'):
                 return self.json({'error': '不接受其他网页的目录选择请求'}, 403)
             try:
                 size = int(self.headers.get('Content-Length', 0))
                 if not 0 < size <= 16384:
                     raise ValueError('无效请求长度')
                 payload = json.loads(self.rfile.read(size))
-                initial = payload.get('initial', '') if isinstance(payload, dict) else None
-                if not isinstance(initial, str) or '\0' in initial or len(initial) > 32767:
-                    raise ValueError('目录应为有效路径文本')
-                if not PICKER_LOCK.acquire(blocking=False):
-                    return self.json({'error': '目录选择框已经打开，请先完成或取消选择'}, 409)
-                try:
-                    from directory_picker import choose_directory
-                    selected = choose_directory(initial)
-                    return self.json({'cancelled': selected is None, 'path': selected})
-                finally:
-                    PICKER_LOCK.release()
+                if route.path == '/api/resources/native-folder-picker':
+                    if not isinstance(payload, dict):
+                        raise ValueError('无效目录选择请求')
+                    marker, target, initial = (payload.get(key) for key in ('marker', 'target', 'initial'))
+                    if (not isinstance(marker, str) or not re.fullmatch(r'\[Crate Atlas [a-f0-9-]{36}\]', marker)
+                            or target not in ('mod', 'base') or not isinstance(initial, str) or '\0' in initial):
+                        raise ValueError('无效目录选择请求')
+                    if not PICKER_LOCK.acquire(blocking=False):
+                        return self.json({'available': False})
+                    try:
+                        from directory_picker import choose_directory
+                        return self.json(choose_directory(initial, target, marker))
+                    finally:
+                        PICKER_LOCK.release()
+                from directory_picker import list_folders
+                return self.json(list_folders(payload.get('path') if isinstance(payload, dict) else None))
             except (ValueError, OSError) as error:
                 return self.json({'error': str(error)}, 400)
         if route.path == '/api/resources/mod':
@@ -359,28 +424,31 @@ class Handler(SimpleHTTPRequestHandler):
                 if not 0 < size <= 4096:
                     raise ValueError('无效请求长度')
                 from realmap_mod import configure
-                return self.json(configure(json.loads(self.rfile.read(size))['root']))
+                return self.json(configure(json.loads(self.rfile.read(size))))
             except (ValueError, OSError, KeyError, TypeError) as error:
                 return self.json({'error': str(error)}, 400)
-        if route.path in ['/api/maps/analyze', '/api/maps/heck', '/api/maps/official']:
+        if route.path in ['/api/maps/analyze', '/api/maps/heck', '/api/maps/official', '/api/maps/local/analyze']:
             expected = f'http://{self.headers.get("Host", "")}'
             if self.headers.get('Origin', expected) != expected:
                 return self.json({'error': '不接受其他网页的分析请求'}, 403)
             try:
                 query = parse_qs(route.query)
-                version = query.get('version', ['yr'])[0]
+                version = 'directory' if route.path == '/api/maps/local/analyze' else query.get('version', ['yr'])[0]
                 if version not in ['yr', 'ra2', 'directory', 'shikong']:
                     raise ValueError('未知游戏版本')
                 minerals = query.get('minerals', ['1'])[0]
                 if minerals not in ('0', '1'):
                     raise ValueError('矿石状态必须是 0 或 1')
+                lighting = query.get('lighting', ['1'])[0]
+                if lighting not in ('0', '1'):
+                    raise ValueError('地图光照状态必须是 0 或 1')
                 resource_root = None
                 if version in ('directory', 'shikong'):
-                    from realmap_mod import selected_root, discover
-                    resource_root = selected_root()
-                    if not resource_root:
+                    from realmap_mod import selected_configuration, primary_root, discover
+                    resource_root = selected_configuration()
+                    if not primary_root(resource_root):
                         raise ValueError('请先选择并保存游戏目录')
-                    discover(resource_root)
+                    directory_engine = discover(resource_root)['engineVersion']
                     version = 'directory'
                 mix_paths = None if version == 'directory' else resource_store.resolve(version)
                 size = int(self.headers.get('Content-Length', 0))
@@ -388,9 +456,13 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ValueError('地图不能超过 16 MB')
                 filename = query.get('filename', ['map.yrm'])[0]
                 official = None
-                if route.path == '/api/maps/official':
+                if route.path == '/api/maps/local/analyze':
+                    from local_game_maps import select
+                    data,filename,official = select(resource_root, query.get('id',[''])[0], query.get('catalog',[''])[0])
+                elif route.path == '/api/maps/official':
                     from official_maps import select
-                    data,filename,official = select(query.get('id',[''])[0],version)
+                    source_version = query.get('sourceVersion', [directory_engine if version == 'directory' else version])[0]
+                    data,filename,official = select(query.get('id',[''])[0],source_version)
                 elif route.path == '/api/maps/heck':
                     filename = 'mp32s8.map' if version == 'ra2' else 'xmp32s8.map'
                     data = (ROOT / 'examples' / filename).read_bytes()
@@ -402,7 +474,16 @@ class Handler(SimpleHTTPRequestHandler):
                     data = self.rfile.read(size)
                     if len(data) != size:
                         raise ValueError('地图上传不完整')
-                response = MAPS.submit(data, version, filename, mix_paths, official, minerals == '1', resource_root=resource_root)
+                    source_result = query.get('sourceResult', [''])[0]
+                    if source_result:
+                        from map_results import load_report, result_path
+                        previous, _ = load_report(result_path(source_result))
+                        metadata = previous['metadata']
+                        if hashlib.sha256(data).hexdigest() != metadata['sourceSha256']:
+                            raise ValueError('地图原文件与此前结果不一致，请重新导入地图')
+                        official = metadata.get('localMap') or metadata.get('officialMap')
+                response = MAPS.submit(data, version, filename, mix_paths, official, minerals == '1', resource_root=resource_root,
+                                       use_map_lighting=lighting == '1')
                 return self.json(response, 202)
             except BusyError as error:
                 return self.json({'error': str(error)}, 409)
@@ -427,8 +508,14 @@ class Handler(SimpleHTTPRequestHandler):
             if type(frame) is not int or not 0 <= frame <= 999999999:
                 raise ValueError('逻辑帧必须是 0～999999999 的整数')
             preset = options.get('preset', 'outside')
-            if preset not in ['outside', 'margin', 'building', 'terrain', 'unit', 'crate', 'empty', 'ore', 'water_margin', 'outside_water', 'outside_island']:
+            scene = options.get('scene')
+            if scene is not None and scene not in ['land', 'coast', 'ocean', 'island']:
                 raise ValueError('未知场景')
+            if scene is None and preset not in ['outside', 'margin', 'building', 'terrain', 'unit', 'crate', 'empty', 'ore', 'water_margin', 'outside_water', 'outside_island']:
+                raise ValueError('未知场景')
+            retry_origin = options.get('retryOrigin')
+            if retry_origin is not None and (type(retry_origin) is not list or len(retry_origin) != 2 or any(type(v) is not int or not 1 <= v <= 13 for v in retry_origin)):
+                raise ValueError('重抽起点必须是 1～13 的整数坐标。')
             heatmap = config.get('heatmap', {})
             enabled, opacity, area = heatmap.get('enabled', True), heatmap.get('opacity', .55), heatmap.get('filter', 'all')
             if type(enabled) is not bool or type(opacity) not in [int, float] or not math.isfinite(opacity) or not 0 <= opacity <= 1 or area not in ['all', 'water', 'land']:
@@ -440,14 +527,25 @@ class Handler(SimpleHTTPRequestHandler):
             if language not in i18n_settings.LANGUAGES:
                 raise ValueError('Unsupported export language')
             timing = clean_timing(config.get('timing', {}))
-            clean = {'all': config.get('all') is True, 'options': {'start': start, 'frame': frame, 'preset': preset}, 'timing': timing, 'heatmap': {'enabled': enabled, 'opacity': opacity, 'filter': area, 'palette': palette, 'minMultiplier': minimum, 'showBaselineValues': heatmap.get('showBaselineValues') is True, 'showBlocked': heatmap.get('showBlocked') is not False}, 'coords': config.get('coords') is True, 'heatmapValues': config.get('heatmapValues') is not False}
+            clean_options = {'start': start, 'frame': frame}
+            clean_options['scene' if scene is not None else 'preset'] = scene if scene is not None else preset
+            if retry_origin is not None:
+                clean_options['retryOrigin'] = retry_origin
+            clean = {'all': config.get('all') is True, 'options': clean_options, 'timing': timing, 'heatmap': {'enabled': enabled, 'opacity': opacity, 'filter': area, 'palette': palette, 'minMultiplier': minimum, 'showBaselineValues': heatmap.get('showBaselineValues') is True, 'showBlocked': heatmap.get('showBlocked') is not False}, 'coords': config.get('coords') is True, 'heatmapValues': config.get('heatmapValues') is not False}
             clean['language'] = language
             with LOCK:
                 if any(not j.get('done') and not j.get('error') for j in JOBS.values()):
                     return self.json({'error': '已有视频正在导出，请稍后再试'}, 409)
+                while len(JOBS) >= VIDEO_HISTORY_LIMIT:
+                    del JOBS[next(iter(JOBS))]
                 job = uuid.uuid4().hex[:12]
                 JOBS[job] = {'done': False, 'progress': 0}
-            threading.Thread(target=export, args=(job, clean), daemon=True).start()
+            try:
+                threading.Thread(target=export, args=(job, clean), daemon=True).start()
+            except RuntimeError as error:
+                with LOCK:
+                    del JOBS[job]
+                return self.json({'error': str(error)}, 503)
             return self.json({'id': job}, 202)
         except (ValueError, TypeError, AttributeError) as error:
             return self.json({'error': str(error)}, 400)
@@ -474,6 +572,10 @@ def main():
             webbrowser.open(page_url)
         print(f'Existing Crate Atlas: {url}', flush=True)
         return
+    from map_output_cache import MapOutputCache
+    from incremental_probability import trim_snapshots
+    trim_snapshots(ROOT/'output/incremental-probability', drop_obsolete=True)
+    MAPS.output_cache = MapOutputCache(ROOT/'output')
     print(f'Crate demo: {url}', flush=True)
     if args.open:
         webbrowser.open(page_url)
@@ -483,12 +585,13 @@ def main():
         pass
     finally:
         server.server_close()
+        MAPS.output_cache.close()
 
 
 def service_busy():
     with LOCK:
         exporting = any(not j.get('done') and not j.get('error') for j in JOBS.values())
-    return exporting or not MAPS._idle() or PICKER_LOCK.locked()
+    return exporting or not MAPS._idle()
 
 
 if __name__ == '__main__':

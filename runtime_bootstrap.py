@@ -8,3 +8,4 @@ if not (ROOT/'runtime/python/python.exe').is_file():
                       ROOT.parent.parent/'.analysis_deps', ROOT/'vendor'):
         if directory.is_dir():
             sys.path.insert(0, str(directory))
+sys.path.insert(0, str(ROOT/'resource_context'))

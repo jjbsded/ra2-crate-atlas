@@ -1,5 +1,6 @@
 """Local CncVxlRenderText bridge, isolated in a 32-bit process with timeouts."""
 import hashlib
+import math
 import os
 from pathlib import Path
 import queue
@@ -15,6 +16,17 @@ from realmap_voxel_lighting import identity_vpl, shade_vxl, vpl_tables
 from realmap_voxel_shadow import footprint
 
 ROOT = Path(__file__).resolve().parent
+
+
+# TMP ramp to CncVxlRenderText tilt (radians), and the standing height at
+# cell center. FA2sp Renderer::RampType2TiltType / GetRampYOffset.
+def ramp_pose(slope):
+    lift = 15 if 13 <= slope <= 16 else 7 if 1 <= slope <= 4 or 9 <= slope <= 12 or 17 <= slope <= 20 else 0
+    if 1 <= slope <= 4:
+        return .387597, (4, 6, 0, 2)[slope-1]*math.pi/4, lift
+    if 5 <= slope <= 16:
+        return (.523599 if slope >= 13 else .281035), (5, 7, 1, 3)[(slope-5)%4]*math.pi/4, lift
+    return 0., 0., lift
 
 
 def simulation_pattern(color):
@@ -136,11 +148,12 @@ class VoxelRenderer:
                         pass
             self.scratch.cleanup()
 
-    def draw(self, vxl, hva, facing, offsets, angle, colors, *, shadow_section=0, shadow_scale=1.0, remap_origin=None, remap_pattern='stripe-3-yellow-black-fixed'):
+    def draw(self, vxl, hva, facing, offsets, angle, colors, *, shadow_section=0, shadow_scale=1.0, remap_origin=None, remap_pattern='stripe-3-yellow-black-fixed', slope=0):
         if self.process.poll() is not None or self.process.stdin.closed:
             raise ValueError('体素进程已停止，无法继续绘制对象')
         checksum = hashlib.sha256(vxl+hva).hexdigest()
-        key = checksum, facing, tuple(offsets), angle, shadow_section, shadow_scale
+        tilt, direction, lift = ramp_pose(slope)
+        key = checksum, facing, tuple(offsets), angle, shadow_section, shadow_scale, tilt, direction
         if key not in self.cache:
             # Bake game-style normal lighting before rasterization. The worker
             # receives an identity VPL, so its editor light cannot shade twice.
@@ -150,7 +163,7 @@ class VoxelRenderer:
             if not vp.exists():
                 vp.write_bytes(shaded); hp.write_bytes(hva)
             out = self.folder/'frame.bin'
-            request = [vp, hp, facing, *offsets, angle, out]
+            request = [vp, hp, facing, *offsets, angle, out, tilt, direction]
             self.process.stdin.write('\t'.join(map(str, request))+'\n'); self.process.stdin.flush()
             self.response()
             raw = out.read_bytes()
@@ -158,7 +171,7 @@ class VoxelRenderer:
             body = np.frombuffer(raw[32:32+w*h], dtype=np.uint8).reshape(h,w).copy()
             # The editor DLL projects every section onto its lowest plane.
             # RA2/YR instead selects one section and its own bottom face.
-            shadow, sx, sy = footprint(vxl, hva, facing, offsets, angle, shadow_section, shadow_scale)
+            shadow, sx, sy = footprint(vxl, hva, facing, offsets, angle, shadow_section, shadow_scale, tilt=tilt, direction=direction)
             # The DLL uses a 256 x 256 virtual canvas, coordinates relative to its centre.
             self.cache[key] = body, shadow, x-128, y-128, sx, sy
         body,shadow,x,y,sx,sy = self.cache[key]
@@ -167,4 +180,4 @@ class VoxelRenderer:
         rgba[:,:,3] = np.where(body,255,0)
         if remap_origin is not None:
             simulation_rgba(rgba, body, x+remap_origin[0], y+remap_origin[1], remap_pattern)
-        return Image.fromarray(rgba), shadow, x,y,sx,sy
+        return Image.fromarray(rgba), shadow, x,y-lift,sx,sy-lift

@@ -51,6 +51,24 @@ for(const c of cells)if(c.status==='crate'){
  const oracle=[...expected].filter(([k])=>k.endsWith(':'+T.key(c))).reduce((sum,[,n])=>sum+n,0n);
  assert.equal(total,oracle,'all final probability is explained by direct plus incoming origins');
 }
+// Compare both directions against fixed frame zero, including duplicates,
+// unchanged routes, failed destinations and negative probability differences.
+for(const policy of ['opening','difference']){
+ for(const cell of cells){
+  const target=T.key(cell),inbound=index.get(cell,policy)?.sources||[];
+  lists.forEach((row,i)=>{
+   const origin={x:i%3+1,y:Math.floor(i/3)+1};
+   const hits=row.filter(k=>k===target).length,first=Number(row[0]===target);
+   const p=policy==='opening'?first:first-(hits/row.length||0);
+   const expected=policy==='opening'?!!first:hits>0;
+   const out=index.outgoing(origin,policy).destinations.find(d=>d.key===target);
+   assert.equal(!!out,expected);if(out)assert.equal(out.transferProbability,p);
+   const inverse=inbound.find(s=>s.x===origin.x&&s.y===origin.y);
+   assert.equal(!!inverse,expected&&T.key(origin)!==target);if(inverse)assert.equal(inverse.transferProbability,p);
+  });
+ }
+}
+assert.equal(T.percent(-.5,true),'−50 pp');assert.equal(T.percent(0,true),'0 pp');
 assert.equal(Math.max(...incoming.sources.map(s=>s.strength)),1);
 assert.strictEqual(index.get(selected),incoming,'reselecting an unchanged destination reuses its source records');
 for(const s of incoming.sources)assert.equal(s.contributionProbability,require('./probability-display.js').ratio(s.numerator,BigInt(data.probability.exact.denominator)),'lazy final contributions preserve the exact-derived values');

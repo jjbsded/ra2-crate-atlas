@@ -29,7 +29,7 @@ execFileSync(python,['-B','-c',"from pathlib import Path; from map_test_fixtures
  await p.locator('#version').evaluate(e=>e.value='yr');await p.locator('#mapFile').setInputFiles(fixture);
  await p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&CrateMapViewer.state.data.metadata.filename==='flat-checkpoints.map'&&!CrateMapViewer.state.busy,null,{timeout:180000});await p.locator('#simulationPlaceTab').click();
  const ready=()=>p.waitForFunction(()=>{const v=CrateMapViewer;return v.state.liveEditing&&!v.simulation.waiting&&!v.simulation.computing&&!v.state.regionPending&&!v.state.unitBuffPending&&document.getElementById('mapBusy').hidden;},null,{timeout:120000});await ready();
- await p.locator('#simulationPlaceShape').selectOption('brush');await p.locator('#minimap').check();await p.locator('#objects').check();await p.locator('#map').scrollIntoViewIfNeeded();
+ await p.locator('#simulationPlaceShape').selectOption('brush');await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')!=='true')e.click();});await p.locator('#objects').check();await p.locator('#map').scrollIntoViewIfNeeded();
  async function click(point){const xy=await p.evaluate(point=>{const v=CrateMapViewer,c=v.state.lookup.get(point.join(','));if(!c?.usable)throw Error('Missing fixture');v.state.scale=1.3;v.state.x=v.area.x+v.area.w/2-c.px*v.state.scale;v.state.y=v.area.y+v.area.h/2-c.py*v.state.scale;v.draw();const r=document.getElementById('map').getBoundingClientRect(),k=r.width/v.viewport.width;return [r.left+(v.area.x+v.area.w/2)*k,r.top+(v.area.y+v.area.h/2)*k];},point);await p.mouse.click(...xy);}
  const before=await p.evaluate(()=>{CrateMapViewer.draw();return tileMini();});
  const samples=[];
@@ -46,7 +46,7 @@ execFileSync(python,['-B','-c',"from pathlib import Path; from map_test_fixtures
  for(const point of [[82,81],[83,81]]){await click(point);await ready();}
  await p.locator('#minimapMinimize').click();await p.evaluate(()=>CrateMapViewer.draw());
  const restored=await p.evaluate(()=>tileMini());assert.equal(restored.revision,restored.expectedRevision);assert(restored.meanError<.05,JSON.stringify(restored));samples.push({label:'restore-hidden-minimap',...restored});
- for(let i=0;i<4;i++){await p.locator('#simulationUndo').click();await ready();await p.evaluate(()=>CrateMapViewer.draw());const mini=await p.evaluate(()=>tileMini());assert.equal(mini.revision,mini.expectedRevision);assert(mini.meanError<.05);samples.push({label:'undo-'+i,...mini});}
+ for(let i=0;i<4;i++){await p.locator('#editUndo').click();await ready();await p.evaluate(()=>CrateMapViewer.draw());const mini=await p.evaluate(()=>tileMini());assert.equal(mini.revision,mini.expectedRevision);assert(mini.meanError<.05);samples.push({label:'undo-'+i,...mini});}
  assert.equal(await p.evaluate(()=>CrateMapViewer.simulation.model.plan.placements.length),0);assert.deepEqual(errors,[]);
  fs.mkdirSync('output/render-stage-qa',{recursive:true});fs.writeFileSync('output/render-stage-qa/tile-ui.json',JSON.stringify({status:'PASS',dropped,packets,samples},null,2));
  console.log('PASS native WebP, omitted-plan/ground recovery, same-revision replay cache, local minimap pixels and undo');

@@ -11,9 +11,64 @@
 .app-header>div:first-child{min-width:0}
 .page-links{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
 .language-control{display:inline-flex;align-items:center;gap:8px;color:#b9ccd8;font-size:13px;white-space:nowrap}.language-control select{padding:7px 9px;border:1px solid #526a79;border-radius:7px;background:#162731;color:#eef6fc;font:inherit}.language-error{color:#ff9b9f;font-size:13px;flex-basis:100%}
-.import-bar .file-label{position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:150px;padding:9px 16px;background:#192d38;border:1px solid #54717f;border-radius:7px;cursor:pointer;color:#e7f3f8}.import-bar .file-label:hover{border-color:#ffd16c}.import-bar .file-label:focus-within{outline:2px solid #ffd16c;outline-offset:3px}.import-bar .file-label input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.import-bar .file-label:has(input:disabled){opacity:.5;cursor:wait}
+.language-toggle{display:inline-flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid #526a79;border-radius:7px;background:#162731;color:#eef6fc;font:inherit;line-height:normal}
+.language-toggle:focus-visible{outline:2px solid #9de9d5;outline-offset:3px}
+.language-toggle:disabled{opacity:.45;cursor:not-allowed}
+.import-bar .map-source-action {
+  --source-fill: #9acdeb;
+  --source-hover: #b7e0f6;
+  background: var(--source-fill);
+  border: 1px solid var(--source-fill);
+  border-radius: 7px;
+  color: #14232b;
+  font-weight: 600;
+}
+.import-bar .file-label {
+  --source-fill: #80d9c1;
+  --source-hover: #a1ecd7;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 150px;
+  padding: 9px 16px;
+  cursor: pointer;
+}
+.import-bar .map-source-action:hover:not(:disabled):not(:has(input:disabled)) {
+  background: var(--source-hover);
+  border-color: var(--source-hover);
+}
+.import-bar .map-source-action:focus-visible,
+.import-bar .file-label:focus-within { outline: 2px solid #fff; outline-offset: 3px; }
+.import-bar .file-label input[type=file] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
+.import-bar .file-label:has(input:disabled) { opacity: .5; cursor: wait; }
 html[lang=en] .view-controls label,html[lang=en] .terrain3d-controls label{white-space:normal}html[lang=en] .page-switch{min-width:275px}html[lang=en] .page-switch strong{font-size:19px}html[lang=en] .app-header h1{font-size:24px}html[lang=en] .terrain3d-controls{flex-wrap:wrap}
 .mechanism-link{display:inline-flex;align-items:center;gap:7px;padding:8px 14px;border:1px solid #658e84;border-radius:8px;background:#17372f;color:#b6f1d9;font-weight:600;text-decoration:none;font-size:14px}
 .mechanism-link:hover{background:#225144;border-color:#96e7c9;color:#e5fff2}
 .mechanism-link:focus-visible{outline:3px solid #c0ffe2;outline-offset:3px}
+.page-links{align-items:center;gap:8px;margin-top:8px}
+.page-tab svg{width:19px;height:19px;flex:none}
+.page-tab[aria-current=page]{color:#10232b;background:#69d9c0;border-color:#8aecd6}
+.page-tab[aria-disabled=true]{opacity:.45;cursor:default}
+.app-header{margin-bottom:12px}
 @media(max-width:800px){.app-header{display:flex;flex-direction:column;align-items:stretch;gap:16px}.page-switch,.page-switch-wrap{width:100%;min-width:0}.page-switch{min-height:76px;padding:14px 18px}.page-switch-wrap>p{text-align:left}}
+
+/* All three pages use the calculator's frame and header typography. */
+html{scrollbar-gutter:stable}
+main:has(>.app-header){max-width:1800px;padding:24px 28px}
+body.toy main:has(>.app-header){max-width:1600px}
+main>.app-header{display:flex;align-items:center;margin-bottom:12px;font:14px 'Microsoft YaHei','Segoe UI',sans-serif;line-height:normal}
+main>.app-header>div:first-child{width:100%;min-width:0}
+main>.app-header h1{font:700 24px 'Microsoft YaHei','Segoe UI',sans-serif;line-height:normal;margin:8px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-header .page-links{margin-top:8px}
+.app-header .language-error:empty{display:none}
+@media(max-width:1000px){main:has(>.app-header){padding:16px}}
+@media(max-width:650px){main>.app-header h1{font-size:20px}}
+@media(max-width:600px){
+ main>.app-header .page-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch;gap:8px}
+ .app-header .page-tab{justify-content:center;min-width:0;padding:7px 6px;gap:4px;font-size:12px;line-height:1.3}
+ .app-header .page-tab svg{width:17px;height:17px}
+ .app-header .page-tab span{min-width:0}
+ .app-header .language-control,.app-header .language-error{grid-column:1/-1;justify-self:start}
+}
+@media(max-width:760px),(pointer:coarse) and (max-width:1100px),(orientation:landscape) and (max-height:600px) and (max-width:1200px){body.toy main:has(>.app-header){padding:12px 10px}}

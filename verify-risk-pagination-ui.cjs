@@ -48,7 +48,7 @@ assert.deepEqual(pageNumbers(1,4,true),[1,2,3,4]);
    const input=pager.locator('input');await input.fill('100');await input.press('Enter');await settle();s=await noOverflow('Middle page');assert.equal(s.pages[0].page,100);
    assert.deepEqual(s.pagers[0].values,pageNumbers(100,s.pages[0].pages));
    // Drafts survive asynchronous layout / selection work; no input-time cap.
-   await input.fill('');await p.evaluate(()=>riskDetailsQA.transfer(null));await settle();assert.equal(await input.inputValue(),'');
+   await input.fill('');await p.evaluate(()=>{const [x,y]=riskQA.data.markers[99];riskDetailsQA.cell(riskQA.lookup.get(x+','+y),riskQA.data,riskQA.display);});await settle();assert.equal(await input.inputValue(),'');
    await input.fill('999999');assert.equal(await input.inputValue(),'999999');await input.press('Enter');s=await snapshot();assert.equal(await input.inputValue(),String(s.pages[0].page));
    const last=s.pages[0].pages;await pager.locator(`[data-page="${last}"]`).click();await settle();s=await noOverflow('Last page');assert.equal(s.pages[0].page,s.pages[0].pages);assert(await pager.locator('[data-direction="1"]').isDisabled());
    // A selected off-page cell is revealed, while manual paging then stays put.

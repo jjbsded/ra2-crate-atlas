@@ -14,7 +14,7 @@ const base=process.env.SIM_BASE||'http://127.0.0.1:8792/',result=process.env.SIM
  const ready=()=>p.evaluate(async()=>{await CrateMapViewer.simulation.whenLayoutReady();await CrateMapViewer.buffExpectation.ready();});await ready();
  assert.equal(await p.locator('#probabilityToggle').getAttribute('data-mode'),'crate');
  if(process.env.SIM_PLAN){await p.locator('#simulationImportFile').setInputFiles(process.env.SIM_PLAN);await ready();phase('Imported plan ready');}
- await p.locator('#minimap').uncheck();await p.locator('#simulationPlaceTab').click();await p.locator('#simulationPlaceShape').selectOption('brush',{force:true});
+ await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});await p.locator('#simulationPlaceTab').click();await p.locator('#simulationPlaceShape').selectOption('brush',{force:true});
  const points=await p.evaluate(()=>{const v=CrateMapViewer,m=v.simulation.model,valid=c=>c&&m.placement('MTNK',c.x,c.y).allowed&&c.cameraCoverage===1&&c.slope===0;
   const first=v.state.cells.find(c=>valid(c)&&Array.from({length:9},(_,i)=>v.state.lookup.get((c.x+i)+','+c.y)).every(valid));if(!first)throw Error('No free tank row');return Array.from({length:9},(_,i)=>({x:first.x+i,y:first.y}));});
  const center=async c=>{await p.locator('#map').scrollIntoViewIfNeeded();return p.evaluate(c=>{const v=CrateMapViewer,s=v.state,a=v.area,cell=s.lookup.get(c.x+','+c.y);s.scale=1.5;s.x=a.x+a.w/2-cell.px*s.scale;s.y=a.y+a.h/2-cell.py*s.scale;v.draw();const b=document.getElementById('map').getBoundingClientRect(),k=b.width/v.viewport.width;return[b.x+(a.x+a.w/2)*k,b.y+(a.y+a.h/2)*k];},c);};

@@ -1,5 +1,6 @@
 """Pixel-exact map images and bounded, optional idle recompression."""
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
@@ -28,12 +29,40 @@ def save_image(image, path):
 
 def save_layers(ground, scene, folder, version):
     from PIL import ImageChops
-    filename = save_image(ground, Path(folder)/f'ground-v{version}')
     # Check every channel, including RGB values of transparent pixels.
-    identical = (ground.mode == scene.mode and ground.size == scene.size and
+    identical = ground is scene or (ground.mode == scene.mode and ground.size == scene.size and
                  ImageChops.difference(ground, scene).getbbox(alpha_only=False) is None)
-    other = filename if identical else save_image(scene, Path(folder)/f'objects-v{version}')
-    return filename, other
+    ground_path = Path(folder)/f'ground-v{version}'
+    if not identical and parallel_encoding_available(ground, scene):
+        # Independent lossless encoders release the GIL. Bound concurrency to
+        # two and retain the serial path when physical-memory headroom is low.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix='map-image') as pool:
+            first = pool.submit(save_image, ground, ground_path)
+            second = pool.submit(save_image, scene, Path(folder)/f'objects-v{version}')
+            return first.result(), second.result()
+    filename = save_image(ground, ground_path)
+    return filename, filename if identical else save_image(scene, Path(folder)/f'objects-v{version}')
+
+
+def available_memory():
+    try:
+        import ctypes
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)]+[
+                (name, ctypes.c_ulonglong) for name in ('totalPhysical', 'availablePhysical',
+                'totalPage', 'availablePage', 'totalVirtual', 'availableVirtual', 'extended')]
+        status = MemoryStatus(); status.length = ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status.availablePhysical
+    except (AttributeError, OSError):
+        pass
+    return 0  # Unknown memory budgets use the existing serial encoder.
+
+
+def parallel_encoding_available(*images):
+    # Reserve room for libwebp's temporary ARGB planes and working tables,
+    # in addition to the already allocated ground/scene/depth rasters.
+    return available_memory() >= sum(im.width*im.height*4 for im in images)*4
 
 
 def optimize(folder, on_commit=lambda: None, idle=lambda: True):

@@ -1,7 +1,8 @@
 /* Bounded, deterministic label placement. No per-frame force simulation. */
 (function(root){
  'use strict';
- const defaults=Object.freeze({maxSpeed:8000,acceleration:20000,lazy:true,insetEnabled:true,insetWidth:.25,insetHeight:.25,returnMargin:.08,returnVisible:.35,maxShrink:.5,sizeTime:120,edgeOnlyEnabled:false,edgeBand:.15});
+ const sizeDefaults=Object.freeze({sizeScale:1,baseSize:28,cellGrowth:1.44,cellExponent:.5,maxSize:55,minSize:3,nameScale:.75,probabilityScale:1,textGap:.30,paddingFixed:3,paddingRatio:.11,fitEnabled:true,viewportWidth:1,viewportHeight:1,regionWidth:.92,regionHeight:.92,fitSafety:.95,edgeSafety:.995,outerStrokeRatio:.15,outerStrokeMin:.8,innerStrokeRatio:.11,innerStrokeMin:.35,minRegionWidth:8,minRegionHeight:8,minViewportSize:12,sizeEpsilon:.01,travelSizeEase:true});
+ const defaults=Object.freeze({maxSpeed:8000,acceleration:20000,lazy:true,insetEnabled:true,insetWidth:.25,insetHeight:.25,returnMargin:.08,returnVisible:.35,maxShrink:.5,sizeTime:120,edgeOnlyEnabled:false,edgeBand:.15,...sizeDefaults});
  const finite=(value,fallback)=>Number.isFinite(value)?value:fallback;
  const nonnegative=(value,fallback)=>Number.isFinite(value)&&value>=0?value:fallback;
  function insetClip(clip,settings=defaults){
@@ -82,35 +83,63 @@
   motion.x+=ux*travel;motion.y+=uy*travel;return true;
  }
  function avoid(items,{limit=64,budget=16000,gap=5}={}){
-  const ordered=items.slice().sort((a,b)=>Number(!!b.locked)-Number(!!a.locked)||(a.priority||0)-(b.priority||0)||a.id.localeCompare(b.id,undefined,{numeric:true})),placed=[],result=new Map();let checks=0;
+  const ordered=items.slice().sort((a,b)=>Number(!!b.locked)-Number(!!a.locked)||(a.priority||0)-(b.priority||0)||a.id.localeCompare(b.id,undefined,{numeric:true})),placed=[],result=new Map();let checks=0,anchors=0;
   for(const item of ordered){
    const valid=(x,y)=>Number.isFinite(x)&&Number.isFinite(y)&&item.contains(x,y);
    const initial=valid(item.x,item.y)?{x:item.x,y:item.y}:valid(item.preferredX,item.preferredY)?{x:item.preferredX,y:item.preferredY}:null;
    if(!initial)continue;
    let best={...initial},originalArea=0;
    const score=(x,y)=>{
-    let area=0;for(const box of placed){if(++checks>budget)break;area+=overlap(item,box,x,y);}
+    let area=0;for(const box of placed){if(checks>=budget)return {area:Infinity,cost:Infinity};checks++;area+=overlap(item,box,x,y);}
     return {area,cost:area*100+.05*((x-item.preferredX)**2+(y-item.preferredY)**2)+.02*((x-initial.x)**2+(y-initial.y)**2)};
    };
-   if(!item.locked&&placed.length<limit&&checks<budget){
-    const first=score(initial.x,initial.y);let bestScore=first.cost;originalArea=first.area;
+   if(placed.length<limit&&checks<budget){
+    const first=score(initial.x,initial.y);let bestScore=first.cost,bestArea=first.area;originalArea=first.area;
+    if(item.locked&&!originalArea){const value={...item,x:initial.x,y:initial.y};placed.push(value);result.set(item.id,value);continue;}
     const candidates=[{x:item.preferredX,y:item.preferredY}];
     for(const box of placed){
      if(!overlap(item,box,initial.x,initial.y)&&!overlap(item,box,item.preferredX,item.preferredY))continue;
      const dx=item.halfWidth+box.halfWidth+gap,dy=item.halfHeight+box.halfHeight+gap;
      candidates.push({x:box.x-dx,y:initial.y},{x:box.x+dx,y:initial.y},{x:initial.x,y:box.y-dy},{x:initial.x,y:box.y+dy});
-     if(candidates.length>=25)break;
+     candidates.push({x:box.x-dx,y:box.y-dy},{x:box.x+dx,y:box.y-dy},{x:box.x-dx,y:box.y+dy},{x:box.x+dx,y:box.y+dy});
+     if(candidates.length>=49)break;
     }
     for(const p of candidates){
      if(checks>=budget)break;if(!valid(p.x,p.y))continue;const next=score(p.x,p.y);
-     if(next.cost<bestScore){best=p;bestScore=next.cost;}
+     if(next.area===0&&bestArea>0||next.cost<bestScore&&(next.area===0||bestArea>0)){best=p;bestScore=next.cost;bestArea=next.area;}
+    }
+    // Axis/corner offsets can land in another island or a hole in the region.
+    // Only unresolved collisions need the bounded free-space fallback. Subtract
+    // inflated titles in center space, then ask the actual region for an anchor.
+    if(bestArea>0&&item.anchor&&item.bounds&&checks<budget&&anchors<64){
+     let free=[item.bounds],complete=true;
+     for(const box of placed){
+      const dx=item.halfWidth+box.halfWidth+gap,dy=item.halfHeight+box.halfHeight+gap,o={l:box.x-dx,r:box.x+dx,t:box.y-dy,b:box.y+dy},next=[];
+      for(const rect of free){
+       if(checks>=budget){complete=false;break;}checks++;
+       const l=Math.max(rect.l,o.l),r=Math.min(rect.r,o.r),t=Math.max(rect.t,o.t),b=Math.min(rect.b,o.b);
+       if(l>=r||t>=b){next.push(rect);continue;}
+       if(rect.l<l)next.push({...rect,r:l});if(r<rect.r)next.push({...rect,l:r});
+       if(rect.t<t)next.push({l,r,t:rect.t,b:t});if(b<rect.b)next.push({l,r,t:b,b:rect.b});
+      }
+      if(!complete||next.length>128){complete=false;break;}free=next;
+     }
+     const distance=(r,x,y)=>Math.max(0,r.l-x,x-r.r)**2+Math.max(0,r.t-y,y-r.b)**2;
+     const lowerCost=r=>.05*distance(r,item.preferredX,item.preferredY)+.02*distance(r,initial.x,initial.y);
+     if(complete){free.sort((a,b)=>lowerCost(a)-lowerCost(b));let queries=0;
+      for(const rect of free){
+       if(checks>=budget||anchors>=64||queries>=12||bestArea===0&&lowerCost(rect)>=bestScore)break;anchors++;queries++;
+       const p=item.anchor(rect,initial.x,initial.y);if(!p||!valid(p.x,p.y))continue;const next=score(p.x,p.y);
+       if(next.area===0&&(bestArea>0||next.cost<bestScore)){best=p;bestScore=next.cost;bestArea=0;}
+      }
+     }
     }
     // Small changes in an unavoidable overlap must not make titles hunt.
-    if(first.cost-bestScore<Math.max(25,originalArea*2))best=initial;
+    if((bestArea>0||!originalArea)&&first.cost-bestScore<Math.max(25,originalArea*2))best=initial;
    }
    const value={...item,x:best.x,y:best.y};placed.push(value);result.set(item.id,value);
   }
-  return {positions:result,checks:Math.min(checks,budget)};
+  return {positions:result,checks:Math.min(checks,budget),anchors};
  }
  function fadeFrames(m,now){
   const f=m.fade;if(!f)return {frames:[{x:m.x,y:m.y,alpha:1}],active:false};
@@ -124,7 +153,11 @@
   const outTime=old.length?Math.max(0,Number(settings.fadeOut)||0):0,inTime=Math.max(0,Number(settings.fadeIn)||0);
   m.x=m.targetX=x;m.y=m.targetY=y;m.vx=m.vy=0;m.hidden=false;m.visible=true;m.fade={at:now,out:old,outTime,inTime,delay:settings.simultaneous?0:outTime};
  }
- function fitRatio(fit,clip,region){return Math.min(1,(clip.r-clip.l)/(2*(fit.halfWidth+fit.pad)),(clip.b-clip.t)/(2*fit.height),.92*(region.r-region.l)/(2*(fit.halfWidth+fit.pad)),.92*(region.b-region.t)/(2*fit.height));}
+ const sizeValue=(settings,key)=>finite(settings[key],defaults[key]);
+ function fontSize(count,settings=defaults){return sizeValue(settings,'sizeScale')*Math.min(sizeValue(settings,'maxSize'),sizeValue(settings,'baseSize')+Math.pow(count,sizeValue(settings,'cellExponent'))*sizeValue(settings,'cellGrowth'));}
+ function padding(size,settings=defaults){const part=size*Math.max(sizeValue(settings,'nameScale'),sizeValue(settings,'probabilityScale'));return Math.max(sizeValue(settings,'paddingFixed')+size*sizeValue(settings,'paddingRatio'),sizeValue(settings,'outerStrokeMin')/2,part*sizeValue(settings,'outerStrokeRatio')/2,sizeValue(settings,'innerStrokeMin')/2,part*sizeValue(settings,'innerStrokeRatio')/2);}
+ function fixedPadding(settings=defaults){return Math.max(sizeValue(settings,'paddingFixed'),sizeValue(settings,'outerStrokeMin')/2,sizeValue(settings,'innerStrokeMin')/2);}
+ function fitRatio(fit,clip,region,settings=defaults){return Math.min(1,sizeValue(settings,'viewportWidth')*(clip.r-clip.l)/(2*(fit.halfWidth+fit.pad)),sizeValue(settings,'viewportHeight')*(clip.b-clip.t)/(2*fit.height),sizeValue(settings,'regionWidth')*(region.r-region.l)/(2*(fit.halfWidth+fit.pad)),sizeValue(settings,'regionHeight')*(region.b-region.t)/(2*fit.height));}
  function fullyVisible(x,y,halfWidth,halfHeight,clip){return x-halfWidth>=clip.l&&x+halfWidth<=clip.r&&y-halfHeight>=clip.t&&y+halfHeight<=clip.b;}
  function edgeOnly(bounds,clip,settings=defaults){
   if(settings.edgeOnlyEnabled===false)return false;
@@ -141,10 +174,11 @@
   if(fullyVisible(x,y,fit.halfWidth+fit.pad,fit.height,clip))return fit;
   const limit=nonnegative(settings.maxShrink,defaults.maxShrink);if(!limit)return fit;
   const width=Math.min(x-clip.l,clip.r-x),height=Math.min(y-clip.t,clip.b-y);
-  // The 3 px fixed padding does not shrink with the font. Reject impossible
+  // Fixed padding does not shrink with the font. Reject impossible
   // anchors before any text measurement, then try the largest useful size.
-  const ratio=Math.min(1,(width-3)/(fit.halfWidth+fit.pad-3),(height-3)/(fit.height-3)),minimum=Math.max(1-limit,3/fit.size);
-  let result=measure(fit.size*Math.max(minimum,ratio*.995));
+  const pad=fit.fixedPad??fixedPadding(settings),ratio=Math.min(1,(width-pad)/(fit.halfWidth+fit.pad-pad),(height-pad)/(fit.height-pad)),minimum=Math.max(1-limit,sizeValue(settings,'minSize')/fit.size);
+  const factor=Number.isNaN(ratio)?minimum:Math.max(minimum,ratio*sizeValue(settings,'edgeSafety'));
+  let result=measure(fit.size*factor);
   if(fullyVisible(x,y,result.halfWidth+result.pad,result.height,clip))return result;
   // Font hinting may round glyph heights. One bounded fallback is enough;
   // never search over sizes or cross the user's maximum shrink limit.
@@ -154,8 +188,8 @@
  function retainedFit(x,y,fit,clip,measure,settings=defaults){
   // Reject an impossible stay before measuring, but still let edgeFit render
   // the limited shrink while a relocating title travels back into view.
-  const limit=nonnegative(settings.maxShrink,defaults.maxShrink),minimum=Math.max(1-limit,3/fit.size);
-  if(!fullyVisible(x,y,fit.halfWidth+fit.pad,fit.height,clip)&&Math.min((Math.min(x-clip.l,clip.r-x)-3)/(fit.halfWidth+fit.pad-3),(Math.min(y-clip.t,clip.b-y)-3)/(fit.height-3))<minimum)return null;
+  const limit=nonnegative(settings.maxShrink,defaults.maxShrink),minimum=Math.max(1-limit,sizeValue(settings,'minSize')/fit.size),pad=fit.fixedPad??fixedPadding(settings);
+  if(!fullyVisible(x,y,fit.halfWidth+fit.pad,fit.height,clip)&&Math.min((Math.min(x-clip.l,clip.r-x)-pad)/(fit.halfWidth+fit.pad-pad),(Math.min(y-clip.t,clip.b-y)-pad)/(fit.height-pad))<minimum)return null;
   const result=edgeFit(x,y,fit,clip,measure,settings);
   return fullyVisible(x,y,result.halfWidth+result.pad,result.height,clip)?result:null;
  }
@@ -163,7 +197,7 @@
   const previous=motion.displaySize??target,elapsed=Math.max(0,now-(motion.sizeAt??now));motion.sizeAt=now;motion.sizeTarget=target;
   const duration=nonnegative(settings.sizeTime,defaults.sizeTime);
   motion.displaySize=previous+(target-previous)*(duration>0?-Math.expm1(-elapsed/duration):1);
-  if(Math.abs(motion.displaySize-target)<.01)motion.displaySize=target;
+  if(Math.abs(motion.displaySize-target)<=sizeValue(settings,'sizeEpsilon')||elapsed>0&&motion.displaySize===previous)motion.displaySize=target;
   return motion.displaySize!==target;
  }
  function prepareTravelSize(motion,target){
@@ -171,17 +205,17 @@
   if(!p||p.targetSize!==target||p.toX!==motion.targetX||p.toY!==motion.targetY)motion.sizeTravel={fromX:motion.x,fromY:motion.y,toX:motion.targetX,toY:motion.targetY,fromSize:motion.displaySize??target,targetSize:target,progress:0};
   motion.sizeTarget=target;
  }
- function advanceTravelSize(motion,now,moving){
+ function advanceTravelSize(motion,now,moving,settings=defaults){
   const p=motion.sizeTravel;
   // The invisible skip is not part of the displayed animation. Start the
   // shared position/size progress at its first viewport-edge entry point.
   if(motion.entrySkipped){p.fromX=motion.x;p.fromY=motion.y;p.fromSize=motion.displaySize??p.targetSize;p.progress=0;}
   const length=Math.hypot(p.toX-p.fromX,p.toY-p.fromY),remaining=Math.hypot(p.toX-motion.x,p.toY-motion.y);
   p.progress=moving&&length?Math.max(p.progress,Math.max(0,Math.min(1,1-remaining/length))):1;
-  const t=p.progress*p.progress*(3-2*p.progress);
+  const t=settings.travelSizeEase===false?p.progress:p.progress*p.progress*(3-2*p.progress);
   motion.displaySize=p.fromSize+(p.targetSize-p.fromSize)*t;motion.sizeTarget=p.targetSize;motion.sizeAt=now;
   if(!moving)motion.displaySize=p.targetSize;
   return motion.displaySize!==p.targetSize;
  }
- const api={defaults,insetClip,createMotion,avoid,overlap,advance,advanceSize,prepareTravelSize,advanceTravelSize,transport,fadeFrames,fadeTo,fitRatio,fullyVisible,returnAllowed,edgeOnly,edgeFit,retainedFit};root.CrateRegionLabelLayout=api;if(typeof module!=='undefined')module.exports=api;
+ const api={defaults,sizeDefaults,fontSize,padding,fixedPadding,insetClip,createMotion,avoid,overlap,advance,advanceSize,prepareTravelSize,advanceTravelSize,transport,fadeFrames,fadeTo,fitRatio,fullyVisible,returnAllowed,edgeOnly,edgeFit,retainedFit};root.CrateRegionLabelLayout=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

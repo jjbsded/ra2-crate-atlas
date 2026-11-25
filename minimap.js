@@ -29,8 +29,8 @@
  function neighbor(lookup,cell,direction){return cell?lookup.get(`${cell.x+direction.dx},${cell.y+direction.dy}`)||null:null;}
  function position(area,p,w,h){return{x:Math.max(area.x,Math.min(area.x+area.w-w,p.x)),y:Math.max(area.y,Math.min(area.y+area.h-h,p.y))};}
  function imageLayout(rendering,plot,players){
-  const side=players?12:0,top=players?24:0,bottom=players?14:0,availableW=plot.w-2*side,availableH=plot.h-top-bottom,scale=Math.min(availableW/rendering.width,availableH/rendering.height);
-  return {image:{x:plot.x+side+(availableW-rendering.width*scale)/2,y:plot.y+top+(availableH-rendering.height*scale)/2,w:rendering.width*scale,h:rendering.height*scale,scale},markerClip:plot};
+  const scale=Math.min(plot.w/rendering.width,plot.h/rendering.height);
+  return {image:{x:plot.x+(plot.w-rendering.width*scale)/2,y:plot.y+(plot.h-rendering.height*scale)/2,w:rendering.width*scale,h:rendering.height*scale,scale},markerClip:plot};
  }
  function layout(rendering,area,options={}){
   const compact=!!options.compact,minimized=!!options.minimized,w=minimized?(compact?96:72):(compact?220:254),h=minimized?(compact?48:36):(compact?190:332);

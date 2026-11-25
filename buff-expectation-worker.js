@@ -1,8 +1,9 @@
 'use strict';
-importScripts('finite-retry.js?v=3','buff-reference.js?v=5','buff-source.js?v=1','buff-weight-kernel.js?v=3','buff-expectation.js?v=6','buff-kernel-pool.js?v=3','buff-field-cache.js?v=1','model.js?v=3','probability-index.js','probability.js?v=10','probability-display.js?v=16');
+importScripts('finite-retry.js?v=3','buff-reference.js?v=8','buff-source.js?v=3','buff-weight-kernel.js?v=4','buff-expectation.js?v=10','buff-kernel-pool.js?v=5','buff-field-cache.js?v=1','model.js?v=3','probability-index.js','probability.js?v=12','probability-display.js?v=20','opening-probability.js?v=4');
 let revision=0,model=null,source=null,field=null,paintRevision=0,paintRequest=null,painting=false,kernelPool=null,numericKey=0,numericMapKey='',geometryIndex=null,geometryHeaders=null,geometryPoints=null,background=false;
 const fieldCache=CrateBuffFieldCache.create();
-const equalBytes=(a,b)=>!!a&&!!b&&a.length===b.length&&a.every((v,i)=>v===b[i]);
+let policyKey='',openingKey='',openingModel=null;
+const equalBytes=(a,b)=>{if(!a||!b||a.length!==b.length)return false;if(a===b)return true;for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;return true;};
 let interactionPaused=false;const interactionWaiters=new Set();
 const waitForInteraction=async()=>{while(interactionPaused)await new Promise(resolve=>interactionWaiters.add(resolve));};
 function releaseInteraction(){for(const resolve of interactionWaiters)resolve();interactionWaiters.clear();}
@@ -17,11 +18,28 @@ self.onmessage=async({data:request})=>{
   await waitForInteraction();if(ticket!==revision)return;
   const next=request.update?CrateBuffSource.apply(source,request.update):request.data;
   if(request.update&&!next){self.postMessage({id:request.id,needSource:true});return;}
-  let same=!!model;
-  if(next){same=model&&numericMapKey===request.mapKey&&(source.probability.attemptLimit||1000)===(next.probability.attemptLimit||1000)&&equalBytes(source.metadata.size,next.metadata.size)&&(source.packed.grid===next.packed.grid||equalBytes(source.packed.grid,next.packed.grid))&&(source.packed.statuses===next.packed.statuses||equalBytes(source.packed.statuses,next.packed.statuses));source=next;self.postMessage({sourceReady:true,sourceId:source.id});}
-  if(source&&!same){model=null;numericKey++;numericMapKey=request.mapKey;fieldCache.clear();kernelPool?.close();kernelPool=null;const iterator=CrateBuffExpectation.prepare(source);let part;do{const at=performance.now();do{part=iterator.next();}while(!part.done&&performance.now()-at<(background?2:4));if(!part.done){await turn();if(ticket!==revision){iterator.return();return;}}}while(!part.done);if(ticket!==revision)return;model=part.value;}
+  if(next){source=next;self.postMessage({sourceReady:true,sourceId:source.id});}
+  const multiplierBasis=request.multiplierBasis||'relative';
+  if(source&&source.multiplierBasis!==multiplierBasis)source={...source,multiplierBasis};
+  // sourceReady acknowledges transport. A superseded preparation may never have
+  // published that source's numeric model, even if the next request sends no data.
+  const prior=model?.data;
+  const same=prior&&source&&numericMapKey===request.mapKey&&prior.multiplierBasis===multiplierBasis&&
+   (source===prior||(prior.probability.attemptLimit||1000)===(source.probability.attemptLimit||1000)&&
+    equalBytes(prior.metadata.size,source.metadata.size)&&equalBytes(model.grid,source.packed.grid)&&equalBytes(model.statuses,source.packed.statuses)&&
+    prior.probability.exact.denominator===source.probability.exact.denominator&&
+    prior.probability.exact.coefficients.length===source.probability.exact.coefficients.length&&
+    prior.probability.exact.coefficients.every((c,i)=>{const d=source.probability.exact.coefficients[i];return c.n===d.n&&c.r===d.r&&c.numerator===d.numerator;}));
+  if(source&&!same){const previous=numericMapKey===request.mapKey&&model?.data.multiplierBasis===multiplierBasis?model:null;numericKey++;fieldCache.clear();kernelPool?.close();kernelPool=null;const iterator=previous?CrateBuffExpectation.update(previous,source):CrateBuffExpectation.prepare(source);let part;do{const at=performance.now();do{part=iterator.next();}while(!part.done&&performance.now()-at<(background?2:4));if(!part.done){await turn();if(ticket!==revision){iterator.return();return;}}}while(!part.done);if(ticket!==revision)return;model=part.value;numericMapKey=request.mapKey;}
   else if(model)model.data=source;
   if(!model)throw Error('Buff expectation source is not ready');
+  const policy=request.policy||'regular',nextPolicy=JSON.stringify([policy,multiplierBasis,request.opening,request.sameSurface]);
+  if(nextPolicy!==policyKey){fieldCache.clear();field=null;paintRequest=null;paintRevision++;policyKey=nextPolicy;}
+  if(policy!=='regular'){
+   const key=source.id+'|'+JSON.stringify(request.opening);
+   if(openingKey!==key){openingModel=CrateOpeningProbability.fromNative(model,request.opening);openingKey=key;}
+  }
+  model.diagnostics.probabilityPolicy=policy;
   if(geometryPoints!==source.geometry.points||geometryHeaders?.length!==source.geometry.headers.length){geometryHeaders=source.geometry.headers;geometryPoints=source.geometry.points;geometryIndex=new Int32Array(262144).fill(-1);for(let i=0;i<geometryHeaders.length;i+=6)geometryIndex[geometryHeaders[i]]=i;}
   const cached=fieldCache.get(request.radius);
   if(cached){const previous=field?.mapKey===request.mapKey?field.bounds:null,b={...cached.bounds};if(previous){b.left=Math.min(b.left,previous.left);b.top=Math.min(b.top,previous.top);b.right=Math.max(b.right,previous.right);b.bottom=Math.max(b.bottom,previous.bottom);}
@@ -34,14 +52,23 @@ self.onmessage=async({data:request})=>{
   if(keep&&previous.bounds){b.left=Math.min(b.left,previous.bounds.left);b.right=Math.max(b.right,previous.bounds.right);b.top=Math.min(b.top,previous.bounds.top);b.bottom=Math.max(b.bottom,previous.bounds.bottom);}resultField.bounds=b;
   for(let pass=0;pass<2;pass++)for(let y=b.top;y<=b.bottom;y++)for(let x=b.left;x<=b.right;x++)if(inside(x,y)===(pass===0))ids.push(y*512+x);
   let batch=[],values=[],at=performance.now(),sliceAt=at,maximum=0,completed=0;
-  const memoryGiB=navigator.deviceMemory||4,parallel=model.N>=10000&&model.diagnostics.retryCandidates>=2048&&(navigator.hardwareConcurrency||2)>=4&&memoryGiB>=4&&typeof Worker!=='undefined';
+  const memoryGiB=navigator.deviceMemory||4,parallel=policy==='regular'&&model.N>=10000&&model.diagnostics.retryCandidates>=2048&&(navigator.hardwareConcurrency||2)>=4&&memoryGiB>=4&&typeof Worker!=='undefined';
   if(!parallel){kernelPool?.close();kernelPool=null;}
-  function accept(id,value){resultField.values[id]=value;if(value>0){resultField.positive.add(id);maximum=Math.max(maximum,value);}else resultField.positive.delete(id);batch.push(id);values.push(value);completed++;}
+  function accept(id,value){resultField.values[id]=value;if(value!==0){resultField.positive.add(id);maximum=Math.max(maximum,Math.abs(value));}else resultField.positive.delete(id);batch.push(id);values.push(value);completed++;}
   function publish(done=false){if(!batch.length&&!done)return;const keys=Uint32Array.from(batch),numbers=Float64Array.from(values);self.postMessage({id:request.id,keys,numbers,maximum,bounds:b,progress:completed/ids.length,done,ms:performance.now()-started,diagnostics:{...model.diagnostics,prepareMs,computeMs:performance.now()-computeAt,fieldCacheHit:false,fieldCache:fieldCache.status,kernelPool:kernelPool?.status}},[keys.buffer,numbers.buffer]);batch=[];values=[];at=performance.now();}
   const jobs=new Map();
   for(let i=0;i<ids.length;i++){
-   const id=ids[i];if(!parallel)accept(id,CrateBuffExpectation.value(model,id&511,id>>>9,r));else{
-    const s=CrateBuffExpectation.scenario(model,id&511,id>>>9,r);
+   const id=ids[i],terrain=request.sameSurface?(model.grid[id]&8?'water':'land'):'all';if(policy!=='regular'){
+    const O=CrateOpeningProbability,config=request.opening,x=id&511,y=id>>>9,box={x,y,r,exclude:id,water:request.sameSurface?terrain==='water':null},base=openingModel;
+    const hypothetical=base.base.grid[id]&3?O.change(base,id,base.base.grid[id]&~3):base;
+    const iterator=O.mean(hypothetical,1,{box});let part;
+    do{part=iterator.next();if(!part.done&&performance.now()-sliceAt>=4){await turn();if(ticket!==revision){iterator.return();return;}sliceAt=performance.now();}}while(!part.done);
+    const baseline=multiplierBasis==='absolute'?1/model.N:config.baselineProbability??source.probability.baselineProbability??1/model.N;
+    let value=baseline>0?part.value.values/baseline/CrateBuffReference.baseline(r):0;
+    if(policy==='difference')value-=CrateBuffExpectation.value(model,x,y,r,terrain);
+    accept(id,CrateProbabilityDisplay.round(value));model.diagnostics.openingEstimated=!!model.diagnostics.openingEstimated||part.value.estimated;
+   }else if(!parallel)accept(id,CrateBuffExpectation.value(model,id&511,id>>>9,r,terrain));else{
+    const s=CrateBuffExpectation.scenario(model,id&511,id>>>9,r,terrain);
     if(typeof s==='number')accept(id,s);else if(!s.window)accept(id,CrateBuffExpectation.complete(model,s));else{const cached=CrateBuffExpectation.cachedKernel(model,s.sig,s.requested);
      if(cached)accept(id,CrateBuffExpectation.complete(model,s,cached));else{let job=jobs.get(s.sig);if(!job){job={sig:s.sig,delta:s.delta,requested:model.kernels.get(s.sig)?.requested||0,scenarios:[]};jobs.set(s.sig,job);}job.requested|=s.requested;job.scenarios.push([id,s]);}
     }
@@ -52,20 +79,23 @@ self.onmessage=async({data:request})=>{
    const threads=Math.min(background?2:4,Math.floor(memoryGiB/2),Math.max(1,(navigator.hardwareConcurrency||4)-2));
    if(kernelPool&&kernelPool.status.threads!==threads){kernelPool.close();kernelPool=null;}
    if(!kernelPool)kernelPool=CrateBuffKernelPool.create({threads,wait:waitForInteraction});
-   try{await kernelPool.run([...jobs.values()],{terminal:[...model.terminal],N:model.N,limit:model.data.probability.attemptLimit||1000},numericKey,async results=>{if(ticket!==revision)return;for(const result of results)finish(result);if(performance.now()-at>=60)publish();});}
+   try{await kernelPool.run([...jobs.values()],{terminal:[...model.terminal],multiplierBasis,N:model.N,limit:model.data.probability.attemptLimit||1000},numericKey,async results=>{if(ticket!==revision)return;for(const result of results)finish(result);if(performance.now()-at>=60)publish();});}
    catch(error){if(ticket!==revision)return;kernelPool.close();kernelPool=null;for(const job of jobs.values())if(!job.done){const values=CrateBuffExpectation.calculateKernel(model,job.delta,job.requested);finish({key:job.sig,values,requested:values.requested});if(performance.now()-at>=60)publish();await turn();if(ticket!==revision)return;}}
   }
   if(ticket===revision){fieldCache.put(request.radius,{values:resultField.values,positive:resultField.positive,bounds:{...b},maximum});publish(true);}
  }catch(error){if(ticket===revision)self.postMessage({id:request.id,error:error.message});}
 };
-async function paintLatest(){painting=true;
- try{while(paintRequest){await waitForInteraction();const request=paintRequest;if(!request)break;paintRequest=null;const ticket=paintRevision,current=field;if(!current||request.id!==current.id)continue;
-  const {plan,options,maximum,origin}=request,opacityAt=CrateProbability.opacityCurve(maximum,options.paletteColors),canvas=new OffscreenCanvas(plan.width,plan.height),ctx=canvas.getContext('2d'),colors=new Map(),ids=options.zeroLayer?Array.from({length:request.coordinateMax**2},(_,i)=>(Math.floor(i/request.coordinateMax)+1)*512+i%request.coordinateMax+1):[...current.positive],numbers=current.values.slice();let cpu=0,at=performance.now();
+async function paintLatest(){painting=true;let request;
+ try{while(paintRequest){await waitForInteraction();request=paintRequest;if(!request)break;paintRequest=null;const ticket=paintRevision,current=field;if(!current||request.id!==current.id)continue;
+  const {plan,options,maximum,origin,coordinateMax}=request,opacityAt=CrateProbability.opacityCurve(maximum,options.paletteColors),canvas=new OffscreenCanvas(plan.width,plan.height),ctx=canvas.getContext('2d'),colors=new Map(),numbers=current.values.slice();let cpu=0,at=performance.now();
+  const includeZero=options.zeroLayer&&!(options.threshold>0);
+  const ids=includeZero?null:[...current.positive],count=includeZero?coordinateMax**2:ids.length;
   ctx.scale(plan.ratio*plan.scale,plan.ratio*plan.scale);ctx.translate(-plan.worldX,-plan.worldY);
   const {headers,points}=current.geometry,left=plan.worldX-40,top=plan.worldY-40,right=plan.worldX+plan.width/plan.ratio/plan.scale+40,bottom=plan.worldY+plan.height/plan.ratio/plan.scale+40;
-  for(let i=0;i<ids.length;i++){
-   const id=ids[i],value=numbers[id],base=CrateBuffReference.isBaseline(value),index=current.index[id],x=index<0?origin[0]+30*((id&511)-(id>>>9)):headers[index+1],y=index<0?origin[1]+15*((id&511)+(id>>>9)):headers[index+2],land=index<0?-1:headers[index+3];
-   if(x>=left&&x<=right&&y>=top&&y<=bottom&&value>=(options.threshold||0)&&(options.filter==='all'||(options.filter==='water'?land===2:land!==2))&&(options.baselineLayer!==false||!base)){
+  for(let i=0;i<count;i++){
+   const id=ids?ids[i]:(Math.floor(i/coordinateMax)+1)*512+i%coordinateMax+1;
+   const value=numbers[id],base=!options.difference&&CrateBuffReference.isBaseline(value,options.rawBaseMultiplier,options.roundedMultipliers),index=current.index[id],x=index<0?origin[0]+30*((id&511)-(id>>>9)):headers[index+1],y=index<0?origin[1]+15*((id&511)+(id>>>9)):headers[index+2],land=index<0?-1:headers[index+3];
+   if(x>=left&&x<=right&&y>=top&&y<=bottom&&CrateBuffReference.displayed(value,options.roundedMultipliers)>=(options.threshold||0)&&(options.filter==='all'||(options.filter==='water'?land===2:land!==2))&&(options.baselineLayer!==false||!base)){
     const token=Math.round(value*10000);if(!colors.has(token))colors.set(token,CrateBuffReference.color(value,options.palette,maximum,options.paletteColors));ctx.fillStyle=colors.get(token);const alpha=Math.max(0,Math.min(1,1-options.opacity/100))*opacityAt(value);ctx.globalAlpha=options.opaqueLayers?1:CrateProbabilityDisplay.alpha(alpha,base,options.paletteColors?.baselineFactor);ctx.beginPath();
     if(index<0){ctx.moveTo(x,y-15);ctx.lineTo(x+30,y);ctx.lineTo(x,y+15);ctx.lineTo(x-30,y);ctx.closePath();}
     else for(let p=headers[index+4];p<headers[index+5];){const n=points[p++];for(let j=0;j<n;j++){const dx=points[p++],dy=points[p++];ctx[j?'lineTo':'moveTo'](x+dx,y+dy);}ctx.closePath();}
@@ -75,5 +105,5 @@ async function paintLatest(){painting=true;
   }
   cpu+=performance.now()-at;if(ticket!==paintRevision||current!==field)continue;
   const image=canvas.transferToImageBitmap();self.postMessage({paint:true,id:request.id,requestId:request.requestId,stamp:request.stamp,plan,image,ms:cpu},[image]);
- }}catch(error){self.postMessage({paint:true,error:error.message});}finally{painting=false;if(paintRequest)paintLatest();}
+ }}catch(error){self.postMessage({paint:true,id:request.id,requestId:request.requestId,error:error.message});}finally{painting=false;if(paintRequest)paintLatest();}
 }

@@ -50,6 +50,7 @@ class TerrainChecks(unittest.TestCase):
         from realmap_bridges import initialize,sprite_frame
         from realmap_resources import resources
         res=resources('yr');theater=res.theater('URBAN');theater['effectiveRules']=res.rules
+        theater['mapLighting']={}
         for name,index,frame in [('BRIDGE1',24,0),('BRIDGE2',25,9),('BRIDGEB1',237,0),('BRIDGEB2',238,9)]:
             lookup={(x,y):dict(x=x,y=y,level=0,slope=0,overlay=255,overlayName=None,overlayData=0)
                     for x in range(16,25) for y in range(16,25)}

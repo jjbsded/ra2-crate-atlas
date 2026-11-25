@@ -48,6 +48,18 @@ async function main(){
   const kept=await fallback('/old/result.json');assert.equal(kept.data.metadata.recoveryError,'source unavailable');assert(kept.data.metadata.loadIssues[0].message.includes('source unavailable'));assert(kept.im);
  }
  console.log('PASS: legacy preview/risk recovery and retaining readable artwork when recovery fails.');
+ const lightingUpgrades=[];
+ const lightingReader=createReader({Image:class{decode(){return Promise.resolve();}},readJSON:async url=>({
+  ...data,metadata:{useMapLighting:url!=='/old-reference/result.json'},
+  rendering:{...data.rendering,version:url==='/new-reference/result.json'?38:url==='/old-reference/result.json'?34:url==='/old-walls/result.json'?36:37,
+   objects:url==='/old-walls/result.json'?{categories:{STRUCTURES:1}}:url==='/old-sprites/result.json'?{warnings:['缺少贴图 gtrefnl4.shp/gtrefnl4.shp']}:undefined}
+ }),upgrade:async(url,options)=>{lightingUpgrades.push([url,options.lightingOnly,options.useMapLighting]);return '/new-reference/result.json';}});
+ assert.equal((await lightingReader('/old-reference/result.json')).url,'/new-reference/result.json');
+ assert.equal((await lightingReader('/map-lighting/result.json')).url,'/map-lighting/result.json');
+ assert.equal((await lightingReader('/old-walls/result.json')).url,'/new-reference/result.json');
+ assert.equal((await lightingReader('/old-sprites/result.json')).url,'/new-reference/result.json');
+ assert.deepEqual(lightingUpgrades,[['/old-reference/result.json',true,false],['/old-walls/result.json',true,true],['/old-sprites/result.json',true,true]]);
+ console.log('PASS: earlier artwork is refreshed with the original lighting setting.');
  for(const broken of ['objects','ground','both']){
   const fallback={width:100,height:100,draw(){}},reader=createReader({readJSON:async()=>data,Image:class{decode(){return broken==='both'||this.src.includes(broken)?Promise.reject(Error('missing '+broken)):Promise.resolve();}},fallbackArtwork:()=>fallback});
   const recovered=await reader('/output/art/result.json');assert(recovered.im);assert.equal(recovered.data.metadata.loadIssues.length,broken==='both'?2:1);assert.equal(data.metadata.loadIssues,undefined);
@@ -70,6 +82,9 @@ async function main(){
  await assert.rejects(API.waitForMapJob({id:'job'},{request:async()=>({error:'failed'})}),/failed/);
  const abort=new AbortController();abort.abort();
  await assert.rejects(API.waitForMapJob({id:'job'},{signal:abort.signal}),{name:'AbortError'});
+ await assert.rejects(API.waitForMapJob({url:'/old'},{signal:abort.signal}),{name:'AbortError'});
+ const replaced=new AbortController();
+ await assert.rejects(API.waitForMapJob({id:'old'},{signal:replaced.signal,request:async()=>({done:true,url:'/old'}),onProgress:async()=>{await settle();replaced.abort();}}),{name:'AbortError'});
  console.log('PASS: source retry, shared job polling, malformed completion, failure, and cancellation.');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

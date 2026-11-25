@@ -94,7 +94,8 @@ def verify_render_cache():
     identity = images.key(raw, 'yr', True, paths)
     assert identity and identity != images.key(raw, 'yr', False, paths)
     assert images.key(raw, 'directory', True, paths) is None
-    assert images.key(raw+b'\n;modified', 'yr', True, paths) is None
+    changed = images.key(raw+b'\n;modified', 'yr', True, paths)
+    assert changed is not None and changed != identity
     assert images.key(raw, 'yr', True, ('untrusted.mix',)) is None
     with tempfile.TemporaryDirectory(dir=QA) as temp:
         base = Path(temp); source = base/'source'; source.mkdir()

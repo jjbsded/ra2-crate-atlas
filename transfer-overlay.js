@@ -5,7 +5,6 @@
  'use strict';
  const occupancy=typeof module!=='undefined'?require('./occupancy-overlay.js'):root.CrateOccupancyOverlay;
  const transfers=typeof module!=='undefined'?require('./transfer-origins.js'):root.CrateTransferOrigins;
- const probability=typeof module!=='undefined'?require('./probability-display.js'):root.CrateProbabilityDisplay;
  const artwork=typeof module!=='undefined'?require('./map-artwork.js'):root.CrateMapArtwork;
  const columns=typeof module!=='undefined'?require('./transfer-columns.js'):root.CrateTransferColumns;
  const selection=typeof module!=='undefined'?require('./selection-probability.js'):root.CrateSelectionProbability;
@@ -17,7 +16,7 @@
    if(prepared?.incoming===incoming&&prepared.data===state.data)return prepared;
    raster?.clear();stamp=null;
    const cached=indices.get(incoming);if(cached?.data===state.data){prepared=cached;return cached;}
-   const entries=incoming.sources.map((s,order)=>{const c=sourceCell(s,state),rings=surface(c);return {s,c,rings,order,label:probability.percent(s.transferProbability),color:transfers.style(s.strength),hidden:outlineParts(s.cell||c).hidden};});
+   const entries=incoming.sources.map((s,order)=>{const c=sourceCell(s,state),rings=surface(c);return {s,c,rings,order,label:transfers.percent(s.transferProbability,incoming.policy==='difference'),color:transfers.style(s.strength),hidden:outlineParts(s.cell||c).hidden};});
    const buckets=new Map(),size=256;
    for(const e of entries){
     const points=e.rings.flat(),xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);

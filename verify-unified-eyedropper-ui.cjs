@@ -16,12 +16,12 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||'http://127
    return fixtures;
   }};
  `;
-  assert(body.includes('  return {load,beforeLoad:'));await route.fulfill({response,body:body.replace('  return {load,beforeLoad:',hook+'  return {load,beforeLoad:')});
+  assert(body.includes('  return {*warmup(target)'));await route.fulfill({response,body:body.replace('  return {*warmup(target)',hook+'  return {*warmup(target)')});
  });
  await p.goto(base+(toy?'index.html':'maps.html?result='+(process.env.SIM_RESULT||'/output/map-22309489b5d3/result.json')));
  const ready=()=>p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});await ready();
  if(toy){await p.locator('#mapFile').setInputFiles('D:/SteamLibrary/steamapps/common/Command & Conquer Red Alert II/SAVE537E-20261104-155756-719000.map');await p.waitForFunction(()=>CrateMapViewer.state.data.metadata.filename==='SAVE537E-20261104-155756-719000.map'&&!CrateMapViewer.state.busy,null,{timeout:120000});}
- await p.locator('#minimap').uncheck();await p.locator('#map').scrollIntoViewIfNeeded();
+ await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});await p.locator('#map').scrollIntoViewIfNeeded();
  assert.equal(await p.locator('#regionTitleTuning').count(),0);assert.equal(await p.evaluate(()=>typeof CrateRegionTitleControls),'object');
  assert.deepEqual(await p.evaluate(()=>{const{maxSpeed,acceleration}=CrateRegionLabelLayout.defaults;return{maxSpeed,acceleration};}),{maxSpeed:8000,acceleration:20000});
  const fixtures=await p.evaluate(()=>pickerRegions.setup()),assigned=fixtures.find(f=>f.name==='assigned'),empty=fixtures.find(f=>f.name==='empty'),placed=fixtures.find(f=>f.name==='placed');
@@ -30,8 +30,8 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||'http://127
  const mode=async key=>{await neutral();await p.keyboard.press(key);await p.waitForFunction(mode=>CrateMapViewer.state.editMode===mode,key==='1'?'place':key==='3'?'region':null);if(key==='1')await p.waitForFunction(()=>CrateMapViewer.simulation.active);};
  const move=async fixture=>{await p.locator('#map').scrollIntoViewIfNeeded();const point=await p.evaluate(({x,y})=>{const v=CrateMapViewer,c=v.state.lookup.get(x+','+y),a=v.area,s=v.state;s.scale=1.2;s.x=a.x+a.w/2-c.px*s.scale;s.y=a.y+a.h/2-c.py*s.scale;v.draw();const b=document.getElementById('map').getBoundingClientRect(),k=b.width/v.viewport.width;return [b.x+(a.x+a.w/2)*k,b.y+(a.y+a.h/2)*k];},fixture.cell);await p.mouse.move(...point);return point;};
  for(const [key,id,expected]of [['1','simulationPanel','place'],['2','viewToolbar',null],['3','regionToolbar','region']]){await mode(key);assert.equal((await state()).mode,expected);const mark=p.locator('#'+id+' .mode-shortcut');assert.equal(await mark.innerText(),key);const position=await mark.evaluate(e=>{const a=e.getBoundingClientRect(),b=e.parentElement.getBoundingClientRect();return {right:b.right-a.right,bottom:b.bottom-a.bottom};});assert(position.right<=8&&position.bottom<=5);}
- await mode('2');await p.locator('#gotoX').focus();await p.keyboard.press('1');assert.equal((await state()).mode,null,'Typing a number must not switch modes');await neutral();
- await move(empty);await p.keyboard.down('Control');assert(await p.locator('#simulationCursorMode').isVisible());await p.locator('#gotoX').focus();await p.keyboard.up('Control');assert(await p.locator('#simulationCursorMode').isHidden(),'Releasing Ctrl over an input must end the temporary picker');await neutral();
+ await mode('2');await p.locator('#threshold').focus();await p.keyboard.press('1');assert.equal((await state()).mode,null,'Typing a number must not switch modes');await neutral();
+ await move(empty);await p.keyboard.down('Control');assert(await p.locator('#simulationCursorMode').isVisible());await p.locator('#threshold').focus();await p.keyboard.up('Control');assert(await p.locator('#simulationCursorMode').isHidden(),'Releasing Ctrl over an input must end the temporary picker');await neutral();
  const before=await state(),networkBefore=requests.length;
  // A genuine object match has priority in every mode, including View.
  const objects=fixtures.filter(f=>f.type);assert(objects.some(f=>f.type==='MTNK'));assert(objects.length>=4,JSON.stringify(fixtures));

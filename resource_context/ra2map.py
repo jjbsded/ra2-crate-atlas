@@ -56,7 +56,7 @@ class Entry:
 
 
 class Document:
-    def __init__(self, raw: bytes, encoding: str | None = None):
+    def __init__(self, raw: bytes, encoding: str | None = None, *, resource_headers=False):
         if b"\x00" in raw:
             raise ValueError("Binary or UTF-16 input; use an extracted, single-byte/UTF-8 INI map.")
         self.raw = raw
@@ -80,6 +80,7 @@ class Document:
         self.entries: list[Entry] = []
         self.sections: list[tuple[str, int]] = []
         self.unparsed: list[int] = []
+        self.header_suffixes = []
         current = ""
         for i, line in enumerate(self.lines):
             body = line.rstrip("\r\n")
@@ -87,6 +88,10 @@ class Document:
             if not body.strip() or body.lstrip().startswith((";", "#")):
                 continue
             match = SECTION.fullmatch(body)
+            if not match and resource_headers:
+                match = re.match(r'^\s*\[([^\]\r\n]+)\]', body)
+                if match:
+                    self.header_suffixes.append({'line': i+1, 'text': body[match.end():].strip()})
             if match:
                 current = match[1].strip()
                 self.sections.append((current, i))

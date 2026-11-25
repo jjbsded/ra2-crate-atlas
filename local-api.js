@@ -29,17 +29,42 @@
   });
  }
  async function waitForMapJob(job,{request=json,wait=pause,onProgress,signal,pollInterval=700}={}){
+  signal?.throwIfAborted();
   if(job.url)return job.url;
   if(!job.id)throw Error(_t('分析任务缺少编号，请重新分析地图'));
   for(;;){
    signal?.throwIfAborted();
    const status=await request('/api/maps/job/'+job.id,{signal});
+   signal?.throwIfAborted();
    if(status.error)throw Error(status.error);
    await onProgress?.(status);
+   signal?.throwIfAborted();
    if(status.superseded)throw new DOMException('Superseded','AbortError');
    if(status.done){if(!status.url)throw Error(_t('分析已结束，但结果记录缺失，请重新分析地图'));return status.url;}
    await wait(status.probabilityReady?Math.max(200,pollInterval):pollInterval,signal);
   }
  }
- const api={json,waitForMapJob};root.CrateLocalAPI=api;if(typeof module!=='undefined')module.exports=api;
+ function retainViewer(getUrls){
+  const client=root.crypto.randomUUID();
+  let sequence=0,last='',loading=null;
+  const endpoint='/api/maps/retain';
+  function send(urls,force=false){
+   urls=[...new Set(urls.filter(url=>typeof url==='string'&&/^\/output\/map-[a-f0-9]{12}\/result\.json$/.test(url)))];
+   const key=urls.join('|');
+   if(!force&&last===key)return;
+   last=key;
+   const body=JSON.stringify({client,sequence:++sequence,urls});
+   if(!urls.length&&root.navigator.sendBeacon?.(endpoint,body))return;
+   root.fetch(endpoint,{method:'POST',body,keepalive:true}).catch(()=>{last='';});
+  }
+  const update=(force=false)=>send([...getUrls(),loading?.url],force);
+  root.setInterval(()=>{if(last)update(true);},60000);
+  root.addEventListener('pagehide',event=>{if(!event.persisted&&last)send([]);});
+  root.addEventListener('pageshow',()=>update(true));
+  return url=>{
+   const ticket={url};loading=ticket;update();
+   return ()=>{if(loading===ticket)loading=null;update();};
+  };
+ }
+ const api={json,waitForMapJob,retainViewer};root.CrateLocalAPI=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

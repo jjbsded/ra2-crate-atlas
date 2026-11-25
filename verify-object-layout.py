@@ -144,7 +144,7 @@ class ObjectLayoutTests(unittest.TestCase):
         p = ObjectPainter(resources, theater, self.folder).parts(building)[0]
         ox, oy = output['origin']
         with Image.open(self.folder/output['objectImage']) as image:
-            self.assertEqual(image.getpixel((ox, oy+600+30)), p['image'].getpixel((60,165))[:3])
+            self.assertEqual(image.convert('RGB').getpixel((ox, oy+600+30)), p['image'].getpixel((60,165))[:3])
 
 
 if __name__ == '__main__':

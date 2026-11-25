@@ -27,8 +27,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   const began=Date.now();await page.locator('#regionAutoRun').click();await page.waitForFunction(n=>JSON.parse(localStorage.getItem('crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256)||'null')?.appliedTeams[n]==='A',starts[0].number,{timeout:120000});
   const elapsed=Date.now()-began,after=await read(),team=after.regions.find(r=>r.generatedName?.team==='A');assert.ok(team?.cells.length);assert.ok(!after.regions.some(r=>r.generatedName?.kind==='player'&&r.generatedName.number===starts[2].number));
   const keys=after.regions.flatMap(r=>r.cells);assert.equal(new Set(keys).size,keys.length);
-  await page.locator('#regionUndo').click();await page.waitForTimeout(400);assert.deepEqual((await read()).appliedTeams,{});assert.deepEqual((await read()).regions,pending.regions);
-  await page.locator('#regionRedo').click();await page.waitForTimeout(400);assert.deepEqual((await read()).regions,after.regions);
+  await page.locator('#editUndo').click();await page.waitForTimeout(400);assert.deepEqual((await read()).appliedTeams,{});assert.deepEqual((await read()).regions,pending.regions);
+  await page.locator('#editRedo').click();await page.waitForTimeout(400);assert.deepEqual((await read()).regions,after.regions);
   await page.evaluate(()=>{document.getElementById('minimap').checked=true;qaPlayers=[];CrateMapViewer.draw();});
   const marks=await page.evaluate(()=>qaPlayers.find(p=>p.canvas==='map')?.styles);assert.equal(marks[starts[0].number].team,'A');assert.equal(marks[starts[0].number].color,marks[starts[1].number].color);assert.equal(marks[starts[2].number].empty,true);
   assert.ok(await page.evaluate(()=>qaPlayers.filter(p=>p.canvas==='map'&&p.styles).length>=2),'Map and minimap use the same team state');

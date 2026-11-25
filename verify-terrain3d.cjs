@@ -1,4 +1,14 @@
 const assert=require('node:assert/strict');
+{
+ const {relationOccluded}=require('./terrain3d.js'),H=1/Math.sqrt(6),cell=(x,y,level=0,corners=[0,0,0,0])=>({x,y,level,corners});
+ const lookup=new Map([['0,0',cell(0,0,4)]]),bounds=[-1,-2,1,2],center=[0,0];
+ assert.equal(relationOccluded({x:0,y:.1,z:-1},{x:0,y:.3,z:1},lookup,center,0,bounds,4*H),true);
+ assert.equal(relationOccluded({x:0,y:.1,z:1},{x:0,y:.3,z:1},lookup,center,0,bounds,4*H),false);
+ assert.equal(relationOccluded({x:0,y:3,z:-1},{x:0,y:.3,z:1},lookup,center,0,bounds,4*H),false);
+ const ramp=new Map([['0,0',cell(0,0,0,[0,1,1,0])]]);
+ assert.equal(relationOccluded({x:-.75,y:.05,z:0},{x:1,y:.1,z:0},ramp,center,0,[-1,-1,1,1],H),true);
+ console.log('PASS relation occlusion: behind/in front/above a high cell, bilinear ramp and zero ray axes');
+}
 const {height,decorationSurface,bridgeFold,viewHalfSize,relationships,riskCategory,description,probabilityCells}=require('./terrain3d.js');
 {
  const P=require('./probability.js'),D=require('./probability-display.js'),B=require('./buff-reference.js'),cells=[{x:1,y:1,land:0,terms:[[0,1]]},{x:2,y:1,land:2,terms:[]},{x:3,y:1,land:3,terms:[]}],lookup=new Map(cells.map(c=>[`${c.x},${c.y}`,c])),display=D.map({cells,probability:{exact:{denominator:'100',coefficients:[{n:1,r:0,numerator:'1'}]}}});

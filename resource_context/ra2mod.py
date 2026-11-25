@@ -122,7 +122,7 @@ class Slice:
 
 
 class Mix:
-    def __init__(self, source):
+    def __init__(self, source, *, allow_nonstandard=False):
         self.source = source
         raw = source.read(0, min(MAX_HEADER, source.size))
         if len(raw) < 6:
@@ -153,18 +153,31 @@ class Mix:
             if self.body > len(raw):
                 raise ValueError("Truncated MIX index")
             entries = [struct.unpack_from('<III', raw, start + 6 + i * 12) for i in range(count)]
-        if self.body + data_size > source.size:
+        if self.body + data_size > source.size and not allow_nonstandard:
             raise ValueError(f"MIX body exceeds file: {source.label}")
         if self.flags is not None and self.flags & 0x10000 and self.body + data_size + 20 > source.size:
             raise ValueError(f"Truncated MIX checksum trailer: {source.label}")
         self.entries = defaultdict(list)
+        self.rejected_entries = set()
+        self.warnings = []
+        physical_size = source.size-self.body-(20 if self.flags is not None and self.flags & 0x10000 else 0)
+        if physical_size < 0:
+            raise ValueError(f"MIX index exceeds file: {source.label}")
         for entry_id, offset, size in entries:
-            if offset + size > data_size:
+            if allow_nonstandard and offset + size > physical_size:
+                self.rejected_entries.add(entry_id)
+                continue
+            if offset + size > data_size and not allow_nonstandard:
                 raise ValueError(f"MIX entry exceeds body: {source.label}")
             self.entries[entry_id].append((offset, size))
+        if allow_nonstandard and (data_size != physical_size or self.rejected_entries):
+            self.warnings.append(dict(code='nonstandard-index', declaredBytes=data_size,
+                physicalBytes=physical_size, rejectedEntries=len(self.rejected_entries)))
         self.data_size = data_size
 
     def member(self, name):
+        if mix_id(name) in self.rejected_entries:
+            raise ValueError(f"MIX member points outside the file: {self.source.label}::{name}")
         matches = self.entries.get(mix_id(name), [])
         if len(matches) > 1:
             raise ValueError(f"Ambiguous duplicate MIX ID: {self.source.label}::{name}")
@@ -176,14 +189,27 @@ class Mix:
 
 
 class Resources:
-    def __init__(self, root, mounts):
+    def __init__(self, root, mounts, *, allow_nonstandard_mix=False,
+                 base_root=None, base_mounts=(), archive_only=False, base_mode='parent'):
         self.root = Path(root).resolve()
         if not self.root.is_dir():
             raise ValueError("Missing game root")
         self.mounts = []
         self.archive_info = {}
         self.cache = {}
+        self.requested_names = set()
         self.mix_cache = {}
+        self.allow_nonstandard_mix = allow_nonstandard_mix
+        self.archive_only = archive_only
+        self.base = None
+        if base_root is not None:
+            base_root = Path(base_root).resolve()
+            if base_mode not in ('parent', 'directory', 'builtin'):
+                raise ValueError('Unknown base resource mode')
+            if base_root == self.root or base_mode == 'parent' and base_root != self.root.parent:
+                raise ValueError("Shared game root must be the selected MOD's direct parent")
+            self.base = Resources(base_root, base_mounts, allow_nonstandard_mix=allow_nonstandard_mix,
+                                  archive_only=base_mode != 'directory')
         for mount in mounts:
             self.mounts.append(self.open_mount(mount))
 
@@ -191,11 +217,13 @@ class Resources:
         parts = mount.split('::')
         if len(parts) > 8:
             raise ValueError("Nested MIX depth exceeds 8")
+        if self.archive_only and '/' in parts[0].replace('\\', '/'):
+            raise ValueError("Shared archives must be files in the game root")
         p = local_path(self.root, parts[0])
         source = Slice(p, 0, p.stat().st_size, str(p.resolve()))
         for index in range(len(parts)):
             if source.label not in self.mix_cache:
-                self.mix_cache[source.label] = Mix(source)
+                self.mix_cache[source.label] = Mix(source, allow_nonstandard=self.allow_nonstandard_mix)
             mix = self.mix_cache[source.label]
             if index < len(parts) - 1:
                 source = mix.member(parts[index + 1])
@@ -206,14 +234,17 @@ class Resources:
     def candidates(self, name):
         name = relative_name(name)
         result = []
-        p = local_path(self.root, name)
-        if p.is_file():
-            result.append((Slice(p, 0, p.stat().st_size, str(p.resolve())), None))
+        if not self.archive_only:
+            p = local_path(self.root, name)
+            if p.is_file():
+                result.append((Slice(p, 0, p.stat().st_size, str(p.resolve())), None))
         if '/' not in name:
             for mix in self.mounts:
                 member = mix.member(name)
                 if member:
                     result.append((member, mix))
+        if self.base is not None:
+            result.extend(self.base.candidates(name))
         return result
 
     def describe(self, source, mix=None):
@@ -224,12 +255,15 @@ class Resources:
             if label not in self.archive_info:
                 self.archive_info[label] = {'source': label, 'sha256': mix.source.digest(),
                                             'bytes': mix.source.size, 'index_backend': mix.backend}
+                if mix.warnings:
+                    self.archive_info[label]['index_warnings'] = mix.warnings
             result['archive'] = self.archive_info[label]
             result['member_lookup'] = 'RA2 filename CRC32; archive IDs cannot prove the original spelling'
         return result
 
     def get(self, name, required=True):
         key = fold(relative_name(name))
+        self.requested_names.add(name)
         if key not in self.cache:
             candidates = self.candidates(name)
             if not candidates:
@@ -325,7 +359,7 @@ def parse_csf(raw):
 
 
 class Context:
-    def __init__(self, path, map_path=None):
+    def __init__(self, path, map_path=None, *, allow_terrain_map=False):
         # Directory discovery supplies an ephemeral context; no per-Mod profile
         # needs to be saved or shipped with the application.
         generated = isinstance(path, dict)
@@ -340,12 +374,18 @@ class Context:
             raise ValueError("Context requires explicit search_order and order_basis")
         if not all(isinstance(x, str) for x in cfg['search_order']):
             raise ValueError("search_order entries must be MIX paths")
+        if cfg.get('base_root') is not None and (not isinstance(cfg['base_root'], str) or
+                not isinstance(cfg.get('base_search_order'), list) or
+                not all(isinstance(x, str) for x in cfg['base_search_order'])):
+            raise ValueError("Shared game context requires base_root and base_search_order")
         root = Path(cfg['root'])
         if not root.is_absolute():
             if generated:
                 raise ValueError("Discovered game root must be absolute")
             root = path.resolve().parent / root
-        self.resources = Resources(root, cfg['search_order'])
+        self.resources = Resources(root, cfg['search_order'], allow_nonstandard_mix=cfg.get('allow_nonstandard_mix', False),
+                                   base_root=cfg.get('base_root'), base_mounts=cfg.get('base_search_order', ()),
+                                   base_mode=cfg.get('base_mode', 'parent'))
         pins = cfg.get('expected_sha256', {})
         if not isinstance(pins, dict):
             raise ValueError("expected_sha256 must be a path-to-hash object")
@@ -358,6 +398,8 @@ class Context:
         self.identity = {'path': None if generated else str(path.resolve()), 'sha256': sha(raw), 'root': str(root.resolve()),
                          'order_basis': cfg['order_basis'], 'search_order': cfg['search_order'],
                          'verified_fingerprints': pins}
+        if self.resources.base is not None:
+            self.identity.update(base_root=str(self.resources.base.root), base_search_order=cfg.get('base_search_order', []), base_mode=cfg.get('base_mode', 'parent'))
         self.sources, self.issues, self.layers = {}, [], defaultdict(list)
         self.documents = {}
         self.csf = []
@@ -365,12 +407,16 @@ class Context:
         self.map_source = None
         self.load_count = 0
         self.total_ini_bytes = 0
-        self.load('rules', cfg.get('rules', 'rulesmd.ini'))
+        rules = cfg.get('rules', 'rulesmd.ini')
+        for name in rules if isinstance(rules, list) else [rules]:
+            self.load('rules', name)
         if cfg.get('art'):
-            self.load('art', cfg['art'])
+            for name in cfg['art'] if isinstance(cfg['art'], list) else [cfg['art']]:
+                self.load('art', name)
         if map_path:
             doc = Document.read(map_path)
-            doc.require_map()
+            if not (allow_terrain_map and {'map', 'isomappack5'}.issubset(doc.names())):
+                doc.require_map()
             info = {'source': str(map_path.resolve()), 'sha256': sha(doc.raw), 'bytes': len(doc.raw),
                     'name': map_path.name, 'kind': 'map', 'selection': 'explicit map; launcher injection is not assumed'}
             self.map_doc, self.map_source = doc, info['source']
@@ -405,6 +451,9 @@ class Context:
         self.sources[source] = {**info, 'encoding': doc.encoding}
         self.layers[domain].append({'source': source, 'via': via})
         self.documents[source] = doc
+        for suffix in getattr(doc, 'header_suffixes', []):
+            code = 'unsupported-inheritance-or-list-syntax' if re.match(r':\s*\[', suffix['text']) else 'resource-section-suffix'
+            self.issues.append({'domain': domain, 'source': source, 'code': code, **suffix})
         if doc.unparsed:
             self.issues.append({'domain': domain, 'code': 'unparsed-lines', 'source': source, 'lines': doc.unparsed[:30],
                                 'examples': [{'line': n, 'text': doc.lines[n - 1].strip()[:300]} for n in doc.unparsed[:10]]})
@@ -426,7 +475,7 @@ class Context:
                 self.issues.append({'domain': domain, 'code': 'include-cycle', 'source': info['source'], 'stack': list(stack)})
                 return
             encoding = self.config.get('encodings', {}).get(name)
-            doc = Document(data, encoding)
+            doc = Document(data, encoding, resource_headers=self.config.get('resource_headers', False))
             self.add_doc(domain, doc, info, via)
             self.expand(domain, doc, info, [*stack, info['source']])
         except (ValueError, OSError) as exc:

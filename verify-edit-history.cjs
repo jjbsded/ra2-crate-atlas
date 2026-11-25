@@ -10,6 +10,12 @@ const assert=require('node:assert/strict'),{create}=require('./edit-history.js')
  edit('simulation','tank B');assert(!h.status.canRedo);await h.undo();assert.equal(notices.at(-1).label,'tank B');
  h.reset();edit('regions','1');edit('simulation','2');edit('regions','3');edit('regions','4');
  assert.equal(h.status.undoLabel,'4');await h.undo();await h.undo();await h.undo();assert(!h.status.canUndo,'Pruning a region snapshot preserves intervening simulation edits');
+ h.reset();edit('simulation','first');edit('simulation','second');await h.undo();
+ h.record('regions','opening partition',{initial:true});
+ assert.equal(h.status.redoLabel,'second');assert.equal(h.status.undoLabel,'first');
+ await h.undo();assert.equal(h.status.undoLabel,'opening partition');await h.undo();
+ await h.redo();await h.redo();await h.redo();
+ assert.deepEqual(notices.slice(-3).map(n=>n.label),['opening partition','first','second']);
  let release;const blocked=new Promise(r=>release=r),errors=[];
  const asynchronous=create({onError:e=>errors.push(e.message)});asynchronous.register('s',{undo:()=>blocked,redo:()=>false});asynchronous.record('s','async');
  const pending=asynchronous.undo();assert(asynchronous.status.busy);assert.equal(await asynchronous.undo(),false);

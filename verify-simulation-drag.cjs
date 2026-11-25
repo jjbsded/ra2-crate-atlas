@@ -10,7 +10,7 @@ const base=process.env.SIM_BASE,toy=process.env.SIM_EDITION==='toy',edition=toy?
  if(toy){await p.locator('#mapFile').setInputFiles(path.resolve('output/availability-20261104/user.map'));await p.waitForFunction(()=>CrateMapViewer.state.data.metadata.filename==='user.map'&&!CrateMapViewer.state.busy,null,{timeout:180000});}
  await p.locator('#simulationPlaceTab').click();await p.waitForFunction(()=>CrateMapViewer.simulation.model&&CrateMapViewer.simulation.previewReady,null,{timeout:60000});
  await p.locator('#simulationPlaceShape').selectOption('brush');
- await p.locator('#minimap').uncheck();await p.locator('#heatmap').uncheck();await p.locator('#values').uncheck();await p.locator('#map').scrollIntoViewIfNeeded();
+ await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});await p.locator('#heatmap').uncheck();await p.locator('#values').uncheck();await p.locator('#map').scrollIntoViewIfNeeded();
  const coords=await p.evaluate(()=>{const v=CrateMapViewer,m=v.simulation.model;let row;
   for(const c of m.source.cells){if(c.level!==0)continue;const points=Array.from({length:30},(_,i)=>[c.x+i,c.y]);if(points.every(([x,y])=>m.baseline.get(`${x},${y}`)?.level===0&&m.placement('MTNK',x,y).allowed)){row=points;break;}}
   if(!row)throw Error('No 30-cell test row');window.row=row;const middle=v.state.lookup.get(row[14].join(','));v.state.scale=1;v.state.x=v.area.x+v.area.w/2-middle.px;v.state.y=v.area.y+v.area.h/2-middle.py;v.draw();
@@ -27,13 +27,13 @@ const base=process.env.SIM_BASE,toy=process.env.SIM_EDITION==='toy',edition=toy?
  const start=Date.now();await p.mouse.up();await ready();const calculation=Date.now()-start;
  const measured=await p.evaluate(()=>{sampling=false;return {...metrics,cells:CrateMapViewer.state.cells.length,count:CrateMapViewer.simulation.model.plan.placements.length,occupied:row.every(p=>CrateMapViewer.state.lookup.get(p.join(',')).occupied)};});
  assert.equal(measured.jobs,1);assert(measured.occupied);assert.equal(measured.count,30);
- await p.locator('#simulationUndo').click();await ready();assert.equal(await p.evaluate(()=>CrateMapViewer.simulation.model.count),0);
- await p.locator('#simulationRedo').click();await ready();assert.equal(await p.evaluate(()=>CrateMapViewer.simulation.model.count),30);
+ await p.locator('#editUndo').click();await ready();assert.equal(await p.evaluate(()=>CrateMapViewer.simulation.model.count),0);
+ await p.locator('#editRedo').click();await ready();assert.equal(await p.evaluate(()=>CrateMapViewer.simulation.model.count),30);
  await p.locator('#canvasHost').screenshot({path:path.join(qa,edition+'-row-complete.png')});
  // Hold an old result, add another stroke, then release it. It must never
  // overwrite the newer plan and the queue must issue only one successor job.
  await p.evaluate(()=>{const provider=globalThis.CrateMapPlatform||CrateLocalAPI,method=globalThis.CrateMapPlatform?'simulate':'waitForMapJob',original=provider[method];window.gateReached=false;provider[method]=async function(...args){const result=await original.apply(this,args);provider[method]=original;gateReached=true;await new Promise(r=>window.releaseOldResult=r);return result;};});
- await p.locator('#recompute').click();await p.waitForFunction(()=>gateReached,null,{timeout:180000});await p.locator('#simulationUndo').click();await p.evaluate(()=>releaseOldResult());await ready();assert.equal(await p.evaluate(()=>CrateMapViewer.simulation.model.count),0);await p.locator('#simulationRedo').click();await ready();
+ await p.evaluate(()=>{void CrateMapViewer.simulation.recompute();});await p.waitForFunction(()=>gateReached,null,{timeout:180000});await p.locator('#editUndo').click();await p.evaluate(()=>releaseOldResult());await ready();assert.equal(await p.evaluate(()=>CrateMapViewer.simulation.model.count),0);await p.locator('#editRedo').click();await ready();
  // Ghost must also support a multi-cell military building at native scale.
  await p.locator('#simulationObject').selectOption({index:2});await p.mouse.move(coords[10].x,coords[10].y+70);await p.waitForTimeout(1800);await p.locator('#canvasHost').screenshot({path:path.join(qa,edition+'-building-ghost.png')});
  const previews=await p.evaluate(async toy=>{const m=CrateMapViewer.simulation.model,results=[];
@@ -41,7 +41,7 @@ const base=process.env.SIM_BASE,toy=process.env.SIM_EDITION==='toy',edition=toy?
  fs.writeFileSync(path.join(qa,edition+'-previews.json'),JSON.stringify(previews,null,2));
  // Switching maps invalidates background results before the new report loads.
  await p.evaluate(()=>{const provider=globalThis.CrateMapPlatform||CrateLocalAPI,method=globalThis.CrateMapPlatform?'simulate':'waitForMapJob',original=provider[method];window.gateReached=false;provider[method]=async function(...args){const result=await original.apply(this,args);provider[method]=original;gateReached=true;await new Promise(r=>window.releaseOldResult=r);return result;};});
- await p.locator('#recompute').click();await p.waitForFunction(()=>gateReached,null,{timeout:180000});
+ await p.evaluate(()=>{void CrateMapViewer.simulation.recompute();});await p.waitForFunction(()=>gateReached,null,{timeout:180000});
  await p.evaluate(async()=>{const url=new URL(location.href).searchParams.get('result');await CrateMapViewer.loadResult(url);releaseOldResult();});await p.waitForTimeout(600);await ready();assert.equal(await p.evaluate(()=>!!CrateMapViewer.simulation.model),true);assert.equal(await p.evaluate(()=>CrateMapViewer.simulation.model.count),0);
  assert.deepEqual(errors,[]);const percentile=(a,n)=>a.sort((x,y)=>x-y)[Math.min(a.length-1,Math.floor(a.length*n))];
  const result={status:'PASS',edition,cells:measured.cells,tanks:30,calculationJobs:measured.jobs,strokeAtomicUndo:true,staleResultRejected:true,placementP95Ms:percentile(measured.placements,.95),placementMaxMs:Math.max(...measured.placements),frameP95Ms:percentile(measured.frames,.95),backgroundCalculationMs:calculation};

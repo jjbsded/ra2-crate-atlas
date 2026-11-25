@@ -44,18 +44,22 @@
       if(data.error)request.reject(Error(data.error==='BROWSER_GZIP_UNAVAILABLE'?t('浏览器版本过旧，无法读取压缩地图，请使用新版浏览器。'):t('静态地图文件读取失败，请重试。')+' '+data.error));
       else request.resolve(data.value);
      };
-     worker.onerror=()=>{
-      workerUnavailable=true;worker?.terminate();worker=null;
+     const owner=worker;
+     const fallback=()=>{
+      if(worker!==owner)return;
+      workerUnavailable=true;owner.terminate();worker=null;
       for(const request of pending.values()){request.cleanup();direct(request.url,request.type,request.signal).then(request.resolve,request.reject);}
       pending.clear();
      };
+     owner.onerror=fallback;owner.addEventListener('messageerror',fallback);
     }catch{workerUnavailable=true;return direct(url,type,signal);}
    }
    return new Promise((resolve,reject)=>{
     const id=++sequence;
     const abort=()=>{pending.delete(id);worker?.postMessage({id,cancel:true});reject(signal.reason);};
     pending.set(id,{resolve,reject,url,type,signal,cleanup:()=>signal?.removeEventListener('abort',abort)});
-    signal?.addEventListener('abort',abort,{once:true});worker.postMessage({id,url,type});
+    signal?.addEventListener('abort',abort,{once:true});
+    try{worker.postMessage({id,url,type});}catch(error){pending.delete(id);signal?.removeEventListener('abort',abort);reject(error);}
    });
   }
   async function catalog(){
@@ -64,17 +68,21 @@
     const response=await fetch(address('catalog.json'+(version?'?v='+encodeURIComponent(version):'')),{cache:'force-cache'});
     if(!response.ok)throw Error(t('地图目录未能加载，请重试。'));
     const data=await response.json();
-    if(data.schemaVersion!==1||!data.precomputed||!data.maps?.length)throw Error(t('静态地图目录格式不正确。'));
+    if(data.schemaVersion!==1||!(data.precomputed||data.liveOfficial===1)||!data.maps?.length)throw Error(t('静态地图目录格式不正确。'));
     for(const entry of data.maps)for(const [version,variant]of Object.entries(entry.variants)){
+     if(variant.liveFrom)continue;
      for(const [layout,path]of Object.entries(variant.reports))reports.set(address(path),{entry,version,variant,layout});
     }
+    const entries=new Map(data.maps.map(e=>[e.id,e]));
+    for(const route of data.legacyReports||[]){const entry=entries.get(route.id),variant=entry?.variants[route.version];if(variant&&!variant.liveFrom&&!reports.has(address(route.path)))reports.set(address(route.path),{entry,version:route.version,variant,layout:route.layout});}
     return data;
    })().catch(error=>{catalogPromise=null;throw error;});
    return catalogPromise;
   }
   async function official(id,version,minerals=true){
-   const data=await catalog(),entry=data.maps.find(e=>e.id===id),variant=entry?.variants[version];
+   const data=await catalog(),entry=data.maps.find(e=>e.id===id||e.aliases?.includes(id)),variant=entry?.variants[version];
    if(!variant)throw Error(t('此地图版本不在当前预计算列表中。'));
+   if(variant.liveFrom)throw Error('This engine variant requires Toy local analysis');
    return variant.reports[minerals?'ore':'clear'];
   }
   async function initial(search){
@@ -90,9 +98,16 @@
    return current.variant.reports[enabled?'ore':'clear'];
   }
   function dispose(){worker?.terminate();worker=null;for(const request of pending.values()){request.cleanup();request.reject(Error('Disposed'));}pending.clear();}
+  async function readJSON(path,options){
+   const value=await load(path,'json',options),current=reports.get(address(path));
+   if(!current||!value.metadata)return value;
+   const {entry,version,variant}=current;
+   const officialMap={id:entry.id,name:entry.name,label:entry.label,mode:entry.mode,modeName:entry.modeName,modes:entry.modes,modeNames:entry.modeNames,menuVersions:entry.menuVersions,version,shared:entry.shared};
+   return {...value,metadata:{...value.metadata,officialMap,displayName:entry.label,crateGeneration:variant.crateGeneration||value.metadata.crateGeneration}};
+  }
   return {static:true,terrain3d:true,terrain3dPatch:(context,options)=>(context.data.rendering.original?root.CrateToyOriginal3D:root.CrateToyTerrain3D).patch(context.data,context.cell,options),preload:!(root.navigator?.connection?.saveData||root.matchMedia?.('(pointer: coarse)').matches),
-   catalog,official,initial,minerals,readJSON:(path,options)=>load(path,'json',options),readBinary:(path,options)=>load(path,'binary',options),readArtwork:(path,options)=>load(path,'artwork',options),dispose};
+   catalog,official,initial,minerals,readJSON,officialRoute:path=>reports.get(address(path)),readBinary:(path,options)=>load(path,'binary',options),readArtwork:(path,options)=>load(path,'artwork',options),dispose};
  }
  const api={create};if(typeof module!=='undefined')module.exports=api;
- else{root.CrateMapPlatform=create();root.addEventListener('pagehide',()=>root.CrateMapPlatform.dispose());}
+ else{root.CrateMapPlatform=create();root.addEventListener('pagehide',event=>{if(!event.persisted)root.CrateMapPlatform.dispose();});}
 })(typeof globalThis!=='undefined'?globalThis:this);

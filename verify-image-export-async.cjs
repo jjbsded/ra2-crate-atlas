@@ -17,6 +17,11 @@ async function compare(options){const a=createCanvas(plan.width,plan.height),b=c
  assert.deepEqual(actual,expected);assert.equal(JSON.stringify(data),before);const aa=a.getContext('2d').getImageData(0,0,a.width,a.height).data,bb=b.getContext('2d').getImageData(0,0,b.width,b.height).data;
  for(let i=0;i<aa.length;i++)assert.equal(bb[i],aa[i],'Pixel channel '+i+' objects='+options.objects+' alpha='+options.objectOpacity+' scene='+options.scene);}
 (async()=>{
+ const labelCanvas=createCanvas(plan.width,plan.height);
+ for(const values of [true,false]){
+  const result=await E.renderAsync(labelCanvas.getContext('2d'),source,display,{...settings,values,baselineValues:true},plan);
+  assert.equal(result.labels,values?1:0,'Full-map export must honor the multiplier checkbox');
+ }
  for(const objectOpacity of [0,.45,1])await compare({...settings,objectOpacity});
  await compare({...settings,objects:false});const completed=calls;
  for(const scene of ['off','units'])await compare({...settings,scene});assert.equal(calls,completed,'Hidden scenes do not allocate export workers');

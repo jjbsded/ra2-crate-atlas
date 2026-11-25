@@ -35,9 +35,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   for(const id of ['regionName','regionColor','regionDelete','regionClear','regionFocus'])assert.ok(await page.locator('#'+id).isDisabled());
   await page.locator('#regionOperation').selectOption('add');await clickCell(sample.a);
   let erased=await read();assert.ok(erased.regions.every(r=>!r.cells.includes(sample.ka)));assert.ok(erased.regions[1].cells.includes(sample.kb));
-  await page.locator('#regionUndo').click();await saved();assert.equal((await read()).regions.filter(r=>r.cells.includes(sample.ka)).length,2);
-  await page.locator('#regionRedo').click();await saved();assert.deepEqual((await read()).regions,erased.regions);
-  await page.locator('#regionUndo').click();await saved();await page.locator('#regionOperation').selectOption('remove');
+  await page.locator('#editUndo').click();await saved();assert.equal((await read()).regions.filter(r=>r.cells.includes(sample.ka)).length,2);
+  await page.locator('#editRedo').click();await saved();assert.deepEqual((await read()).regions,erased.regions);
+  await page.locator('#editUndo').click();await saved();await page.locator('#regionOperation').selectOption('remove');
   if(!mobile)await page.keyboard.down('Shift');await clickCell(sample.a);if(!mobile)await page.keyboard.up('Shift');
   assert.deepEqual((await read()).regions,erased.regions,'Empty erases all memberships even with Remove + Shift');
   await choose('r2');assert.ok(await page.locator('#regionName').isEnabled());

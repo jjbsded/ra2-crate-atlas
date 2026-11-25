@@ -1,26 +1,31 @@
 /* Presentation-only controls: retain existing numeric cells and preview canvases. */
 (function(root){
  'use strict';
- const t=root.CrateI18n?.t||((s)=>s),groups=['land','sea','all','tank','scorpion','hover'],fields=['total','average'];
+ const t=root.CrateI18n?.t||((s)=>s),groups=['land','sea','all','tank','hover','scorpion'],fields=['total','average'];
  const titles={preview:'定位',name:'名称 / 面积',land:'陆地',sea:'海洋',all:'海陆',tank:'灰熊buff',scorpion:'海蝎buff',hover:'气垫船buff',total:'总倍率',average:'平均倍率'};
  const columns=['preview','name',...groups.flatMap(g=>fields.map(f=>g+'.'+f))],storageKey='crate-atlas.region-table.v1';
  function normalize(value={}){
   const order=[...new Set((Array.isArray(value.order)?value.order:[]).filter(k=>columns.includes(k)))];
   order.push(...columns.filter(k=>!order.includes(k)));
-  const size=n=>Number.isFinite(n)?Math.max(25,Math.min(300,n)):100;
-  return {order,hidden:columns.filter(k=>Array.isArray(value.hidden)&&value.hidden.includes(k)),compact:value.compact===true,overviewWidth:size(value.overviewWidth),overviewHeight:size(value.overviewHeight),overviewLocked:value.overviewLocked!==false};
+  const size=n=>Number.isFinite(n)?Math.max(25,Math.min(300,n)):125;
+  const hidden=Array.isArray(value.hidden)?value.hidden:['preview',...groups.map(g=>g+'.average')];
+  return {order,hidden:columns.filter(k=>hidden.includes(k)),compact:value.compact!==false,overviewWidth:size(value.overviewWidth),overviewHeight:size(value.overviewHeight),overviewLocked:value.overviewLocked!==false};
  }
  function create({table,body,host,sort,ascending,onSort,onOverviewChanged}){
   if(!table||!body||!host)return null;
   let saved;try{saved=JSON.parse(root.localStorage?.getItem(storageKey)||'null');}catch{}
   const config=normalize(saved||{}),hidden=new Set(config.hidden),rowVersions=new WeakMap(),rowCells=new WeakMap();
   let revision=0,dragged=null,suppressClickUntil=0,numberFrame=null;
-  const checks=[],sortButtons=[];
+  const checks=[],sortButtons=[],headerColumns=new WeakMap();
   const controls=document.createElement('div');controls.className='region-table-controls';host.append(controls);
   function checkbox(text,keys,parent=controls){
    const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';
    const span=document.createElement('span');span.textContent=t(text);label.append(span,input);parent.append(label);
-   checks.push({input,keys});input.onchange=()=>{for(const key of keys){if(input.checked)hidden.delete(key);else hidden.add(key);}changed();};return {label,input};
+   checks.push({input,keys});input.onchange=()=>{
+    for(const key of keys){if(input.checked)hidden.delete(key);else hidden.add(key);}
+    changed();
+    if(keys.includes('preview'))onOverviewChanged?.();
+   };return {label,input};
   }
   checkbox('总倍率',groups.map(g=>g+'.total')).input.id='regionTotalsVisible';
   checkbox('平均倍率',groups.map(g=>g+'.average')).input.id='regionAveragesVisible';
@@ -48,7 +53,7 @@
   function syncSizes(editing=null){
    if(editing!==sizeInputs.Width)sizeInputs.Width.value=config.overviewWidth;if(editing!==sizeInputs.Height)sizeInputs.Height.value=config.overviewHeight;
    lock.textContent=config.overviewLocked?'🔗':'🔓';lock.title=t(config.overviewLocked?'宽高连锁':'宽高独立');lock.setAttribute('aria-label',lock.title);lock.setAttribute('aria-pressed',String(config.overviewLocked));
-   table.style.setProperty('--region-overview-width',216*config.overviewWidth/100+'px');table.style.setProperty('--region-overview-height',121.5*config.overviewHeight/100+'px');
+   table.style.setProperty('--region-overview-width',270*config.overviewWidth/100+'px');table.style.setProperty('--region-overview-height',151.875*config.overviewHeight/100+'px');
   }
   syncSizes();
   const menu=document.createElement('details');menu.className='region-column-picker';
@@ -76,8 +81,16 @@
    for(const row of body.children){
     if(rowVersions.get(row)===revision)continue;
     let cells=rowCells.get(row);if(!cells){cells=new Map(Array.from(row.children).map(c=>[c.dataset.column,c]));rowCells.set(row,cells);}
-    for(const key of config.order){const cell=cells.get(key);if(cell){cell.hidden=hidden.has(key);row.append(cell);}}
-    row.hidden=hidden.size===columns.length;rowVersions.set(row,revision);
+    let next=row.firstElementChild;
+    for(const key of config.order){
+     const cell=cells.get(key);if(!cell)continue;
+     if(cell.hidden!==hidden.has(key))cell.hidden=hidden.has(key);
+     if(cell===next)next=cell.nextElementSibling;
+     else row.insertBefore(cell,next);
+    }
+    const hideRow=hidden.size===columns.length;
+    if(row.hidden!==hideRow)row.hidden=hideRow;
+    rowVersions.set(row,revision);
    }
    numbersChanged();
   }
@@ -104,23 +117,45 @@
    const text=document.createElement('span');text.textContent=t(title);const arrow=document.createElement('span');arrow.className='region-sort-arrow';arrow.setAttribute('aria-hidden','true');
    button.append(text,arrow);button.onclick=()=>choose(metric);th.append(button);sortButtons.push({button,th,metric,arrow});return button;
   }
-  function dragHeader(th,key){
+  function dragHeader(th,key,keys=[key]){
    th.draggable=true;th.dataset.dragColumn=key;
+   headerColumns.set(th,keys);
+   if(!th.querySelector('button'))th.tabIndex=0;
    const grip=document.createElement('span');grip.className='region-column-grip';grip.textContent='⠿';grip.title=t('拖动调整列顺序');grip.setAttribute('aria-hidden','true');th.prepend(grip);
-   th.ondragstart=e=>{dragged=key;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',key);th.classList.add('region-column-dragging');};
-   th.ondragover=e=>{if(!dragged||dragged===key)return;e.preventDefault();e.dataTransfer.dropEffect='move';th.classList.add('region-column-drop');};
+   th.ondragstart=e=>{dragged=th;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',key);th.classList.add('region-column-dragging');};
+   th.ondragover=e=>{if(!dragged||dragged===th)return;e.preventDefault();e.dataTransfer.dropEffect='move';th.classList.add('region-column-drop');};
    th.ondragleave=()=>th.classList.remove('region-column-drop');
-   th.ondrop=e=>{if(!dragged)return;e.preventDefault();const source=dragged;clearDrag();suppressClickUntil=Date.now()+250;move(source,key);};
+   th.ondrop=e=>{if(!dragged)return;e.preventDefault();const source=dragged;clearDrag();suppressClickUntil=Date.now()+250;move(source,th);};
    th.ondragend=()=>{clearDrag();suppressClickUntil=Date.now()+250;};
    // Keyboard equivalent for column reordering while a header has focus.
-   th.onkeydown=e=>{if(!e.altKey||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();e.stopPropagation();const keys=members(key),visible=config.order.filter(k=>!hidden.has(k)),index=visible.indexOf(e.key==='ArrowLeft'?keys[0]:keys.at(-1)),target=visible[index+(e.key==='ArrowLeft'?-1:1)];if(target){move(key,target);table.tHead.querySelector('[data-drag-column="'+key+'"] button')?.focus();}};
+   th.onkeydown=e=>{
+    if(!e.altKey||!['ArrowLeft','ArrowRight'].includes(e.key))return;
+    e.preventDefault();e.stopPropagation();
+    const forward=e.key==='ArrowRight';
+    let target=forward?th.nextElementSibling:th.previousElementSibling;
+    if(th.parentElement.rowIndex===1){
+     // The name and locator columns span both rows and can border a metric.
+     const visible=config.order.filter(k=>!hidden.has(k)),neighbor=visible[visible.indexOf(key)+(forward?1:-1)];
+     target=neighbor&&table.tHead.querySelector('[data-column="'+neighbor+'"]');
+    }
+    if(!target)return;
+    const metric=e.target.closest('button')?.dataset.sortMetric,anchor=keys.find(k=>!hidden.has(k));
+    move(th,target);
+    const header=Array.from(table.tHead.querySelectorAll('[data-drag-column="'+key+'"]')).find(h=>headerColumns.get(h).includes(anchor));
+    if(header)(header.querySelector('[data-sort-metric="'+metric+'"]')||header.querySelector('button')||header).focus();
+   };
   }
   function clearDrag(){dragged=null;for(const th of table.tHead.querySelectorAll('th'))th.classList.remove('region-column-dragging','region-column-drop');}
-  function members(key){return key.startsWith('group:')?config.order.filter(k=>k.startsWith(key.slice(6)+'.')):columns.includes(key)?[key]:[];}
   function move(source,target){
-   const moving=members(source),targets=members(target);if(!moving.length||!targets.length||moving.some(k=>targets.includes(k)))return;
-   const forward=config.order.indexOf(moving[0])<config.order.indexOf(targets[0]),remaining=config.order.filter(k=>!moving.includes(k));
-   const index=forward?remaining.indexOf(targets.at(-1))+1:remaining.indexOf(targets[0]);remaining.splice(index,0,...moving);config.order=remaining;changed();
+   const moving=headerColumns.get(source),targets=headerColumns.get(target);if(moving.some(k=>targets.includes(k)))return;
+   const firstVisible=keys=>config.order.indexOf(keys.find(k=>!hidden.has(k)));
+   const forward=firstVisible(moving)<firstVisible(targets),remaining=config.order.filter(k=>!moving.includes(k));
+   const visibleTargets=targets.filter(k=>!hidden.has(k));
+   let index=forward?remaining.indexOf(visibleTargets.at(-1))+1:remaining.indexOf(visibleTargets[0]);
+   // Keep adjoining hidden leaves with their header, even if a different leaf
+   // of the same group was previously dragged to the other end of the table.
+   while(targets.includes(remaining[forward?index:index-1]))index+=forward?1:-1;
+   remaining.splice(index,0,...moving);config.order=remaining;changed();
   }
   function buildHeader(){
    sortButtons.length=0;
@@ -135,7 +170,8 @@
     const group=key.split('.')[0],run=[];while(i<visible.length&&visible[i].split('.')[0]===group)run.push(visible[i++]);
     th.colSpan=run.length;th.scope='colgroup';th.dataset.columnGroup=group;
     th.classList.toggle('region-column-single',run.length===1);
-    sortButton(th,titles[group],run.includes(group+'.total')?group+'.total':run[0]);dragHeader(th,'group:'+group);top.append(th);
+    const groupKeys=config.order.filter(k=>k.startsWith(group+'.')&&(run.includes(k)||hidden.has(k)));
+    sortButton(th,titles[group],run.includes(group+'.total')?group+'.total':run[0]);dragHeader(th,'group:'+group,groupKeys);top.append(th);
     for(const column of run){const leaf=document.createElement('th');leaf.scope='col';leaf.dataset.column=column;leaf.classList.toggle('region-column-single',run.length===1);sortButton(leaf,titles[column.split('.')[1]],column);dragHeader(leaf,column);bottom.append(leaf);}
    }
    if(!visible.length){const th=document.createElement('th');th.textContent=t('请选择显示项目');top.append(th);}
@@ -147,7 +183,7 @@
   }
   function changed(){revision++;applyCompact();syncChecks();buildHeader();applyRows();save();}
   applyCompact();syncChecks();buildHeader();
-  return {applyRows,syncSort,numbersChanged,get overview(){return {width:config.overviewWidth/100,height:config.overviewHeight/100};}};
+  return {applyRows,syncSort,numbersChanged,get previewVisible(){return !hidden.has('preview');},get overview(){return {width:config.overviewWidth/100,height:config.overviewHeight/100};}};
  }
  root.CrateRegionTableControls={create};
  if(typeof module!=='undefined')module.exports={normalize,columns};

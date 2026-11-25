@@ -1,0 +1,31 @@
+/* Width-driven, DPI-backed canvas; display controls share the map workspace density. */
+#scene{width:100%;height:auto;aspect-ratio:16/9;margin:0}
+.demo-display{margin:8px 0}
+.demo-options{padding:0;border:0;background:none;margin:0 0 6px;gap:6px 12px;font-size:13px}
+.demo-options button,.demo-options select{padding:5px 8px}
+.demo-display .overlay-sliders{gap:8px 24px}
+.demo-slider{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px}
+.demo-slider input[type=range]{flex:1;min-width:30px;width:0;margin:0;accent-color:#efca76}
+.demo-slider input[type=number]{width:74px;padding:4px 6px}
+.demo-inputs{padding:8px 10px;margin:10px 0 8px;gap:6px;font-size:15px;line-height:1.35}
+.demo-inputs button,.demo-inputs input,.demo-inputs select{padding:6px 8px}
+.demo-inputs #fullscreen{font-size:inherit;padding:6px 8px}
+.demo-inputs #frame{width:110px}
+.origin-inputs{display:flex;flex-wrap:wrap;align-items:center;gap:8px;border:0;padding:0;margin:0;min-width:0;max-width:100%}
+.origin-inputs legend{float:left;margin-right:8px;color:#bdd0dd}
+.origin-inputs input[type=number]{width:62px}
+#snapshotStatus:empty,#error:empty{display:none}
+#snapshotStatus{font-size:13px}
+[data-origin-required]:disabled{cursor:not-allowed}
+.timing-table td,.timing-table th{padding:6px 10px}
+.timing-table button{padding:5px 10px}
+.timing-table input[type=number]{width:100px}
+.timing-enable{display:inline-flex;align-items:center;gap:4px;margin-left:12px}
+.demo-playback{padding:0;border:0;background:none;border-radius:0;margin:8px 0}
+.demo-playback button,.demo-playback input[type=number]{padding:6px 9px}
+.demo-playback .seek{flex:1 1 180px;width:auto;min-width:120px;padding:0;margin:0;border:0;border-radius:0;background:none}
+.demo-playback #position{width:40ch;max-width:100%;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+#previewScene{aspect-ratio:auto}
+@media(max-width:800px){.demo-playback button,.demo-playback input[type=number]{padding:4.5px}}
+@media(max-width:800px){.demo-display .overlay-sliders{grid-template-columns:minmax(0,1fr)}.demo-inputs .spacer{display:none}.demo-inputs #preset{max-width:240px}.demo-options{gap:6px 10px}}
+@media(max-width:420px){.demo-options label:has(select){display:flex;align-items:center;gap:6px;max-width:100%}.demo-options select{min-width:0;max-width:240px}.demo-slider{gap:5px}.demo-slider input[type=number]{width:62px}}

@@ -193,7 +193,10 @@ def parse_map(data, folder, version, progress=lambda *args: None, mix_paths=None
     if not data or len(data) > 16*1024*1024 or b'\x00' in data:
         raise ValueError('请选择 16 MB 以内的文本 .map／.yrm／.mpr 地图')
     irrelevant_duplicates = []
-    m = ini(data, True, irrelevant_duplicates=irrelevant_duplicates)
+    rule_duplicates = []
+    directory_rules = resource_context is not None and hasattr(resource_context, 'discovery')
+    m = ini(data, True, irrelevant_duplicates=irrelevant_duplicates, append_lists=directory_rules,
+            relaxed_sections=res.rules if directory_rules else (), rule_duplicates=rule_duplicates)
     if 'MAP' not in m:
         raise ValueError('缺少 [Map]，不支持 MIX 或存档文件')
     if any(k not in m['MAP'] for k in ('SIZE', 'LOCALSIZE', 'THEATER')):
@@ -213,6 +216,8 @@ def parse_map(data, folder, version, progress=lambda *args: None, mix_paths=None
     warnings = []
     if irrelevant_duplicates:
         warnings.append('地图中 Sight（视野范围）存在不同的重复值；该字段不参与静态箱子概率和贴图计算，已保留歧义记录，未判定游戏实际采用哪个值。')
+    if rule_duplicates:
+        warnings.append(f'MOD 地图有 {len(rule_duplicates)} 处重复规则段或键；与目录规则候选保持一致，按出现顺序合并。地图结构与对象记录仍严格校验，扩展引擎优先级未验证。')
     issues, issue_index = [], {}
     def issue(message, point=None):
         entry = issue_index.get(message)
@@ -279,12 +284,20 @@ def parse_map(data, folder, version, progress=lambda *args: None, mix_paths=None
     w, h = size[2:]
     def inside(x, y):
         return x+y > w and x+y <= w+2*h and x-y < w and y-x < w
+    ignored_terrain = dict(outsideSize=0, editorMarkers=0)
     for x, y, tile, sub, level, ice in struct.iter_unpack('<hhIBBB', raw):
         if not inside(x, y) or not 0 < x < 512 or not 0 < y < 512:
-            raise ValueError(f'地形记录 ({x},{y}) 超出 Size；未猜测加载行为')
+            # Legacy FinalAlert packs retain border padding and (-2,-2)
+            # editor stamps. Like CNCMaps MapFile.ReadTiles, exclude records
+            # outside the tile array before validating their unused fields.
+            # Never let them overwrite or relax validation of actual cells.
+            ignored_terrain['editorMarkers' if (x, y) == (-2, -2) else 'outsideSize'] += 1
+            continue
         if (x, y) in records or level > 14:
             raise ValueError(f'地形坐标重复或高度无效：{x},{y}')
         records[x, y] = (tile, sub, level, ice)
+    if sum(ignored_terrain.values()):
+        warnings.append(f'忽略 Size 外的 {ignored_terrain["outsideSize"]} 条地形填充记录与 {ignored_terrain["editorMarkers"]} 条编辑器标记；原始压缩数据保留，不参与有效格子计算。')
     overlays = [v.upper() for k, v in sorted(rules['OVERLAYTYPES'].items(), key=lambda kv: int(kv[0]))]
     cells, tmp_cache = {}, {}
     removed_minerals = removed_trees = 0
@@ -347,8 +360,9 @@ def parse_map(data, folder, version, progress=lambda *args: None, mix_paths=None
         version=version, visual_only=visual_only, minerals_enabled=minerals_enabled, has_resource_context=resource_context is not None,
         size=size, local=local, rect=rect, warnings=warnings, issues=issues,
         cliff_mode=cliff_mode, crate_minimum=crate_minimum, crate_maximum=crate_maximum,
-        crate_names=crate_names, rules=rules, additions=additions, decoded_records=len(records),
+        crate_names=crate_names, rules=rules, additions=additions, decoded_records=len(records), ignored_terrain=ignored_terrain,
         irrelevant_duplicates=irrelevant_duplicates, removed_minerals=removed_minerals, removed_trees=removed_trees)
+    if rule_duplicates:prepared['modRuleDuplicates']=rule_duplicates
     result = rebuild_layout(prepared, res, simulation, progress)
     _layouts[identity] = prepared
     _layouts.move_to_end(identity)
@@ -377,7 +391,7 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
     cliff_mode = prepared['cliff_mode']; crate_minimum = prepared['crate_minimum']; crate_maximum = prepared['crate_maximum']
     crate_names = prepared['crate_names']; additions = prepared['additions']; decoded_records = prepared['decoded_records']
     irrelevant_duplicates = prepared['irrelevant_duplicates']; removed_minerals = prepared['removed_minerals']; removed_trees = prepared['removed_trees']
-    from realmap_simulation import changed_points
+    from realmap_simulation import changed_points, structure_overlay_art
     previous = prepared.get('previous') if incremental else None
     dirty = changed_points(prepared, simulation, previous[0]) if previous else set(prepared['cells'])
     # Fresh dictionaries for each result; nested immutable geometry is shared.
@@ -551,6 +565,8 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
                                and number(post_cost.get('FOOT', '0')) == 0)
     if m.get('TRIGGERS') or m.get('EVENTS') or m.get('ACTIONS'):
         warnings.append('仅计算地图文件的静态对象状态；未运行地图触发、脚本或开局事件。')
+    if visual_only and m.get('TUBES'):
+        issue('未计算隧道通行')
     bridge_counts = Counter(c['bridge']['kind'] for c in cells.values() if c['bridge'])
     if bridge_counts and not visual_only:
         warnings.append('已分别计入高桥的桥面与桥下占用；放箱搜索检查桥面层，桥下对象不会误算成桥面阻挡。箱子覆盖物绘制在桥下地面，同坐标的桥面／桥下单位均可触发拾取，前提是实际路线可达；未模拟炸桥、修桥或单位移动。')
@@ -567,6 +583,22 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
     theater['mapObjects'] = object_records(m, on_error=issue if visual_only else None)
     if simulation_rubble:
         theater['mapObjects'].extend(object_records({'STRUCTURES': dict(simulation_rubble)}))
+    wall_art, converted = structure_overlay_art(cells, theater['mapObjects'], rules, res.art)
+    previous_art = prepared.get('wallArt', {}) if previous else {}
+    for p in wall_art.keys() | previous_art.keys():
+        art = wall_art.get(p)
+        if p not in dirty:
+            if art == previous_art.get(p):
+                continue
+            cells[p] = dict(cells[p])
+            dirty.add(p)
+        if art is None:
+            cells[p].pop('visualOverlay', None)
+        else:
+            cells[p]['visualOverlay'] = art
+    prepared['wallArt'] = wall_art
+    theater['wallArt'] = wall_art
+    theater['overlayStructureIds'] = converted
     theater['emptyFoundationObjectIds'] = [o['id'] for o in empty_foundation_objects]
     theater['mapHouses'] = {o['house']: m[o['house']] for o in theater['mapObjects'] if o['house'] in m}
     meta = dict(size=size, localSize=local, visibleRect=rect,
@@ -574,7 +606,7 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
         mapLoadingModelVersion=1,
         mineralsEnabled=bool(minerals_enabled), treesEnabled=bool(minerals_enabled), terrainRemovalVersion=1,
         removedMineralCount=removed_minerals, removedTreeCount=removed_trees,
-        decodedRecords=decoded_records, cellCount=len(cells), warnings=warnings, loadIssues=issues,
+        decodedRecords=decoded_records, cellCount=len(cells), ignoredTerrainRecords=dict(prepared.get('ignored_terrain', {})), warnings=warnings, loadIssues=issues,
         sourceSha256=sha(data), rulesSha256=sha(res.rules_bytes), theaterSha256=theater['configSha256'],
         mapTypeAdditions=additions, initialAircraftCount=len(m.get('AIRCRAFT', {})),
         irrelevantDuplicateKeys=irrelevant_duplicates, emptyFoundationObjects=empty_foundation_objects,
@@ -584,6 +616,7 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
         multiplayerOnly=m.get('BASIC', {}).get('MULTIPLAYERONLY', 'yes').lower() in ('yes', 'true', '1'))
     meta['layoutUpdate'] = dict(decodedReused=bool(incremental), rebuiltCells=len(dirty), totalCells=len(cells),
                                 seconds=time.perf_counter()-started)
+    if prepared.get('modRuleDuplicates'):meta['modRuleDuplicates']=prepared['modRuleDuplicates']
     # Approximate preparation also updates only dirty cells, then records its
     # completed state below. Copy result dictionaries before probability/render.
     theater['_layoutPrepared'] = prepared

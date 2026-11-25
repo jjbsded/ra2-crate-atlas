@@ -3,9 +3,10 @@
  'use strict';
  const arrows=new Set(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
  const movement=arrows;
- function create({move,enabled=()=>true,setTimer=setTimeout,clearTimer=clearTimeout,chordDelay=90,firstRepeatDelay=260,repeatDelay=120}){
+ function create({move,enabled=()=>true,setTimer=setTimeout,clearTimer=clearTimeout,chordDelay=90,firstRepeatDelay=260,repeatDelay=120,getTimings=()=>({})}){
   const held=new Set();let timer=null,mode=null,pending=null,moved=false;
   const direction=()=>({horizontal:Number(held.has('ArrowRight'))-Number(held.has('ArrowLeft')),vertical:Number(held.has('ArrowDown'))-Number(held.has('ArrowUp'))});
+  const timing=key=>getTimings()[key]??({chordDelay,firstRepeatDelay,repeatDelay})[key];
   function stopTimer(){if(timer!==null)clearTimer(timer);timer=null;}
   function cancel(){stopTimer();held.clear();mode=null;pending=null;moved=false;}
   function emit(d){if(d&&(d.horizontal||d.vertical))move(d);}
@@ -13,7 +14,7 @@
   function tick(){
    timer=null;if(!enabled()||!held.size){cancel();return;}
    emit(mode==='chord'?pending:direction());
-   const delay=moved?repeatDelay:firstRepeatDelay;moved=true;pending=null;schedule('repeat',delay);
+   const delay=timing(moved?'repeatDelay':'firstRepeatDelay');moved=true;pending=null;schedule('repeat',delay);
   }
   function down(key,repeat=false){
    if(!movement.has(key))return false;
@@ -23,7 +24,7 @@
    held.add(key);pending=direction();
    // Keep the first deadline: a slightly later second key changes the first
    // step into a diagonal without an intermediate cardinal step.
-   if(mode!=='chord')schedule('chord',chordDelay);
+   if(mode!=='chord')schedule('chord',timing('chordDelay'));
    return true;
   }
   function up(key){
@@ -35,7 +36,7 @@
    }else if(mode!=='chord'){
     // A pair of keys is rarely released in the same millisecond. Do not
     // accidentally append a cardinal step while the second finger lifts.
-    pending=null;schedule('release',chordDelay);
+    pending=null;schedule('release',timing('chordDelay'));
    }
    return true;
   }

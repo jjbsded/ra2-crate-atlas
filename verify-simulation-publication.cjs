@@ -26,7 +26,8 @@ function fixture(toy=true){
  const visuals={progressivePending:false,finished:0,finishPreview(){this.finished++;},reset(){},update(){},clearGrounds(){},groundKeys:()=>[]};
  const publication=context.CrateSimulationPublication.create({session,getState:()=>viewer,getArea:()=>({x:0,y:0,w:100,h:100}),
   async loadResult(url,job,options){if(!options.commitIf())return false;loads.push(url);viewer.prepared=options.prepared||{url,data:{metadata:{simulationPlan:structuredClone(plan)}}};viewer.data=viewer.prepared.data;return true;},
-  applyProbability(value,valid=()=>true){const publish=()=>{if(!valid())return false;probabilities.push(value);return !value.probabilityPatch;};return value.deferredApply?value.deferredApply.promise.then(publish):publish();},visuals,getPlan:()=>structuredClone(plan),isDrawing:()=>false,
+  commitResult(){return !!viewer.acceptCommit;},
+  applyProbability(value,valid=()=>true){const publish=()=>{if(!valid())return false;probabilities.push(value);return viewer.acceptPatch||!value.probabilityPatch;};return value.deferredApply?value.deferredApply.promise.then(publish):publish();},visuals,getPlan:()=>structuredClone(plan),isDrawing:()=>false,
   sync(){},syncActivity(){},schedule(){},message:(...args)=>messages.push(args),setStatus(){},setBusy:value=>viewer.busy=value,beforeRecompute(){},
   onPrepared(){commits.push('prepared');},onCommitted:p=>commits.push(p),onForced(){},onEdited(){},onLayoutSwitch(){},onRestored(){}
  });
@@ -37,6 +38,55 @@ function fixture(toy=true){
  };
 }
 (async()=>{
+ // A complete local image/probability pair commits without a scene reload.
+ {const f=fixture();f.viewer.acceptPatch=f.viewer.acceptCommit=true;f.visuals.ready=async(plan,valid)=>valid();
+  f.context.CrateMapPlatform.readJSON=async()=>({metadata:{sourceSha256:'a',version:'yr'},cells:[]});f.context.CrateProbabilityDisplay={mapAsync:async()=>({get:()=>({numerator:0n})})};
+  f.edit('local-scene');const work=f.publication.compute();await ticks();f.jobs[0].resolve('/local-scene');await ticks();await f.runTimer();await work;
+  assert.equal(f.session.applied,f.session.revision);assert.equal(f.loads.length,0);assert.equal(f.visuals.finished,0);assert.equal(f.commits.length,1);
+ }
+ // Exact Toy deltas preserve geometry, object removals, sparse terms and inputs.
+ {
+  const D=require('./probability-display.js'),{probabilityPatch}=require('./simulation-publication.js');
+  const report=()=>({schemaVersion:2,metadata:{sourceSha256:'patch-test',version:'yr'},model:'test',
+   probability:{sampleCount:4,exact:{denominator:'100',coefficients:[{n:4,r:0,numerator:'1'},{n:4,r:1,numerator:'7'}]}},
+   rendering:{width:300},cells:[0,1,2].map(x=>({x,y:1,level:0,slope:0,terms:[[0,1]],objects:[],surface:[[[0,-15],[30,0],[0,15],[-30,0]]]}))});
+  const before=report();before.cells[0].px=120;before.cells[0].surfaceVisibility=.4;before.cells[1].removedFlag=true;
+  const next=report();next.metadata.simulationPlan={placements:[{type:'MTNK',x:0,y:1}]};next.cells[0].objects=['MTNK'];next.cells[0].terms=[];next.cells[2].terms=[[1,2]];
+  const savedBefore=structuredClone(before),savedNext=structuredClone(next),patch=await probabilityPatch(before,next,{baseRevision:'old',revision:'new'});
+  assert.deepEqual(patch.cells.map(c=>c.x),[0,1,2]);assert.equal(patch.maximumNumerator,'14');assert.equal(patch.baseRevision,'old');
+  assert(!patch.sets.some(([path])=>['rendering','cells'].includes(path[0])));assert(!Object.hasOwn(patch.cells[1],'removedFlag'));
+  const merged={...before,...Object.fromEntries(patch.sets.map(([path,value])=>[path[0],value])),cells:next.cells};
+  const expected=D.map(next),actual=D.map(merged,D.map(before),patch.cells,patch.maximumNumerator);
+  for(const c of next.cells)assert.deepEqual(actual.get(c),expected.get(c));assert.equal(actual.maxMultiplier,expected.maxMultiplier);
+  assert.deepEqual(before,savedBefore);assert.deepEqual(next,savedNext);
+  const stable=await probabilityPatch(next,structuredClone(next),{baseRevision:'new',revision:'same'});assert.equal(stable.cells.length,0);
+  const noTrees=structuredClone(next);for(const c of noTrees.cells)c.simulationTerrain=null;
+  assert.equal((await probabilityPatch(next,noTrees)).cells.length,0,'Absent/null tree IDs must not dirty the entire map');
+  noTrees.cells[1].simulationTerrain='sim-tree-a';assert.equal((await probabilityPatch(next,noTrees)).cells.length,1);
+  const otherTree=structuredClone(noTrees);otherTree.cells[1].simulationTerrain='sim-tree-b';assert.equal((await probabilityPatch(noTrees,otherTree)).cells.length,1);
+  const reweighted=structuredClone(next);reweighted.probability.exact.coefficients[1].numerator='987654321098765432109876543210';
+  const globalPatch=await probabilityPatch(next,reweighted,{baseRevision:'new',revision:7,probabilityRevision:'numeric-seven'});
+  assert.equal(globalPatch.maximumNumerator,'1975308642197530864219753086420');assert.equal(globalPatch.revision,7);assert.equal(globalPatch.probabilityRevision,'numeric-seven');
+  const globalData={...next,...Object.fromEntries(globalPatch.sets.map(([path,value])=>[path[0],value]))};
+  const globalDisplay=D.map(globalData,D.map(next),globalPatch.cells,globalPatch.maximumNumerator),globalExpected=D.map(reweighted);
+  for(let i=0;i<globalData.cells.length;i++)assert.deepEqual(globalDisplay.get(globalData.cells[i]),globalExpected.get(reweighted.cells[i]));
+  const shape=structuredClone(next);shape.cells[0].slope=1;assert.equal(await probabilityPatch(next,shape),null);
+  const duplicate=structuredClone(next);duplicate.cells[1]={...duplicate.cells[0]};assert.equal(await probabilityPatch(next,duplicate),null);
+  for(const field of ['sourceSha256','version']){const other=structuredClone(next);other.metadata[field]='other';assert.equal(await probabilityPatch(next,other),null);}
+  assert.equal(await probabilityPatch(next,{...next,cells:next.cells.slice(1)}),null);
+  assert.equal(await probabilityPatch(before,next,{valid:()=>false}),null);
+  const dense=report();dense.cells=Array.from({length:20000},(_,i)=>({...dense.cells[0],x:i%200,y:Math.floor(i/200)}));
+  let clock=0,yields=0;assert.equal(await probabilityPatch(dense,structuredClone(dense),{now:()=>++clock,valid:()=>yields<2,yieldToUI:async()=>{yields++;}}),null);assert.equal(yields,2);
+ }
+ // Labels publish before Toy artwork starts; a new edit during the paint yield
+ // cannot then load the superseded report.
+ for(const supersede of [false,true]){
+  const f=fixture();f.viewer.acceptPatch=true;f.context.CrateMapPlatform.readJSON=async()=>({metadata:{sourceSha256:'a',version:'yr'},cells:[]});
+  f.context.CrateProbabilityDisplay={mapAsync:async()=>({get:()=>({numerator:0n})})};
+  f.edit('early');const work=f.publication.compute();await ticks();f.jobs[0].resolve('/early');await ticks();
+  assert.equal(f.session.probabilityApplied,f.session.revision);assert.equal(f.probabilities.length,1);assert.equal(f.loads.length,0,'Artwork waits until labels can paint');
+  if(supersede)f.edit('newer');await f.runTimer();await work;assert.deepEqual(f.loads,supersede?[]:['/early']);
+ }
  // Region analysis waits for current layout data, not native artwork/report.
  {const f=fixture(false);f.session.loading=true;await f.publication.whenLayoutReady();assert.equal(f.timers.size,0,'Initial region partition must not wait for unused editing assets');}
  {const f=fixture(false),controller=new AbortController();f.session.live={};f.session.revision=2;let ready=false;

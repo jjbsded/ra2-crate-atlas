@@ -2,6 +2,7 @@
 // Protocol is local files + integer parameters. It never starts an editor.
 using System;
 using System.IO;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 class VoxelWorker {
@@ -42,7 +43,9 @@ class VoxelWorker {
                     CncImgClearCurrentVXL();
                     if(!CncImgLoadVXLFile(File.ReadAllBytes(f[0]))||!CncImgLoadHVAFile(File.ReadAllBytes(f[1]))) throw new Exception("Invalid VXL/HVA");
                     uint face=uint.Parse(f[2]);
-                    if(!CncImgPrepareVXLCache(face,int.Parse(f[3]),int.Parse(f[4]),int.Parse(f[5]),int.Parse(f[6]),true,0,0)) throw new Exception("Voxel rendering failed");
+                    if(!CncImgPrepareVXLCache(face,int.Parse(f[3]),int.Parse(f[4]),int.Parse(f[5]),int.Parse(f[6]),true,
+                        f.Length > 8 ? float.Parse(f[8],CultureInfo.InvariantCulture) : 0,
+                        f.Length > 9 ? float.Parse(f[9],CultureInfo.InvariantCulture) : 0)) throw new Exception("Voxel rendering failed");
                     int w,h,x,y,sw,sh,sx,sy; IntPtr p,sp;
                     CncImgGetImageFrame(face,out w,out h,out x,out y);
                     CncImgGetShadowImageFrame(face,out sw,out sh,out sx,out sy);

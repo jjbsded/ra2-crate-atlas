@@ -25,6 +25,11 @@
     ocean:{id:'ocean',name:_t('全海水示例'),objects:{}},
     island:{id:'island',name:_t('中央小岛示例'),objects:{},landCells:[[7,7],[7,8],[8,7],[8,8]]}
   };
+  const SCENES=Object.values(WORLDS);
+  function randomOrigin(random=Math.random) {
+    const size=MAP.w+MAP.h-1;
+    return [Math.floor(random()*size)+1,Math.floor(random()*size)+1];
+  }
   const key = c => c.join(',');
   function inside([x,y]) { return x+y>MAP.w && x-y<MAP.w && y-x<MAP.w && x+y<=MAP.w+2*MAP.h; }
   function usable([x,y]) { const [l,t,w,h]=MAP.local; return x+y>MAP.w+2*t && x+y<=MAP.w+2*(t+h)+2 && x-y<2*(l+w)-MAP.w && y-x<MAP.w-2*l; }
@@ -78,12 +83,14 @@
   }
   function buildTrace(options={}) {
     let preset=PRESETS.find(p=>p.id===options.preset)||PRESETS[0];
-    const world=WORLDS[preset.world||'land'];
-    const initial=(options.start||preset.start).map(Number);
+    const world=options.scene===undefined?WORLDS[preset.world||'land']:Object.hasOwn(WORLDS,options.scene)?WORLDS[options.scene]:null;
+    if(!world)throw Error(_t('未知场景'));
+    if(options.scene!==undefined)preset={id:world.id,name:world.name,subtitle:''};
+    const initial=(options.start||preset.start||[0,0]).map(Number);
     const frame=options.frame===undefined?600:options.frame;
     if(!Number.isSafeInteger(frame)||frame<0||frame>999999999) throw Error(_t('逻辑帧必须是 0～999999999 的整数。'));
     if(initial.length!==2 || initial.some(v=>!Number.isInteger(v)||v<1||v>13)) throw Error(_t('X、Y 必须是 1～13 的整数。'));
-    if(key(initial)!==key(preset.start))preset={id:'custom',name:_t('自定义起点 · ')+world.name,world:world.id,start:initial,subtitle:classify(initial,world,speedFor(landType(initial,world))).reason};
+    if(options.scene===undefined&&key(initial)!==key(preset.start))preset={id:'custom',name:_t('自定义起点 · ')+world.name,world:world.id,start:initial,subtitle:classify(initial,world,speedFor(landType(initial,world))).reason};
     const steps=[];
     const push=(s)=>steps.push({ frame, preset:preset.id, attempt:1, candidates:[], visits:[], duration:2, ...s });
     let placed=null;
@@ -110,7 +117,7 @@
       push({...base,phase:'choose',radius,candidates,selected,index,title:_t('从候选记录中选择'),text:_t`固定逻辑帧 ${frame} % ${candidates.length} = ${index}，取第 ${index+1} 条。附近选择不再抽随机数。`,duration:3});
       const overlay=hasOverlay(selected,world);
       const finalLand=landType(selected,world),crateKind=crateFor(finalLand);
-      push({...base,phase:'put',radius,candidates,selected,index,finalLand,crateKind,failed:overlay,failure:overlay?'overlay':null,title:overlay?_t('最终放置失败'):_t('最终放置检查通过'),text:overlay?_t('选中格已有 Overlay，不能叠放；本次放置结束。'):_t`可用边界与 Overlay 检查通过。再读最终格 ${finalLand}，创建${crateKind==='watercrate'?_t('水箱 WCRATE'):_t('陆地箱 CRATE')}。`,duration:3.8});
+      push({...base,phase:'put',radius,candidates,selected,index,finalLand,crateKind,failed:overlay,failure:overlay?'overlay':null,title:overlay?_t('最终放置失败'):_t('最终放置检查通过'),text:overlay?_t('选中格已有 Overlay，不能叠放，本轮放置失败。'):_t`可用边界与 Overlay 检查通过。再读最终格 ${finalLand}，创建${crateKind==='watercrate'?_t('水箱 WCRATE'):_t('陆地箱 CRATE')}。`,duration:3.8});
       if(overlay) {
         break;
       }
@@ -127,7 +134,7 @@
     const s=trace.steps.find(s=>t<s.end)||trace.steps.at(-1);
     return {step:s,progress:Math.max(0,Math.min(1,(t-s.start)/s.duration))};
   }
-  const api={MAP,PRESETS,CORE_PRESETS,WORLDS,objects,key,inside,usable,landType,speedFor,crateFor,classify,ring,scanRing,hasOverlay,resolveAttempt,buildTrace,atTime};
+  const api={MAP,PRESETS,CORE_PRESETS,WORLDS,SCENES,randomOrigin,objects,key,inside,usable,landType,speedFor,crateFor,classify,ring,scanRing,hasOverlay,resolveAttempt,buildTrace,atTime};
   if(typeof module!=='undefined') module.exports=api;
   root.CrateModel=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

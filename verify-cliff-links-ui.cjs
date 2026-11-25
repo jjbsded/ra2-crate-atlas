@@ -1,0 +1,50 @@
+/* Outlined links retain pixel widths; tuning never rebuilds the terrain. */
+'use strict';
+const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs');
+const out='output/cliff-links-qa';fs.mkdirSync(out,{recursive:true});
+(async()=>{const browser=await chromium.launch({channel:'msedge',headless:true});try{
+ for(const toy of [false,true])for(const english of [false,true]){
+  const page=await browser.newPage({viewport:{width:1700,height:1100},deviceScaleFactor:1.25}),errors=[],requests=[];
+  page.on('pageerror',e=>errors.push(e.stack));page.on('request',r=>requests.push(r.url()));
+  await page.addInitScript(language=>localStorage.setItem('crate-atlas.language.v1',language),english?'en':'zh-CN');
+  await page.route('**/language-settings.js*',r=>r.fulfill({contentType:'application/javascript',body:'window.CrateLanguageSettings={saved:'+JSON.stringify(english?'en':'zh-CN')+'};'}));
+  await page.goto((toy?'http://127.0.0.1:8789/toy/crate-atlas/':'http://127.0.0.1:8792/')+'cliff-demo.html');
+  await page.waitForFunction(()=>document.getElementById('terrain3dLoading').hidden&&!document.getElementById('cliffScene').disabled);
+  const panel=page.locator('#cliffRelationTuning'),line=page.locator('.terrain3d-relations path[data-layer=line]'),outline=page.locator('.terrain3d-relations path[data-layer=outline]');
+  const settle=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await settle();
+  assert(await panel.isHidden());await panel.evaluate(e=>e.hidden=false);assert.match(await panel.innerText(),english?/High-ground links/:/高差连线/);
+  assert(await page.locator('#cliffRelationTuningoccludedFactor').evaluate(input=>{const name=input.previousElementSibling;return name.scrollWidth<=name.clientWidth+1&&name.getBoundingClientRect().right<=input.getBoundingClientRect().left;}),'Long tuning label must wrap without covering its input');
+  assert.equal(await page.locator('.terrain3d-relations g[data-relation]').count(),6);assert.equal(await outline.first().getAttribute('stroke-width'),'2.8');
+  const coefficient=page.locator('#cliffRelationTuningoccludedFactor'),hiddenLine=page.locator('.terrain3d-relations path[data-layer=line][data-occluded=true]'),visibleLine=page.locator('.terrain3d-relations path[data-layer=line][data-occluded=false]');
+  assert.equal(await coefficient.inputValue(),'30');assert(await hiddenLine.count()>0);assert(await visibleLine.count()>0);
+  assert(Math.abs(Number(await hiddenLine.first().getAttribute('stroke-opacity'))-.24)<1e-8);
+  await coefficient.fill('0');await settle();assert.equal(await hiddenLine.first().getAttribute('stroke-opacity'),'0');assert.equal(await visibleLine.first().getAttribute('stroke-opacity'),'0.8');
+  await coefficient.fill('200');await settle();assert.equal(await hiddenLine.first().getAttribute('stroke-opacity'),'1');assert.equal(await coefficient.inputValue(),'200');
+  await coefficient.fill('25');await page.locator('#cliffRelationTuningopacity').fill('200');await settle();assert.equal(await hiddenLine.first().getAttribute('stroke-opacity'),'0.5','Multiply before final alpha normalization');
+  await page.locator('#cliffRelationTuningopacity').fill('90');await coefficient.fill('100');await settle();assert.equal(await hiddenLine.count(),0);assert.equal(await line.count(),6);
+  await page.evaluate(()=>{window.linkGeometryDisposals=0;const old=THREE.BufferGeometry.prototype.dispose;THREE.BufferGeometry.prototype.dispose=function(){linkGeometryDisposals++;return old.call(this);};});
+  const network=requests.length,width=page.locator('#cliffRelationTuningwidth');
+  assert.equal(await width.getAttribute('max'),null);assert.equal(await width.getAttribute('min'),null);
+  await width.fill('200');assert.equal(await line.first().getAttribute('stroke-width'),'200');await width.fill('5');
+  await width.fill('');await page.evaluate(()=>{const i=document.getElementById('cliffRelationTuningcolor');i.value='#ff6600';i.dispatchEvent(new Event('input'));});
+  assert.equal(await width.inputValue(),'');assert.equal(await line.first().getAttribute('stroke-width'),'5');assert.equal(await line.first().getAttribute('stroke'),'#ff6600');
+  await width.fill('-1');assert.equal(await line.first().getAttribute('stroke-width'),'5');await width.blur();assert.equal(await width.inputValue(),'5');
+  await page.locator('#cliffRelationTuningopacity').fill('200');assert.equal(await line.first().getAttribute('stroke-opacity'),'1');assert.equal(await page.locator('#cliffRelationTuningopacity').inputValue(),'200');
+  await page.locator('#cliffRelationTuningopacity').fill('-20');assert.equal(await line.first().getAttribute('stroke-opacity'),'0');await page.locator('#cliffRelationTuningopacity').fill('90');
+  await page.locator('#cliffRelationTuningdashOffset').fill('-100');assert.equal(await line.first().getAttribute('stroke-dashoffset'),'-100');
+  await page.locator('#cliffRelationTuningdashed').uncheck();assert.equal(await line.first().getAttribute('stroke-dasharray'),null);
+  await page.locator('#cliffRelationTuningoutline').uncheck();assert.equal(await outline.count(),0);await page.locator('#cliffRelationTuningoutline').check();
+  await page.locator('#cliffRelationTuningoutlineWidth').fill('3');assert.equal(await outline.first().getAttribute('stroke-width'),'11');
+  const previous=await line.first().getAttribute('d');await page.locator('#terrain3dRight').click();await page.waitForFunction(previous=>document.querySelector('.terrain3d-relations path[data-layer=line]').getAttribute('d')!==previous,previous);
+  assert.equal(await line.first().getAttribute('stroke-width'),'5');assert.equal(await page.evaluate(()=>linkGeometryDisposals),0,'Tuning and camera movement must not rebuild terrain');assert.equal(requests.length,network,'Tuning must not reload assets or probability');
+  await page.locator('#cliffRelationTuningenabled').uncheck();assert.equal(await line.count(),0);await page.locator('#cliffRelationTuningenabled').check();
+  await page.locator('#cliffRough').click();await settle();assert.equal(await line.count(),1);await page.locator('#cliffHigh').click();await settle();assert.equal(await line.count(),6);
+  await page.locator('#terrain3dMarkers').uncheck();assert.equal(await line.count(),0);await page.locator('#terrain3dMarkers').check();
+  await panel.locator('.region-title-tuning-footer button').click();
+  await page.locator('#cliffReload').click();await page.waitForFunction(()=>document.getElementById('terrain3dLoading').hidden);
+  await settle();assert.equal(await page.locator('.terrain3d-relations').count(),1);assert.equal(await page.locator('.terrain3d-relations g[data-relation]').count(),6);assert(await hiddenLine.count()>0);
+  await page.screenshot({path:out+'/'+(toy?'toy':'full')+(english?'-en':'-zh')+'.png'});
+  assert.deepEqual(errors,[]);assert(!requests.some(url=>new URL(url).pathname.startsWith('/api/')));await page.close();
+  console.log('PASS',toy?'Toy':'Full',english?'English':'Chinese','outlined links, screen widths, uncapped drafts, live tuning, unchanged terrain, rotation and disposal');
+ }
+}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

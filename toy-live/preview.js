@@ -11,7 +11,7 @@
    }else{source=data.source;plan=data.plan;cached=null;}
    const key=JSON.stringify([data.version,data.minerals,data.filename,sourceKey,planKey]);
    if(!cached||cached.key!==key){
-    const parsed=parse(new Uint8Array(),stock,data.version,data.minerals,data.filename,()=>{},{source,plan});
+    const parsed=parse(new Uint8Array(),stock,data.version,data.minerals,data.filename,()=>{},{source,plan,reuseSource:true});
     cached={key,parsed,rendering:presentation(parsed)};
    }
    const{parsed,rendering}=cached;

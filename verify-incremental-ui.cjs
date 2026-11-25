@@ -8,7 +8,7 @@ const base=process.env.SIM_BASE,toy=process.env.SIM_EDITION==='toy',edition=toy?
  await p.goto(base+(toy?'index.html':'maps.html?result='+encodeURIComponent('/output/simulation-drag-base/result.json')));
  const ready=()=>p.waitForFunction(()=>globalThis.CrateMapViewer?.state.data&&!CrateMapViewer.state.busy&&!CrateMapViewer.simulation.pending&&!CrateMapViewer.simulation.computing,null,{timeout:180000});await ready();
  if(toy){await p.locator('#mapFile').setInputFiles(path.resolve('output/availability-20261104/user.map'));await p.waitForFunction(()=>CrateMapViewer.state.data.metadata.filename==='user.map'&&!CrateMapViewer.state.busy,null,{timeout:180000});}
- await p.locator('#simulationPlaceTab').click();await p.waitForFunction(()=>CrateMapViewer.simulation.model&&CrateMapViewer.simulation.previewReady,null,{timeout:60000});await p.locator('#minimap').uncheck();await p.locator('#map').scrollIntoViewIfNeeded();
+ await p.locator('#simulationPlaceTab').click();await p.waitForFunction(()=>CrateMapViewer.simulation.model&&CrateMapViewer.simulation.previewReady,null,{timeout:60000});await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});await p.locator('#map').scrollIntoViewIfNeeded();
  const coords=await p.evaluate(()=>{const v=CrateMapViewer,m=v.simulation.model;const safe=(x,y)=>{for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const c=v.state.lookup.get(`${x+dx},${y+dy}`);if(!c?.primary||c.status!=='crate'||c.level!==0||!m.placement('MTNK',x+dx,y+dy).allowed)return false;}return true;};
   const start=m.source.cells.find(c=>safe(c.x,c.y)&&safe(c.x+10,c.y)&&safe(c.x+20,c.y));if(!start)throw Error('Missing open fixture cells');window.points=[0,10,20].map(dx=>[start.x+dx,start.y]);window.originalTerms=points.map(p=>JSON.stringify(v.state.lookup.get(p.join(',')).terms));
   const middle=v.state.lookup.get(points[1].join(','));v.state.scale=1;v.state.x=v.area.x+v.area.w/2-middle.px;v.state.y=v.area.y+v.area.h/2-middle.py;v.draw();const r=document.getElementById('map').getBoundingClientRect(),k=Math.min(r.width/v.viewport.width,r.height/v.viewport.height);
@@ -19,7 +19,7 @@ const base=process.env.SIM_BASE,toy=process.env.SIM_EDITION==='toy',edition=toy?
  for(let i=0;i<2;i++){
   const start=Date.now();await click(i);let early=null;
   if(!toy){await p.waitForFunction(n=>CrateMapViewer.simulation.pending&&!CrateMapViewer.state.simulationPending&&CrateMapViewer.state.data.metadata.simulationPlan?.placements.length===n,i+1,{timeout:60000});early=Date.now()-start;
-   assert.equal(await p.locator('#stats').evaluate(e=>getComputedStyle(e).visibility),'visible');assert(await p.locator('#mapImageExport').isDisabled());
+   assert.equal(await p.locator('#stats').count(),0);assert(await p.locator('#mapImageExport').isDisabled());
    await p.evaluate(()=>window.fastProbability=JSON.stringify(CrateMapViewer.state.data.probability));
   }
   await ready();const finished=Date.now()-start;const stats=await p.evaluate(()=>CrateMapViewer.state.data.metadata.incrementalProbability.current);timings.push({earlyMs:early,finishedMs:finished,...stats});console.log(edition,i,timings.at(-1));
@@ -28,11 +28,11 @@ const base=process.env.SIM_BASE,toy=process.env.SIM_EDITION==='toy',edition=toy?
  }
  if(process.env.SIM_SMOKE){assert.deepEqual(errors,[]);fs.writeFileSync(path.join(qa,edition+'-installed-smoke.json'),JSON.stringify({status:'PASS',timings},null,2));return;}
  const signature=()=>p.evaluate(()=>JSON.stringify({probability:CrateMapViewer.state.data.probability,cells:CrateMapViewer.state.data.cells.map(c=>[c.x,c.y,c.terms,c.probability])}));
- const incremental=await signature();await p.locator('#recompute').click();await ready();assert.equal(await signature(),incremental,'Forced full calculation must be exact');
+ const incremental=await signature();await p.evaluate(()=>{void CrateMapViewer.simulation.recompute();});await ready();assert.equal(await signature(),incremental,'Forced full calculation must be exact');
  assert.equal(await p.evaluate(()=>CrateMapViewer.state.data.metadata.incrementalProbability.current.source),'forced-full');
- await p.locator('#simulationUndo').click();await ready();await p.locator('#simulationRedo').click();await ready();assert.equal(await signature(),incremental,'Undo/redo must preserve exact result');
+ await p.locator('#editUndo').click();await ready();await p.locator('#editRedo').click();await ready();assert.equal(await signature(),incremental,'Undo/redo must preserve exact result');
  if(!toy){let release,requested=false;await p.route('**/probability.json',async route=>{if(requested)return route.continue();requested=true;await new Promise(r=>release=r);await route.continue();});
-  await click(2);for(let i=0;i<600&&!requested;i++)await p.waitForTimeout(100);assert(requested);await p.locator('#simulationUndo').click();release();await ready();await p.unroute('**/probability.json');assert.equal(await signature(),incremental,'Stale fast result must be rejected');
+  await click(2);for(let i=0;i<600&&!requested;i++)await p.waitForTimeout(100);assert(requested);await p.locator('#editUndo').click();release();await ready();await p.unroute('**/probability.json');assert.equal(await signature(),incremental,'Stale fast result must be rejected');
  }
  // Baseline was cloned for fast publication, not overwritten by edited cells.
  await p.locator('#simulationConsider').click();await ready();assert(await p.evaluate(()=>points.every((p,i)=>JSON.stringify(CrateMapViewer.state.lookup.get(p.join(',')).terms)===originalTerms[i])));

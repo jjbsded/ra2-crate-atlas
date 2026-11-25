@@ -4,7 +4,7 @@ const{chromium}=require('playwright'),assert=require('node:assert/strict');
  const p=await b.newPage(),errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.goto((process.env.SIM_BASE||'http://127.0.0.1:8788/toy/crate-atlas/')+'about.html');
  await p.addScriptTag({content:'globalThis.CrateWebConfig={liveVersion:"raster-qa"};'});
- for(const url of ['live/mixed-painter.js','live/raster.js','original-artwork.js'])await p.addScriptTag({url});
+ for(const url of ['map-artwork.js','live/mixed-painter.js','live/raster.js','original-artwork.js'])await p.addScriptTag({url});
  const result=await p.evaluate(async()=>{
   function scene(color){
    const image=document.createElement('canvas');image.width=image.height=64;const c=image.getContext('2d');

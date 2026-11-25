@@ -5,7 +5,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||'http://127
 (async()=>{fs.mkdirSync(out,{recursive:true});const browser=await chromium.launch({channel:'msedge',headless:true});try{
  const p=await browser.newPage({viewport:{width:1900,height:1300},deviceScaleFactor:1.5}),errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.goto(base+(toy?'maps.html':'maps.html?result='+(process.env.SIM_RESULT||'/output/map-f554bd7efa5b/result.json')));
- await p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});await p.locator('#viewMode').click();await p.locator('#minimap').check();
+ await p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});await p.locator('#viewMode').click();await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')!=='true')e.click();});
  const nav=p.locator('#mapNavigationCanvas');await p.locator('#map').scrollIntoViewIfNeeded();
  const signature=()=>nav.evaluate(c=>{const a=c.getContext('2d').getImageData(0,0,c.width,Math.min(28,c.height)).data;let ink=0;for(let i=3;i<a.length;i+=4)if(a[i])ink++;return {pixels:Array.from(a),ink};});
  const sameHeader=(a,b,label)=>{assert.equal(a.ink,b.ink,label);assert.equal(a.pixels.length,b.pixels.length);assert(a.pixels.reduce((sum,v,i)=>sum+Math.abs(v-b.pixels[i]),0)/a.pixels.length<1,label+' (GPU/CPU glyph readback rounding)');};

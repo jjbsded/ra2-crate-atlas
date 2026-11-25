@@ -15,6 +15,21 @@ const sample=m.current(),cell=sample.cells.get(keys[0]),ore=m.choices.find(c=>c.
 assert.equal(m.sampleObject({type:ore.type,category:'OVERLAY'}).priority,1);assert.equal(m.sampleObject({type:'MTNK',category:'UNITS'}).priority,5);
 for(const change of [c=>c.rawLand=2,c=>c.rawLand=6,c=>c.rawLand=3,c=>c.slope=1,c=>c.level++,c=>{c.overlay=74;c.bridge={kind:'low'};},c=>c.overlay=types.indexOf('GAWALL')]){const s=structuredClone(source);change(s.cells.find(c=>c.x===x+1&&c.y===y+1));const model=M.create(s);assert(!model.placement('CAOILD',x,y,{ignoreLand:true}).allowed,'Rubble requires flat, unobstructed land even with Ignore building land/water');}
 const protectedSource=structuredClone(source);protectedSource.rules.CAOILD.IMMUNE='yes';const protectedModel=M.create(protectedSource);assert(protectedModel.place('CAOILD',x,y));assert(protectedModel.paint(keys,'chrono'),'Placed rubble remains erasable under embedded immune rules');
+// Named rubble also works for registered Mod buildings with no original map record.
+const modSource=structuredClone(source),modType='TESTOIL';
+modSource.rules.BUILDINGTYPES[9999]=modType;
+modSource.rules[modType]={...modSource.rules.CAOILD,IMAGE:'CAOILD'};
+const mod=M.create(modSource),modRuin=mod.registered.get('RUBBLE/'+modType);
+assert.deepEqual(modRuin.footprint,choice.footprint);
+assert(mod.place(modType,x,y,{object:modRuin}));
+const saved=mod.plan,entry=saved.placements[0];
+assert(entry.named&&!entry.template&&entry.category==='RUBBLE');
+const loaded=M.create(modSource);assert(loaded.import(saved));
+const instance=loaded.current().objects.find(o=>o.id===entry.id);
+assert(instance.isRubble&&instance.x===x&&instance.y===y);
+record('named-mod-rubble',loaded);
+const noRuins=structuredClone(modSource);noRuins.rules[modType].LEAVERUBBLE='no';
+const disabled=M.create(noRuins);assert(!disabled.registered.has('RUBBLE/'+modType));assert.throws(()=>disabled.normalized(saved));
 assert.equal(JSON.stringify(source),initial,'Original source is immutable');
 if(process.argv[2]){fs.mkdirSync(path.dirname(process.argv[2]),{recursive:true});fs.writeFileSync(process.argv[2],JSON.stringify(cases));}
 console.log('PASS oil rubble 2x2 flat-land validation, original artwork state, no building occupancy, three removal modes, atomic history, import and picker priority');

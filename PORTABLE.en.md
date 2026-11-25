@@ -31,7 +31,7 @@ New packages start with no Mod path and contain no absolute paths from the build
 | `output` | Analysis results, images, videos and exports. Saved results can be reopened. |
 | `runtime` | Bundled runtimes and voxel components. Do not move these separately. |
 
-Region selections are stored in the browser, keyed by the original map's SHA-256. Before changing browser, address / port, or clearing site data, use **Export regions** and later **Restore backup** on the same map. Copying the installation folder alone does not migrate browser storage.
+Region selections are stored in the browser, keyed by the original map's SHA-256. Before changing browser, address / port, or clearing site data, use **Export plan** to save placements and regions. On the same map, **Import plan** lets you restore both or either one. Copying the installation folder alone does not migrate browser storage.
 
 Legacy MIX imports under `data/resources` no longer participate in default loading. Research CLI runs can still explicitly supply `--ra2-mix` and `--yr-mix`.
 

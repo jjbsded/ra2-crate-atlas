@@ -8,9 +8,48 @@ import math
 import re
 import struct
 from collections import Counter
+from functools import lru_cache
 
 from PIL import Image
 from realmap_parser import object_records as records  # Legacy import compatibility.
+
+
+class MissingSprite(ValueError):
+    pass
+
+
+def shape_names(image, art, letter, ext, building):
+    from realmap_format import yes
+    name = art.get('IMAGE', image).lower()
+    names = []
+    if building or yes(art.get('NEWTHEATER', 'no')):
+        names.extend(name[:1]+char+name[2:]+'.shp' for char in (letter, 'g'))
+    if yes(art.get('THEATER', 'no')):
+        names.append(name+'.'+ext)
+    names.append(name+'.shp')
+    if building:
+        names.extend(name[:1]+char+name[2:]+'.shp' for char in 'tanudl')
+    return tuple(dict.fromkeys(names))
+
+
+@lru_cache(maxsize=256)
+def official_missing_building_part(version, building, slot, name, candidates):
+    from realmap_format import yes
+    from realmap_resources import THEATERS, official_artwork_index
+    try:
+        official, indexes = official_artwork_index(version)
+        if official.get(building, {}).get(slot, '').upper() != name:
+            return False
+        art = official.get(name, {})
+        names = shape_names(name, art, 't', 'tem', True)
+        if candidates != names:
+            return False
+        if yes(art.get('THEATER', 'no')):
+            image = art.get('IMAGE', name).lower()
+            names += tuple(image+'.'+ext for _, ext, _ in THEATERS.values() if ext != 'tem')
+        return not any(index.member(filename) for index in indexes for filename in names)
+    except (OSError, ValueError, KeyError):
+        return False  # Missing baseline evidence leaves an ordinary warning.
 
 
 def deployed_voxel_type(category, cfg, image):
@@ -78,7 +117,9 @@ def turret_offset(art, raw_facing, facings):
 
 class ObjectPainter:
     def __init__(self, res, theater, folder):
+        from realmap_palette_lighting import value
         self.res, self.theater, self.folder = res, theater, folder
+        self.height_lighting = bool(value(theater.get('mapLighting', {}), 'LEVEL', 0))
         self.rules = {**theater['effectiveRules']}
         for house, cfg in theater.get('mapHouses', {}).items():
             self.rules[house] = {**self.rules.get(house, {}), **cfg}
@@ -109,6 +150,8 @@ class ObjectPainter:
         name = art.get('PALETTE', default).lower().replace('~~~', self.theater['ext'])
         if yes(art.get('TERRAINPALETTE', 'no')):
             name, remap = 'iso', False
+        if name in ('unit', 'iso'):
+            name = self.theater.get('palettes', {}).get(name, name).lower()
         if not name.endswith('.pal'):
             name += self.theater['ext']+'.pal'
         color_name = self.rules.get(house, {}).get('COLOR', '')
@@ -153,24 +196,15 @@ class ObjectPainter:
         return light_palette(colors, self.voxel_brightness(obj)), name
 
     def shape(self, image, art, building=False):
-        from realmap_format import yes
-        name = art.get('IMAGE', image).lower()
-        letter = dict(TEMPERATE='t', SNOW='a', URBAN='u', NEWURBAN='n', DESERT='d', LUNAR='l')[self.theater['name']]
-        names = []
-        if building or yes(art.get('NEWTHEATER', 'no')):
-            names += [name[:1]+letter+name[2:]+'.shp', name[:1]+'g'+name[2:]+'.shp']
-        if yes(art.get('THEATER', 'no')):
-            names.append(name+'.'+self.theater['ext'])
-        names.append(name+'.shp')
-        if building:
-            names += [name[:1]+t+name[2:]+'.shp' for t in 'tanudl']
-        for filename in dict.fromkeys(names):
+        letter = self.theater.get('newTheaterChar') or dict(TEMPERATE='t', SNOW='a', URBAN='u', NEWURBAN='n', DESERT='d', LUNAR='l')[self.theater['name']]
+        names = shape_names(image, art, letter, self.theater['ext'], building)
+        for filename in names:
             try:
                 return self.get(filename), filename
             except ValueError:
                 pass
         if building:
-            for filename in dict.fromkeys(names):
+            for filename in names:
                 try:
                     raw = self.res.get(['isotemmd.mix','isotemp.mix','isosnomd.mix','isosnow.mix',
                         'isourbmd.mix','isourb.mix','isoubnmd.mix','isoubn.mix','isodesmd.mix','isodes.mix','isolunmd.mix','isolun.mix'], filename)
@@ -178,9 +212,17 @@ class ObjectPainter:
                     return raw, filename
                 except ValueError:
                     pass
-        raise ValueError('缺少贴图 '+ '/'.join(names))
+        raise MissingSprite('缺少贴图 '+ '/'.join(names))
 
-    def shp(self, image, art, cfg, house, frame=0, building=False, dx=0, dy=0, remap=True):
+    def building_part_warning(self, error, building, slot, name, art):
+        version = getattr(self.res, 'version', None)
+        if isinstance(error, MissingSprite) and version in ('ra2', 'yr'):
+            candidates = shape_names(name, art, 't', 'tem', True)
+            if official_missing_building_part(version, building, slot, name, candidates):
+                return
+        self.warnings.add(str(error))
+
+    def shp(self, image, art, cfg, house, frame=0, building=False, dx=0, dy=0, remap=True, *, default_shadow=True, brightness=31, level=0):
         from realmap_sprites import shp_frame
         from realmap_format import yes
         from realmap_sprites import shadow_frame
@@ -194,6 +236,11 @@ class ObjectPainter:
         # still use house colors at indices 16..31. TerrainPalette remains
         # excluded by colors(); explicit caller opt-outs remain supported.
         colors, palname = self.colors(art, house, remap=remap)
+        from realmap_palette_lighting import light_palette, terrain_gains, tint_palette
+        if yes(art.get('TERRAINPALETTE', 'no')):
+            colors = tint_palette(colors, terrain_gains(self.theater.get('mapLighting', {}), level))
+        elif not yes(art.get('ANIMPALETTE', 'no')):
+            colors = light_palette(colors, brightness)
         im = shp_frame(raw, frame, colors)
         pattern = self.patterned(art, house, remap)
         if pattern:
@@ -202,27 +249,34 @@ class ObjectPainter:
             indices = np.asarray(shp_frame(raw, frame, [(i, 0, 0) for i in range(256)]))[:, :, 0]
             rgba = simulation_rgba(np.array(im), indices, -(im.width//2)+dx, -(im.height//2)+dy, pattern)
             im = Image.fromarray(rgba)
-        shadow, _ = shadow_frame(raw, frame, cfg, art)
-        if not yes(art.get('SHADOW', 'yes')):
-            shadow = None
+        shadow, shadow_spec = shadow_frame(raw, frame, cfg, art, paired=True, default_shadow=default_shadow)
         opacity = max(0, min(255, round(255*(1-float(art.get('TRANSLUCENCY', '0'))/100))))
         if opacity < 255:
             im.putalpha(im.getchannel('A').point(lambda a: a*opacity//255))
         return dict(image=im, shadow=shadow, x=-(im.width//2)+dx, y=-(im.height//2)+dy,
-                    file=filename, frame=frame, palette=palname)
+                    file=filename, frame=frame, palette=palname, **shadow_spec)
+
+    def placement_slope(self, obj):
+        if obj['type'] != 'MTNK' or not obj.get('house', '').startswith('CRATE_ATLAS_SIMULATION'):
+            return 0
+        from realmap_bridges import elevated
+        cell = self.cells.get((obj.get('x'), obj.get('y')), {})
+        return 0 if obj.get('aboveGround') and elevated(cell) else cell.get('slope', 0)
 
     def parts(self, obj):
+        from functools import partial
         from realmap_format import yes, ini_integer
         cfg, image, art = self.art_for(obj['type'])
-        if image in ('NONE', '<NONE>'):
+        if image in ('NONE', '<NONE>') or yes(cfg.get('INVISIBLEINGAME', 'no')):
             return []
         house, category = obj['house'], obj['category']
         key = obj['type'], house, category, obj['facing'], obj['health'], obj['mission'], tuple(obj['upgrades'])
-        from realmap_palette_lighting import voxel_object
-        if voxel_object(category, cfg, art):
-            key += (self.voxel_brightness(obj),)
+        brightness = self.voxel_brightness(obj)
+        level = self.cells.get((obj.get('x'), obj.get('y')), {}).get('level', 0) if self.height_lighting else 0
+        key += (brightness, level, self.placement_slope(obj))
         if key in self.cache:
             return self.cache[key]
+        shp = partial(self.shp, brightness=brightness, level=level)
         parts = []
         if category == 'STRUCTURES':
             if obj['health'] == 0:
@@ -237,30 +291,40 @@ class ObjectPainter:
                 raw, _ = self.shape(rubble, rubble_art, True)
                 if struct.unpack_from('<4H', raw)[3] // 2 <= frame:
                     return []
-                parts = [self.shp(rubble, rubble_art, cfg, '', frame, True, dy=-15, remap=False)]
+                parts = [shp(rubble, rubble_art, cfg, '', frame, True, dy=-15, remap=False)]
                 self.cache[key] = parts
                 return parts
             damaged = obj['health'] < 128
             frame = ini_integer(art.get('LOOPSTART', '0')) + int(damaged)
             if art.get('BIBSHAPE'):
                 bid = art['BIBSHAPE'].upper()
+                bib = self.art.get(bid, {})
                 try:
-                    parts.append(self.shp(bid, self.art.get(bid, {}), cfg, house, building=True, dy=-15))
+                    parts.append(shp(bid, bib, cfg, house, building=True, dy=-15))
                 except ValueError as error:
-                    self.warnings.add(str(error))
-            parts.append(self.shp(image, art, cfg, house, frame, True, dy=-15))
-            for k in ('IDLEANIM', 'ACTIVEANIM', 'ACTIVEANIMTWO', 'ACTIVEANIMTHREE', 'ACTIVEANIMFOUR',
-                      'SUPERANIM', 'SUPERANIMTWO', 'SUPERANIMTHREE', 'SUPERANIMFOUR'):
-                aid = art.get(k+'DAMAGED' if damaged and art.get(k+'DAMAGED') else k, '').upper()
+                    self.building_part_warning(error, image, 'BIBSHAPE', bid, bib)
+            parts.append(shp(image, art, cfg, house, frame, True, dy=-15))
+            # SuperAnim / Two / Three / Four are mutually exclusive charge
+            # states, not four layers. Show the ready static state when one
+            # exists, otherwise the ordinary idle state; never stack opening
+            # and closing transitions onto it. This is a preview, not a timer.
+            super_slot = 'SUPERANIMTHREE' if art.get('SUPERANIMTHREE', '').upper() not in ('', 'NONE', '<NONE>') else 'SUPERANIM'
+            for k in ('IDLEANIM', 'ACTIVEANIM', 'ACTIVEANIMTWO', 'ACTIVEANIMTHREE', 'ACTIVEANIMFOUR', super_slot):
+                animation_key = k+'DAMAGED' if damaged and art.get(k+'DAMAGED') else k
+                aid = art.get(animation_key, '').upper()
                 if not aid or obj['health'] == 0:
                     continue
                 a = self.art.get(aid, {})
+                if aid in ('NONE', '<NONE>') or a.get('IMAGE', '').upper() in ('NONE', '<NONE>'):
+                    continue
                 try:
-                    parts.append(self.shp(aid, a, cfg, house, ini_integer(a.get('LOOPSTART', '0')), True,
+                    part = shp(aid, a, cfg, house, ini_integer(a.get('LOOPSTART', a.get('START', '0'))), True,
                         ini_integer(art.get(k+'X', '0'))+ini_integer(a.get('XDRAWOFFSET', '0')),
-                        -15+ini_integer(art.get(k+'Y', '0'))+ini_integer(a.get('YDRAWOFFSET', '0'))))
+                        -15+ini_integer(art.get(k+'Y', '0'))+ini_integer(a.get('YDRAWOFFSET', '0')), default_shadow=False)
+                    part.update(animationSlot=k, animationType=aid)
+                    parts.append(part)
                 except ValueError as error:
-                    self.warnings.add(str(error))
+                    self.building_part_warning(error, image, animation_key, aid, a)
             if yes(cfg.get('TURRET', 'no')) and cfg.get('TURRETANIM'):
                 turret = cfg['TURRETANIM'].upper()
                 if yes(cfg.get('TURRETANIMISVOXEL', 'no')):
@@ -272,14 +336,14 @@ class ObjectPainter:
                     a = self.art.get(turret, {})
                     facings = max(1, ini_integer(a.get('FACINGS', '32')))
                     facing = (facings+7*facings//8-obj['facing']*facings//256) % facings
-                    parts.append(self.shp(turret, a, cfg, house, ini_integer(a.get('LOOPSTART', '0'))+facing*max(1,ini_integer(cfg.get('TURRETANIM.IDLEFRAMES','1'))), True,
+                    parts.append(shp(turret, a, cfg, house, ini_integer(a.get('LOOPSTART', '0'))+facing*max(1,ini_integer(cfg.get('TURRETANIM.IDLEFRAMES','1'))), True,
                         ini_integer(cfg.get('TURRETANIMX', '0')), -15+ini_integer(cfg.get('TURRETANIMY', '0'))))
             for upgrade in obj['upgrades']:
                 if upgrade.upper() in ('NONE', '<NONE>', '0', ''):
                     continue
                 _, uid, ua = self.art_for(upgrade.upper())
                 try:
-                    parts.append(self.shp(uid, ua, cfg, house, building=True, dy=-15))
+                    parts.append(shp(uid, ua, cfg, house, building=True, dy=-15, default_shadow=False))
                 except ValueError as error:
                     self.warnings.add(str(error))
         elif category == 'INFANTRY':
@@ -290,7 +354,7 @@ class ObjectPainter:
             seqkey = 'DEPLOYED' if deployment_mission(category, cfg, image, obj['mission']) and 'DEPLOYED' in seq else 'GUARD'
             f = [ini_integer(v) for v in seq.get(seqkey, '0,1,1').split(',')]
             frame = f[0] + ((7-obj['facing']//32) % 8)*(f[2] if len(f)>2 else 1)
-            parts.append(self.shp(image, art, cfg, house, frame))
+            parts.append(shp(image, art, cfg, house, frame))
         elif yes(art.get('VOXEL', 'no')):
             if deployment_mission(category, cfg, image, obj['mission']):
                 target = deployed_voxel_type(category, cfg, image)
@@ -307,7 +371,7 @@ class ObjectPainter:
             standing = 'STANDINGFRAMES' in art
             frame = ini_integer(art.get('STARTSTANDFRAME' if standing else 'STARTWALKFRAME', '0'))
             frame += facing*max(1, ini_integer(art.get('STANDINGFRAMES' if standing else 'WALKFRAMES', '1')))
-            parts.append(self.shp(image, art, cfg, house, frame))
+            parts.append(shp(image, art, cfg, house, frame))
             if yes(cfg.get('TURRET', 'no')):
                 # SHP turrets have 32 directions: a separate <image>tur.shp,
                 # or frames immediately after Facings*WalkFrames in the body.
@@ -325,9 +389,10 @@ class ObjectPainter:
                     if turret_frame >= struct.unpack_from('<4H', raw)[3]:
                         raise ValueError('SHP 炮塔帧越界：'+turret)
                     dx, dy = turret_offset(art, obj['facing'], facings)
-                    part = self.shp(turret, turret_art, cfg, house, turret_frame, dx=dx, dy=dy)
+                    part = shp(turret, turret_art, cfg, house, turret_frame, dx=dx, dy=dy)
                     if not yes(art.get('USETURRETSHADOW', 'no')):
                         part['shadow'] = None
+                        part.update(shadowStatus='UseTurretShadow=no', shadowPixels=0)
                     parts.append(part)
                 except (ValueError, struct.error) as error:
                     self.warnings.add(obj['type']+' 炮塔：'+str(error))
@@ -368,7 +433,8 @@ class ObjectPainter:
             facing = (obj['facing']//8-8) % 32
             if turret:
                 facing = (obj['facing']//8-8) % 32
-            casts = not (yes(cfg.get('NOSHADOW', 'no')) or yes(art.get('NOSHADOW', 'no')))
+            from realmap_sprites import casts_shadow
+            casts = casts_shadow(cfg, art)
             # Vehicle turrets/barrels are not separate casters by default.
             if turret or i > 0:
                 casts = False  # UseTurretShadow applies to SHP turrets, not VXL.
@@ -378,7 +444,7 @@ class ObjectPainter:
             dy = ini_integer(cfg.get('TURRETANIMY', '0'))-15 if turret else 0
             pattern = self.patterned(art, obj['house'])
             im, shadow, x, y, sx, sy = self.voxels.draw(vxl, hva, facing, offsets, angle, colors,
-                shadow_section=shadow_section, shadow_scale=shadow_scale,
+                shadow_section=shadow_section, shadow_scale=shadow_scale, slope=self.placement_slope(obj),
                 remap_origin=(dx,dy) if pattern else None, remap_pattern=pattern)
             parts.append(dict(image=im, shadow=shadow,
                 x=x+dx, y=y+dy, shadowX=sx+dx, shadowY=sy+dy, file=name.lower()+'.vxl', frame=facing, palette=palname,
@@ -390,23 +456,31 @@ class ObjectPainter:
             parts[-2], parts[-1] = parts[-1], parts[-2]
         return parts
 
-    def prepare(self, cells, origin, *, event_groups=None):
+    def prepare(self, cells, origin, *, event_groups=None, progress=None):
         from realmap_bridges import elevated
+        from realmap_format import yes
         self.cells = cells
         events, counts = [], Counter()
         hidden = []
         roofs = {}
         empty_foundations = set(self.theater.get('emptyFoundationObjectIds', []))
+        overlays = self.theater.get('overlayStructureIds', ())
         for obj in self.theater.get('mapObjects', []):
-            if obj['category'] != 'STRUCTURES' or obj['health'] == 0 or obj['id'] in empty_foundations:
+            if obj['category'] != 'STRUCTURES' or obj['health'] == 0 or obj['id'] in empty_foundations or obj['id'] in overlays:
                 continue
-            _, _, art = self.art_for(obj['type'])
+            cfg, image, art = self.art_for(obj['type'])
+            if image in ('NONE', '<NONE>') or yes(cfg.get('INVISIBLEINGAME', 'no')):
+                continue
             footprint = visual_foundation(art)
             front = max(dx+dy for dx, dy in footprint)
             for dx, dy in footprint:
                 p = obj['x']+dx, obj['y']+dy
-                roofs[p] = max(roofs.get(p,0), obj['x']+obj['y']+front+.7)
-        for obj in self.theater.get('mapObjects', []):
+                roofs[p] = max(roofs.get(p, 0), obj['x']+obj['y']+front+.8)
+        for number,obj in enumerate(self.theater.get('mapObjects', []),1):
+            if progress and (number==1 or number%8==0):progress(number,len(self.theater['mapObjects']))
+            if obj['id'] in overlays:
+                hidden.append(dict(id=obj['id'], type=obj['type'], reason='converted-to-overlay'))
+                continue
             if obj['id'] in empty_foundations:
                 hidden.append(dict(id=obj['id'], type=obj['type'], reason='registered-empty-foundation'))
                 self.audit.append({**obj, 'parts': [], 'loadState': 'registered-empty-foundation'})
@@ -417,7 +491,8 @@ class ObjectPainter:
             try:
                 parts = self.parts(obj)
                 if not parts:
-                    hidden.append(dict(id=obj['id'],type=obj['type'],reason='Image=None'))
+                    invisible = yes(self.rules.get(obj['type'], {}).get('INVISIBLEINGAME', 'no'))
+                    hidden.append(dict(id=obj['id'],type=obj['type'],reason='InvisibleInGame=yes' if invisible else 'Image=None'))
                     continue
                 cfg, aid, art = self.art_for(obj['type'])
                 x = 30*(obj['x']-obj['y'])+origin[0]
@@ -428,8 +503,6 @@ class ObjectPainter:
                 if on_deck:
                     y -= 60
                 depth = obj['x']+obj['y']+.6
-                if obj['category'] == 'AIRCRAFT':
-                    depth = max(depth, roofs.get((obj['x'],obj['y']), 0)+.1)
                 if obj['category'] == 'INFANTRY':
                     dx, dy = {2:(15,0), 3:(-15,0), 4:(0,7)}.get(obj['subcell'], (0,0))
                     x += dx; y += dy; depth += dy/15
@@ -437,6 +510,9 @@ class ObjectPainter:
                     # Flat rubble stays below every mobile object within its
                     # foundation, including the unit at its rear anchor cell.
                     depth = obj['x']+obj['y']+.2 if obj['health'] == 0 else depth+max(dx+dy for dx, dy in visual_foundation(art))
+                elif obj['category'] in ('UNITS', 'INFANTRY', 'AIRCRAFT'):
+                    # Parked or docking units stay above the building at their cell.
+                    depth = max(depth, roofs.get((obj['x'], obj['y']), depth))
                 group = [] if event_groups is not None else None
                 for part in parts:
                     event = (depth, obj['x'], x, y, c['level']+(4 if on_deck else 0), part)

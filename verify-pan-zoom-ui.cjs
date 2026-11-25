@@ -39,7 +39,6 @@ const base=process.env.SIM_BASE||'http://127.0.0.1:8767/',toy=process.env.SIM_ED
   }
   assert.equal(await p.evaluate(()=>CrateMapViewer.simulation.model.plan.placements.length),0,'Right-button navigation must not place units');
   assert.equal(await p.locator('#simulationPlaceShape').inputValue(),'line');
-  assert.equal(await p.locator('#simulationPaintMethod').inputValue(),'brush');
   await p.locator('#simulationObject').selectOption('MTNK');await p.locator('#map').scrollIntoViewIfNeeded();
   const ends=await p.evaluate(()=>{
    const v=CrateMapViewer,m=v.simulation.model;let row;

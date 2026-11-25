@@ -7,6 +7,11 @@ import subprocess
 ROOT = Path(__file__).resolve().parent
 files = {s.decode('utf8') for s in subprocess.check_output(
     ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=ROOT).split(b'\0') if s}
+# Review the working tree without requiring staging, including intentional
+# removal of obsolete generated resources. Required build inputs are checked
+# independently below, so deleting an active module still fails verification.
+files.difference_update(s.decode('utf8') for s in subprocess.check_output(
+    ['git', 'ls-files', '--deleted', '-z'], cwd=ROOT).split(b'\0') if s)
 builder = runpy.run_path(str(ROOT/'build-portable.py'))
 expected = set(builder['APPLICATION_MODULES']) | set(builder['EXTRA_FILES']) | set(builder['DATA_FILES'])
 expected.update(p.relative_to(ROOT).as_posix() for p in builder['frontend_files']())
@@ -14,7 +19,9 @@ assert not expected-files, 'Git ignores release inputs: '+str(sorted(expected-fi
 for name in files:
     assert not name.startswith(('data/', 'profiles/')), 'Personal resources staged: '+name
     if name.startswith('assets/'):
-        assert name in {'assets/urban-trees/sprites.zip', 'assets/urban-trees/provenance.json'}, 'Unreviewed resource staged: '+name
+        assert name in {'assets/urban-trees/sprites.zip', 'assets/urban-trees/provenance.json', 'assets/campaign-material-sources.json'}, 'Unreviewed resource staged: '+name
+    if name.startswith('simulation-assets/'):
+        assert name in expected, 'Unlisted simulation asset staged: '+name
     if name.startswith('output/'):
         assert name in expected, 'Analysis output staged: '+name
     path = ROOT/name

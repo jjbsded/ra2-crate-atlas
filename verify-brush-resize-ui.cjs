@@ -6,7 +6,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||'http://127
  const p=await browser.newPage({viewport:{width:1900,height:1300}}),errors=[];p.on('pageerror',e=>errors.push(e.stack));
  await p.goto(base+(toy?'index.html':'maps.html?result='+(process.env.SIM_RESULT||'/output/map-9684d7dc1f8b/result.json')));
  await p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});
- await p.locator('#simulationPlaceTab').click();await p.locator('#minimap').uncheck();
+ await p.locator('#simulationPlaceTab').click();await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});
  const key=async k=>{await p.locator('#map').focus();await p.keyboard.press(k);},scale=()=>p.evaluate(()=>CrateMapViewer.state.scale),size=()=>p.locator('#simulationPlaceSize').inputValue();
  const hover=async()=>{await p.locator('#map').scrollIntoViewIfNeeded();const point=await p.evaluate(()=>{const v=CrateMapViewer,s=v.state,r=s.data.rendering,c=s.cells.filter(c=>c.surfaceVisibility===1&&c.cameraCoverage===1&&v.simulation.model.placement('MTNK',c.x,c.y).allowed).reduce((a,c)=>(c.px-r.width/2)**2+(c.py-r.height/2)**2<(a.px-r.width/2)**2+(a.py-r.height/2)**2?c:a);s.scale=1.6;s.x=v.area.x+v.area.w/2-c.px*s.scale;s.y=v.area.y+v.area.h/2-c.py*s.scale;v.draw();const b=document.getElementById('map').getBoundingClientRect(),k=Math.min(b.width/v.viewport.width,b.height/v.viewport.height);return{x:b.x+(b.width-v.viewport.width*k)/2+(s.x+c.px*s.scale)*k,y:b.y+(b.height-v.viewport.height*k)/2+(s.y+c.py*s.scale)*k};});await p.mouse.move(point.x,point.y);return point;};
  const wheel=async()=>{const before=await scale();await p.mouse.wheel(0,-100);return before;};

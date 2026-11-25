@@ -2,9 +2,9 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const workers=[],radius=value=>Math.max(1,Math.min(32,Number(value)||3)),activity=[];let state,range=3,redraws=0,changes=0,editing=false;
-const context={performance,URL,console,setTimeout,clearTimeout,document:{baseURI:'http://localhost/maps.html'},CrateBuffSource:require('./buff-source.js'),CrateProbability:{heatStyle:()=>({})},CrateUnitBuff:{radius},CrateBuffReference:require('./buff-reference.js'),Worker:class{constructor(){this.messages=[];workers.push(this);}postMessage(m){this.messages.push(m);}emit(m){this.onmessage({data:m});}},scheduler:{postTask:async fn=>fn()}};
+const context={performance,URL,console,setTimeout,clearTimeout,document:{baseURI:'http://localhost/maps.html'},CrateBuffSource:require('./buff-source.js'),CrateProbability:{heatStyle:()=>({})},CrateUnitBuff:{radius},CrateBuffReference:require('./buff-reference.js'),Worker:class extends EventTarget{constructor(){super();this.messages=[];workers.push(this);}postMessage(m){this.messages.push(m);}terminate(){this.terminated=true;}emit(m){this.onmessage({data:m});}},scheduler:{postTask:async fn=>fn()}};
 vm.createContext(context);vm.runInContext(fs.readFileSync('buff-expectation-ui.js','utf8'),context);
-const fixture=sha=>{const cells=[{x:5,y:5,px:20,py:20,level:0,land:0,candidate:true,primary:true,track:true,status:'crate',surface:[[[0,-15],[30,0],[0,15],[-30,0]]]}],data={metadata:{sourceSha256:sha,version:'yr',size:[0,0,10,10]},rendering:{origin:[0,0],width:600,height:300},probability:{exact:{}},cells};return {data,lookup:new Map(cells.map(c=>[c.x+','+c.y,c]))};};
+const fixture=sha=>{const cells=[{x:5,y:5,px:20,py:20,level:0,land:0,candidate:true,primary:true,track:true,status:'crate',surface:[[[0,-15],[30,0],[0,15],[-30,0]]]}],data={metadata:{sourceSha256:sha,version:'yr',size:[0,0,10,10]},rendering:{origin:[0,0],width:600,height:300},probability:{exact:{denominator:'10',coefficients:[{n:1,numerator:'1'}]}},cells};return {data,lookup:new Map(cells.map(c=>[c.x+','+c.y,c]))};};
 const flush=async()=>{await new Promise(resolve=>setTimeout(resolve,0));for(let n=0;n<20;n++)await Promise.resolve();};
 (async()=>{state=fixture('first');const field=context.CrateBuffExpectationUI.create({getState:()=>state,getRadius:()=>range,isEditing:()=>editing,schedule:()=>redraws++,onChange:()=>changes++,onPending:(pending,work)=>activity.push({pending,...work})});
  field.refresh();await flush();assert.equal(workers.length,1);const worker=workers[0],jobs=()=>worker.messages.filter(m=>m.radius),first=jobs()[0];assert(first);assert(field.status.pending);assert.equal(redraws,0);
@@ -41,5 +41,14 @@ const flush=async()=>{await new Promise(resolve=>setTimeout(resolve,0));for(let 
  {const gates=[];let paused=false,resume;context.CrateMapPriority={get blocked(){return paused;},wait:()=>new Promise(resolve=>resume=resolve)};
  context.scheduler.postTask=fn=>new Promise(resolve=>gates.push(()=>resolve(fn())));range=8;field.refresh();await flush();assert(gates.length);const count=jobs().length;paused=true;gates.shift()();await flush();assert.equal(jobs().length,count,'A queued task must yield to a newly arrived first input');
  context.scheduler.postTask=async fn=>fn();paused=false;resume();await flush();assert.equal(jobs().length,count+1);worker.emit(reply(jobs().at(-1),8));assert(!field.status.pending);delete context.CrateMapPriority;}
- console.log('PASS background precompute, numeric/raster activity, hidden-raster reuse, stroke coalescing, latest source/radius/map, preview cancellation, async stale-batch exclusion and queued-task input priority');
+ range=9;field.refresh();await flush();const failedJob=jobs().at(-1);
+ const failure=field.ready();worker.dispatchEvent(new Event('messageerror'));
+ await assert.rejects(failure,/Buff/);assert(worker.terminated);
+ assert(field.rankingSource().error);assert(!field.rankingSource().pending);
+ field.retry();await flush();const replacement=workers.at(-1);assert.notEqual(worker,replacement);
+ const newJob=replacement.messages.find(m=>m.radius);assert(newJob.data,'A new worker requires a full source');
+ worker.emit(reply(failedJob,999));assert.equal(field.get(5,5),0);
+ const recovered=field.ready();replacement.emit(reply(newJob,5));await recovered;
+ assert.equal(field.rankingSource().error,undefined);assert.equal(field.get(5,5),5);
+ console.log('PASS background precompute, numeric/raster activity, hidden-raster reuse, stroke coalescing, latest source/radius/map, preview cancellation, stale-batch exclusion, input priority and worker recovery');
 })().catch(e=>{console.error(e);process.exitCode=1;});

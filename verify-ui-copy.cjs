@@ -13,9 +13,9 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||'http://127
   if(toy){await p.locator('#mapFile').setInputFiles('D:/SteamLibrary/steamapps/common/Command & Conquer Red Alert II/SAVE537E-20261104-155756-719000.map');await p.waitForFunction(()=>CrateMapViewer.state.data.metadata.filename==='SAVE537E-20261104-155756-719000.map'&&!CrateMapViewer.state.busy,null,{timeout:120000});}
   assert.equal(await p.evaluate(()=>CrateI18n.language),language);
   assert.equal(await p.evaluate(()=>CrateMapViewer.state.data.probability.model),'finite-retry-v2');assert.equal(await p.evaluate(()=>CrateMapViewer.state.data.probability.attemptLimit),1000);
-  const labels=await p.locator('#stats .stat span').allTextContents();assert(labels.includes(language==='en'?'Created':'生成成功'));assert(labels.includes(language==='en'?'Failed':'生成失败'));assert(!labels.some(t=>/未出箱|No crate/.test(t)));
+  assert.equal(await p.locator('#stats').count(),0);const labels=await p.evaluate(()=>copyCanvas);assert(labels.some(t=>t.includes(language==='en'?'Created':'生成成功')));assert(labels.some(t=>t.includes(language==='en'?'Failed':'生成失败')));assert(!labels.some(t=>/未出箱|No crate/.test(t)));
   const mass=await p.evaluate(()=>{const e=CrateMapViewer.state.data.probability.exact,values=e.coefficients.map(c=>BigInt(c.numerator));return CrateMapViewer.state.data.cells.reduce((s,c)=>s+c.terms.reduce((n,[i,hits])=>n+values[i]*BigInt(hits),0n),0n)+BigInt(e.failureNumerator)===BigInt(e.denominator);});assert(mass,'Exact UI report success/failure mass');
-  const title=language==='en'?'Red Alert 2 Map Crate Probability Calculator':'红警2地图箱子概率计算器';
+  const title=(language==='en'?'Red Alert 2 Map Crate Probability Calculator':'红警2地图箱子概率计算器')+(toy?(language==='en'?' · Toy Lite (desktop recommended)':'·Toy简略版(建议使用电脑端)'):'');
   assert.equal(await p.title(),title);assert.equal(await p.locator('h1').innerText(),title);
   assert(await p.locator('.app-header .eyebrow').isHidden());assert(await p.locator('.app-header p').isHidden());
   if(toy)assert.equal(await p.locator('a[href^="https://"],a[href^="http://"]').count(),0);

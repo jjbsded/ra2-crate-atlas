@@ -34,6 +34,7 @@ class LifecycleChecks(unittest.TestCase):
         for script in ("import time; print('READY', flush=True); time.sleep(30)", "print('READY', flush=True)"):
             with self.subTest(script=script):
                 renderer = VoxelRenderer.__new__(VoxelRenderer)
+                renderer.scratch = tempfile.TemporaryDirectory(dir=voxel.ROOT/'output')
                 renderer.process = subprocess.Popen([sys.executable, '-u', '-c', script],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))

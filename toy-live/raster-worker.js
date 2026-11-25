@@ -1,6 +1,6 @@
 /* Use the same pixel compositor as the UI, with an independent scene owner. */
 'use strict';
-importScripts('mixed-painter.js');
+importScripts('mixed-painter.js','../map-artwork.js');
 let scene=null,paint=null,buckets=null;
 self.onmessage=({data})=>{const{id}=data;try{
  if(data.scene){
@@ -25,9 +25,14 @@ self.onmessage=({data})=>{const{id}=data;try{
   if(count>64){
    const ids=new Set();for(let y=Math.floor(top/512);y<Math.ceil(bottom/512);y++)for(let x=Math.floor(left/512);x<Math.ceil(right/512);x++)for(const i of buckets[layer].get(x+','+y)||[])ids.add(i);
    paint(ctx,[...ids].sort((a,b)=>a-b),scene.layers[layer]);
-  }else for(let y=Math.floor(top/512);y<Math.ceil(bottom/512);y++)for(let x=Math.floor(left/512);x<Math.ceil(right/512);x++){
-   const chunk=new OffscreenCanvas(512,512),part=chunk.getContext('2d');part.translate(-x*512,-y*512);
-   paint(part,buckets[layer].get(x+','+y)||[],scene.layers[layer]);ctx.drawImage(chunk,x*512,y*512);
+  }else{
+   const bleed=Math.max(2,Math.ceil(1/Math.min(w/sw,h/sh)));
+   for(let y=Math.floor(top/512);y<Math.ceil(bottom/512);y++)for(let x=Math.floor(left/512);x<Math.ceil(right/512);x++){
+    const l=x*512-bleed,t=y*512-bleed,r=l+512+2*bleed,b=t+512+2*bleed,ids=new Set();
+    for(let by=Math.floor(t/512);by<Math.ceil(b/512);by++)for(let bx=Math.floor(l/512);bx<Math.ceil(r/512);bx++)for(const i of buckets[layer].get(bx+','+by)||[]){const c=scene.commands[scene.layers[layer][i]],a=scene.data.assets[c.id];if(c.x<r&&c.x+a[3]>l&&c.y<b&&c.y+a[4]>t)ids.add(i);}
+    const chunk=new OffscreenCanvas(512+2*bleed,512+2*bleed),part=chunk.getContext('2d');part.translate(-l,-t);
+    paint(part,[...ids].sort((a,b)=>a-b),scene.layers[layer]);CrateMapArtwork.tile(ctx,chunk,x*512,y*512,512,512,bleed);
+   }
   }
   const image=canvas.transferToImageBitmap();self.postMessage({id,images:[image]},[image]);return;
  }
