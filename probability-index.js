@@ -5,8 +5,9 @@
  const _t=_i18n?.t||((s,...v)=>Array.isArray(s)?s.reduce((a,p,i)=>a+(i?v[i-1]:'')+p,''):s);
  const M=typeof module!=='undefined'?require('./model.js'):root.CrateModel;
  const cache=new Map();
+ globalThis.CrateCacheDebug?.track('prob.index',cache,8);
  function signature(world){return JSON.stringify([M.MAP,world]);}
- function remember(key,value){if(cache.size>=8)cache.delete(cache.keys().next().value);cache.set(key,value);return value;}
+ function remember(key,value){if(cache.size>=8){globalThis.CrateCacheDebug?.evict('prob.index');cache.delete(cache.keys().next().value);}cache.set(key,value);return value;}
  function prepare(world){
   const key=signature(world);if(cache.has(key))return cache.get(key);
   const side=M.MAP.w+M.MAP.h-1,N=side*side,maxRadius=Math.min(M.MAP.w+M.MAP.h,32)-1;

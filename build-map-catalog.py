@@ -2,7 +2,6 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-import ctypes
 import hashlib
 import inspect as code_inspect
 import json
@@ -14,24 +13,11 @@ from runtime_bootstrap import ROOT
 from realmap_resources import resources, readmix
 from realmap_format import ini, number, yes, sha
 from realmap_parser import parse_map, LANDS, land_after
-from official_maps import MODES, display_name, group_maps
+from official_maps import MODES, display_name, group_maps, simplified
 from crate_generation import inspect as inspect_crates
 
 sys.path.insert(0, str(ROOT/'resource_context'))
 from ra2mod import parse_csf
-
-
-def simplified(text):
-    if not text:
-        return text
-    function = ctypes.windll.kernel32.LCMapStringEx
-    function.argtypes = [ctypes.c_wchar_p,ctypes.c_uint,ctypes.c_wchar_p,ctypes.c_int,
-                        ctypes.c_wchar_p,ctypes.c_int,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_longlong]
-    function.restype = ctypes.c_int
-    out = ctypes.create_unicode_buffer(len(text)*2+2)
-    if not function('zh-CN',0x02000000,text,len(text),out,len(out),None,None,0):
-        raise OSError('无法将官方中文地图名转换为简体')
-    return out.value
 
 
 def crate_fingerprint(cells, meta, rules, map_ini):
@@ -150,6 +136,45 @@ def probability_fingerprint(cells, meta, rules, map_ini, folder):
     return sha(json.dumps(payload,sort_keys=True,separators=(',',':')).encode())
 
 
+def add_ra2_requirements(entries, archive):
+    """Record verified YR-only content independently from menu membership."""
+    from realmap_parser import UNIT_REGISTRIES, object_records
+    from realmap_format import decode_pack
+    from realmap_resources import THEATERS_BY_VERSION
+    import struct
+
+    ra2, yr = resources('ra2'), resources('yr')
+    tables = {**UNIT_REGISTRIES, 'STRUCTURES': 'BUILDINGTYPES', 'TERRAIN': 'TERRAINTYPES'}
+    unique = {table: {s.upper() for s in yr.rules[table].values()} -
+                     {s.upper() for s in ra2.rules[table].values()} for table in tables.values()}
+    definitions = {}
+    for entry in entries:
+        variant, theater = entry['variants'].get('yr'), entry['theater']
+        if not variant or 'ra2' in entry['variants'] or theater not in THEATERS_BY_VERSION['ra2']:
+            continue
+        m = ini(archive.read(variant['path']))
+        kinds = set()
+        for obj in object_records(m):
+            if obj['type'] in unique[tables[obj['category']]]:
+                kinds.add('buildings' if obj['category'] == 'STRUCTURES' else 'units')
+        if any(name.upper() in unique['TERRAINTYPES'] for name in m.get('TERRAIN', {}).values()):
+            kinds.add('terrain')
+        if theater not in definitions:
+            definitions[theater] = [[item[1] for item in res.theater(theater)['definitions']] for res in (ra2, yr)]
+        base_tiles, yr_tiles = definitions[theater]
+        w, h = entry['size']
+        packed = decode_pack(m, 'IsoMapPack5', None)
+        if len(packed) % 11 == 4 and packed[-4:] == bytes(4):
+            packed = packed[:-4]
+        for x, y, tile, *_ in struct.iter_unpack('<hhIBBB', packed):
+            if w < x+y <= w+2*h and abs(x-y) < w and 0 <= tile < len(yr_tiles):
+                if tile >= len(base_tiles) or base_tiles[tile] != yr_tiles[tile]:
+                    kinds.add('terrain')
+                    break
+        if kinds:
+            entry['yrContent'] = sorted(kinds)
+
+
 def build(game, output, jobs=3):
     output.mkdir(parents=True,exist_ok=True)
     scratch = ROOT/'output/official-map-build'
@@ -203,6 +228,8 @@ def build(game, output, jobs=3):
                 if source['path'] not in archive.namelist():archive.writestr(source['path'],raw)
                 if index%25==0:print(f'{index}/{len(tasks)} sources compared',flush=True)
     entries=group_maps(sources)
+    with zipfile.ZipFile(package) as archive:
+        add_ra2_requirements(entries, archive)
     # Preserve old deep links without retaining duplicate visible options.
     for old in previous['maps']:
         keys={(v,s['file']) for v,s in old['variants'].items()}

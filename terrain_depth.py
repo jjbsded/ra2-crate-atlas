@@ -126,6 +126,41 @@ def fit_relief_surfaces(u, h, v, planes):
     return (s+d)/2,target,(s-d)/2
 
 
+def relief_rectangles(opaque, ids, alt):
+    """Merge only coplanar, opaque pixel quads. Retain the original split on creases."""
+    h,w=opaque.shape
+    # Heights from quarter-pixel corners and fitted TMP planes are rational.
+    # Use an integer comparison only when the conversion is exact to float precision.
+    height=np.zeros(ids.shape, dtype=np.float64)
+    height[ids>=0]=alt
+    units=np.rint(height*3600).astype(np.int32)
+    exact=np.abs(height-units/3600)<1e-6
+    dx=units[:-1,1:]-units[:-1,:-1]
+    dy=units[1:,:-1]-units[:-1,:-1]
+    planar=(opaque & exact[:-1,:-1] & exact[1:,:-1] & exact[:-1,1:] & exact[1:,1:]
+            & (units[1:,1:]-units[1:,:-1]==dx))
+    join=planar[:,1:] & planar[:,:-1] & (dx[:,1:]==dx[:,:-1]) & (dy[:,1:]==dy[:,:-1])
+    quads=[]; previous={}
+    for y in range(h):
+        starts=np.flatnonzero(opaque[y] & ~np.r_[False,join[y]])
+        ends=np.flatnonzero(opaque[y] & ~np.r_[join[y],False])+1
+        row={}
+        for x,r in zip(starts,ends):
+            key=(x,r,dx[y,x],dy[y,x]) if planar[y,x] else None
+            quad=previous.get(key)
+            if quad is None:
+                quad=[y,x,y+1,r];quads.append(quad)
+            else:
+                quad[2]=y+1
+            if key is not None:
+                row[key]=quad
+        previous=row
+    top,left,bottom,right=np.asarray(quads).T
+    a,b=ids[top,left],ids[top,right]
+    c,d=ids[bottom,left],ids[bottom,right]
+    return np.column_stack((a,c,b,b,c,d))
+
+
 def relief_mesh(raw, sub, parts):
     """Return a shared local mesh and its original RGBA texture, or no mesh.
 
@@ -154,8 +189,8 @@ def relief_mesh(raw, sub, parts):
     opaque=np.asarray(image)[:,:,3]!=0
     if not opaque.any() or not np.isfinite(depth[opaque]).all() or np.any(depth[opaque]>60):
         return None
-    # Pixel corners share averaged depths. Each painted pixel retains its own
-    # two triangles, including the one-pixel rock tips and irregular silhouette.
+    # Recover shared pixel corners before merging planar regions. Thin rock
+    # tips, holes and the original triangle diagonal at depth creases survive.
     h,w=depth.shape
     total=np.zeros((h+1,w+1),dtype=np.float32)
     count=np.zeros((h+1,w+1),dtype=np.float32)
@@ -174,9 +209,10 @@ def relief_mesh(raw, sub, parts):
     vertices=np.column_stack((u,alt,v,cx/w,1-cy/h)).astype('<f4')
     ids=np.full((h+1,w+1),-1,dtype=np.int32)
     ids[valid]=np.arange(len(vertices))
-    py,px=np.nonzero(opaque)
-    a=ids[py,px];b=ids[py,px+1];c=ids[py+1,px];d=ids[py+1,px+1]
-    indices=np.column_stack((a,c,b,b,c,d)).astype('<u4')
+    indices=relief_rectangles(opaque,ids,alt)
+    used,remapped=np.unique(indices.ravel(),return_inverse=True)
+    vertices=vertices[used]
+    indices=remapped.astype('<u4')
     return dict(vertices=base64.b64encode(vertices.tobytes()).decode('ascii'),
                 indices=base64.b64encode(indices.tobytes()).decode('ascii'),
-                vertexCount=len(vertices),triangles=int(opaque.sum()*2)),image
+                vertexCount=len(vertices),triangles=int(indices.size//3)),image

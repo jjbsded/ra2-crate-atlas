@@ -10,7 +10,7 @@ function fixture(toy=true){
   setTimeout(fn){timers.set(++next,fn);return next;},clearTimeout:id=>timers.delete(id),
   queueMicrotask:fn=>Promise.resolve().then(fn),requestAnimationFrame:fn=>fn(),addEventListener:(name,fn)=>events[name]=fn,
   crypto:{randomUUID:()=>String(++next)},
-  CrateSimulationAssets:{prepare:async()=>{}},CrateSimulationModel:{create:source=>({source,current(){}}),empty:()=>({objects:{},overlays:{},placements:[]})}
+  CrateSimulationAssets:{prepare:async()=>{}},CrateSimulationModel:{create:source=>({source,current(){},setRange(next){this.source=next;}}),empty:()=>({objects:{},overlays:{},placements:[]})}
  };
  const api={json:async(url,options)=>{
   if(options?.body){const payload=JSON.parse(options.body);requests.push({url,payload});}
@@ -20,7 +20,7 @@ function fixture(toy=true){
  },waitForMapJob:async(token,options)=>{const work=deferred();jobs.push({...work,progress:options.onProgress,signal:options.signal});return work.promise;}};
  context.CrateLocalAPI=api;
  if(toy)context.CrateMapPlatform={simulate:async(source,p,progress,force)=>{const work=deferred();jobs.push({...work,source,plan:p,progress,force});return work.promise;}};
- vm.createContext(context);for(const name of ['simulation-session.js','simulation-publication.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
+ vm.createContext(context);for(const name of ['interaction-priority.js','simulation-session.js','simulation-publication.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
  const prepared={url:'/base-a',data:{metadata:{sourceSha256:'a',version:'yr'},probabilityRevision:'base-a',cells:[]}},viewer={prepared,data:prepared.data,busy:false};
  const session=context.CrateSimulationSession.create();session.reset(prepared);session.model={count:1,source:{},plan};
  const visuals={progressivePending:false,finished:0,finishPreview(){this.finished++;},reset(){},update(){},clearGrounds(){},groundKeys:()=>[]};
@@ -155,6 +155,25 @@ function fixture(toy=true){
   const preview=f.jobs[0].progress({probabilityReady:true,probabilityUrl:'/slow-preview'});f.edit('sim-second');const latest=f.publication.compute();await ticks();assert(f.jobs[0].signal.aborted);
   delayed.resolve({complete:true});await preview;assert.equal(f.probabilities.length,0);f.jobs[0].resolve('/old');await old;assert.equal(f.loads.length,0);
   f.jobs[1].resolve('/new');await latest;assert.deepEqual(f.loads,['/new']);}
+ // A campaign range gets one idle numerical open. Leaving early cancels
+ // the warmup, and editing during it shares the request. Artwork follows
+ // the first accepted probability patch.
+ {const f=fixture(false),source={sourceSha256:'a',cells:[]},open=deferred(),edit=deferred(),paint=deferred();
+  const stage=()=>f.publication.resetMap(f.viewer.prepared,{range:true,source});
+  f.session.model=null; // First range is opened before the editor is prepared.
+  stage();const shared=await f.publication.ensure();assert.equal(f.timers.size,1);f.publication.beforeLoad();
+  assert.equal(f.timers.size,0);assert.equal(f.requests.length,0);
+  stage();assert.equal(await f.publication.ensure(),shared);f.viewer.liveProbability={};
+  const api='/api/maps/simulation-live/';
+  f.reads.set(api+'open',open);f.reads.set(api+'edit',edit);f.reads.set(api+'paint',paint);
+  await f.runTimer();f.edit('sim-range');await ticks();
+  assert.deepEqual(f.requests.map(r=>r.url),[api+'open']);
+  assert.equal(f.requests[0].payload.includeSource,false);
+  open.resolve({session:'stage-editor'});await ticks();
+  assert.deepEqual(f.requests.map(r=>r.url),[api+'open',api+'edit']);
+  edit.resolve({revision:1,sets:[]});await ticks();
+  assert.equal(f.session.probabilityApplied,1);assert.equal(f.requests.at(-1).url,api+'paint');
+ }
  // Warmups are shared, and a late source/open response is released on map change.
  {const f=fixture(false);f.session.model=null;const open=deferred();f.reads.set('/api/maps/simulation-live/open',open);
   f.publication.prewarm('/base-a',{metadata:{version:'yr'}});const first=f.publication.ensure().catch(e=>e),second=f.publication.ensure().catch(e=>e);await ticks();

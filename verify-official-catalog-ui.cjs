@@ -13,7 +13,7 @@ fs.mkdirSync(out,{recursive:true});
   if(toy)await page.waitForFunction(()=>window.CrateMapViewer?.state.data&&!CrateMapViewer.state.busy,null,{timeout:120000});
   await page.locator('#loadHeck').click();await page.waitForSelector('.official-map-row');
   assert(!(await page.locator('#officialMapMode option[value=meatgrind]').count()));
-  assert.equal(await page.locator('#officialMapVersion option[value=shared]').innerText(),'原版+尤里');
+  assert.equal(await page.locator('#officialMapVersion option[value=shared]').innerText(),'原版+尤复');
   assert.equal(await page.locator('#officialMapSort option').count(),6);
   for(const order of ['pinyin','english','players','area','theater','default']){
    await page.locator('#officialMapSort').selectOption(order);
@@ -24,10 +24,10 @@ fs.mkdirSync(out,{recursive:true});
   await page.locator('#officialMapSearch').fill('不列兹然湖');
   const lakeRows=page.locator('.official-map-row');
   assert.equal(await lakeRows.count(),2);
-  assert.deepEqual(await lakeRows.locator('.official-map-badge').allTextContents(),['尤里','原版']);
+  assert.deepEqual(await lakeRows.locator('.official-map-badge').allTextContents(),['尤复','原版']);
   assert.match(await lakeRows.nth(0).innerText(),/xmp12s4\.map/);
   assert.match(await lakeRows.nth(1).locator('strong').innerText(),/\[原版\]/);
-  await lakeRows.nth(1).click();assert.equal(await page.locator('#officialMapAnalysisVersion option').count(),toy?2:3,'RA2-menu-only maps retain both analysis engines, with directory rules in Full');
+  await lakeRows.nth(1).click();assert.equal(await page.locator('#officialMapAnalysisVersion option').count(),toy?3:4,'RA2-menu-only maps retain both analysis engines, with directory rules in Full');
   await page.locator('#officialMapsDialog').screenshot({path:out+'/'+(toy?'toy':'full')+'-menu-labels.png'});
   for(const [version,count]of [['yr',1],['ra2',1],['shared',0],['all',2]]){await page.locator('#officialMapVersion').selectOption(version);assert.equal(await lakeRows.count(),count);}
   await page.locator('#officialMapSearch').fill('');
@@ -50,7 +50,9 @@ fs.mkdirSync(out,{recursive:true});
    assert(await page.locator('#crateGenerationNotice').isHidden());results.push({toy,name,...value});console.log('loaded',toy?'Toy':'Full',name,version,value.signature.slice(0,12));
   }
   // The map explicitly disables natural crates and contains action 108.
-  await page.locator('#version').selectOption('yr');await page.locator('#mapFile').setInputFiles(out+'/disabled-trigger.map');
+  const scenario=fs.readFileSync(out+'/disabled-trigger.map');
+  const capped=Buffer.concat([scenario,Buffer.from('\n[CrateRules]\nCrateMaximum=0\n')]);
+  await page.locator('#version').selectOption('yr');await page.locator('#mapFile').setInputFiles({name:'disabled-trigger.map',mimeType:'application/octet-stream',buffer:capped});
   await page.waitForFunction(()=>window.CrateMapViewer?.state.data.metadata.filename==='disabled-trigger.map'&&!CrateMapViewer.state.busy,null,{timeout:180000});
   assert.match(await page.locator('#crateGenerationNotice').innerText(),/禁用.*自然刷箱[\s\S]*检测到触发生成箱子/);
   assert(await page.evaluate(()=>CrateMapViewer.state.data.probability&&CrateMapViewer.state.data.cells.some(c=>c.multiplier>0)),'The advisory must not blank calculated probabilities');

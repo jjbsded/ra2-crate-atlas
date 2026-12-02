@@ -3,6 +3,8 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),{createCanvas,Path2D}=require('@napi-rs/canvas');
 const queue=new Map();let next=1,scheduled=0;const allocated=[];
 const context={console,performance,document:{createElement(){return createCanvas(1,1);}},requestAnimationFrame(fn){const id=next++;queue.set(id,fn);return id;},cancelAnimationFrame(id){queue.delete(id);}};
+context.CrateIdleWork=require('./interaction-priority.js').createIdleWork({request:context.requestAnimationFrame,cancel:context.cancelAnimationFrame});
+global.CrateIdleWork=context.CrateIdleWork;
 vm.createContext(context);vm.runInContext(fs.readFileSync('raster-refinement.js','utf8'),context);
 vm.runInContext(fs.readFileSync('raster-preview-cache.js','utf8'),context);
 const Ref=context.CrateRasterRefinement;
@@ -69,6 +71,23 @@ console.log('PASS background allocation/paint budgets, atomic commit, obsolete c
    const fallback=draw();assert(fallback.overview&&!fallback.cacheRebuilt,'Focused-to-wide zoom must reuse a complete overview');
    opts.navigation=false;draw();drain();draw();compare('overview navigation retains final-resolution pixels');
   }
+  // Procedural sources like Toy can spend tens of milliseconds on one cold
+  // native chunk. Even the first pan before the display overview is ready
+  // must be able to cross a whole viewport without replaying the compositor.
+  let exactCalls=0;
+  const procedural=bitmap=>({width:bitmap.width,height:bitmap.height,navigationPreview:bitmap,draw(ctx,...args){exactCalls++;ctx.drawImage(bitmap,...args);}});
+  s.image=procedural(image);s.objectImage=procedural(objectImage);
+  for(const warm of [false,true]){
+   cache.clear();s.scale=1;s.x=450-image.width/2;s.y=270-image.height/2;draw();
+   if(warm)drain();
+   const before=exactCalls;
+   opts.navigation=s.navigating=true;s.x-=960;
+   assert(draw().preview);s.x+=120;assert(draw().preview);
+   assert.equal(exactCalls,before,'Same-scale panning never requests missing native art');
+   opts.navigation=s.navigating=false;assert(draw().refining);drain();
+   assert(draw().refined);assert(exactCalls>before);compare('exact art restored at the new center');
+  }
+  s.image=image;s.objectImage=objectImage;
  }
  console.log('PASS background base artwork/probability, both buffer modes, exact zoom pixels, palette cancellation and map reset');
 })().catch(error=>{console.error(error);process.exitCode=1;});

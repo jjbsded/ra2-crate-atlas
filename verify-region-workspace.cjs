@@ -21,10 +21,10 @@ const stored=R.defaults();stored.regions[0].cells.add(R.key(cells[0]));delete st
 const storageKey='crate-atlas.regions.v1.fixture';memory.set(storageKey,R.encode(stored));
 $('regionTool').value='brush-ellipse';$('regionOperation').value='add';$('regionWidth').value=$('regionHeight').value='1';$('regionSort').value='all.total';$('players').checked=true;
 $('dynamicRegionTitles').checked=true;
-const context={CrateRegionStatistics:R,CrateRegionAuto:require('./region-auto.js'),AbortController,performance,CrateRegionLabelLayout:require('./region-label-layout.js'),CrateRegionTitleControls:{create:()=>({settings:{...require('./region-label-layout.js').defaults,insetEnabled:false,lazy:false,returnMargin:0,maxShrink:0}})},CrateMapRenderer:M,CratePlayerStarts:P,Path2D,console,
+const context={CrateMapPlatform:{},CrateMapEditCache:require('./map-edit-cache.js'),CrateRegionStatistics:R,CrateRegionAuto:require('./region-auto.js'),AbortController,performance,CrateRegionLabelLayout:require('./region-label-layout.js'),CrateRegionTitleControls:{create:()=>({settings:{...require('./region-label-layout.js').defaults,insetEnabled:false,lazy:false,returnMargin:0,maxShrink:0}})},CrateMapRenderer:M,CratePlayerStarts:P,Path2D,console,
  document:{getElementById:$,createElement:element,createTextNode:s=>s,addEventListener:(k,v)=>listeners[k]=v,activeElement:null,querySelector(){return null;}},
  window:{addEventListener:(k,v)=>windowListeners[k]=v},localStorage:{getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v)},setTimeout:()=>1,clearTimeout(){}};
-vm.createContext(context);vm.runInContext(fs.readFileSync('region-overlay-cache.js','utf8'),context);vm.runInContext(fs.readFileSync('region-thumbnails.js','utf8'),context);vm.runInContext(fs.readFileSync('region-statistics-ui.js','utf8'),context);
+vm.createContext(context);vm.runInContext(fs.readFileSync('interaction-priority.js','utf8'),context);vm.runInContext(fs.readFileSync('region-overlay-cache.js','utf8'),context);vm.runInContext(fs.readFileSync('region-thumbnails.js','utf8'),context);vm.runInContext(fs.readFileSync('region-statistics-ui.js','utf8'),context);
 let pointedCell=cells[0];
 context.CrateDisplayModes=require('./display-modes.js');
 const ui=context.CrateRegionStatisticsUI.create({getState:()=>state,getDisplay:()=>display,schedule(){},pick:()=>pointedCell,area,onMode(){}});
@@ -47,10 +47,10 @@ assert.equal($('editRedo').disabled,true);$('editUndo').click();assert.equal(sna
 assert.equal($('editRedo').disabled,false);$('editRedo').click();assert.deepEqual(snapshot().regions[0].cells,first.regions[0].cells);
 $('editUndo').click();paint(8,8);assert.equal($('editRedo').disabled,true,'A new edit clears the redo branch.');
 const second=snapshot();$('editUndo').click();
-listeners.keydown({ctrlKey:true,key:'Z',shiftKey:true,preventDefault(){},target:{closest(){return null;}}});
+$('map').onkeydown({ctrlKey:true,key:'Z',shiftKey:true,preventDefault(){},target:{closest(){return null;}}});
 assert.deepEqual(snapshot().regions[0].cells,second.regions[0].cells);
 $('regionTransparency').value='25';$('regionTransparency').oninput();$('regionTransparency').onchange();assert.equal(snapshot().transparency,25);
-$('editUndo').click();assert.equal(snapshot().transparency,80);$('editRedo').click();assert.equal(snapshot().transparency,25);
+$('editUndo').click();assert.equal(snapshot().transparency,85);$('editRedo').click();assert.equal(snapshot().transparency,25);
 $('regionClear').click();const old=lookup.get('1,1');$('regionTool').value='box-screen';ui.down({x:old.px,y:old.py});ui.up();
 assert.equal(snapshot().regions[0].cells.length,0,'Click fallback must not add forbidden cells.');
 $('regionTool').value='box-game';ui.down({x:20,y:20});ui.move({x:590,y:300});ui.up();
@@ -124,12 +124,12 @@ clickCell(b);assert.ok(snapshot().regions[0].cells.includes(kb),'Releasing Shift
 $('regionOperation').value='remove';clickCell(a,mods(true));assert.ok(snapshot().regions[0].cells.includes(ka),'Shift also reverses the remove tool.');
 clickCell(a);assert.ok(!snapshot().regions[0].cells.includes(ka));assert.equal($('regionOperation').value,'remove');
 $('regionOperation').value='add';pointedCell=a;ui.down(point(a),mods());
-listeners.keydown({key:'Shift',...mods(true),target:{closest(){return null;}}});
-pointedCell=b;ui.move(point(b),false,mods(true));listeners.keyup({key:'Shift',...mods()});
+$('map').onkeydown({key:'Shift',...mods(true),target:{closest(){return null;}}});
+pointedCell=b;ui.move(point(b),false,mods(true));$('map').onkeyup({key:'Shift',...mods()});
 pointedCell=c;ui.move(point(c),false,mods());ui.up();
 assert.ok(snapshot().regions[0].cells.includes(ka));assert.ok(!snapshot().regions[0].cells.includes(kb));assert.ok(snapshot().regions[0].cells.includes(kc));
 chooseTool('box-game');pointedCell=a;ui.down(point(a),mods());pointedCell=c;ui.move(point(c),false,mods());
-listeners.keydown({key:'Shift',...mods(true),target:{closest(){return null;}}});ui.up();
+$('map').onkeydown({key:'Shift',...mods(true),target:{closest(){return null;}}});ui.up();
 assert.ok(!snapshot().regions[0].cells.includes(ka));assert.ok(!snapshot().regions[0].cells.includes(kc),'Shift affects the rectangle committed on release.');
 windowListeners.blur();chooseTool('brush-game');clickCell(a);assert.ok(snapshot().regions[0].cells.includes(ka),'Blur clears stuck modifier keys.');
 pointedCell=a;ui.down(point(a),mods(false,true));ui.cancel();assert.ok(snapshot().regions[0].cells.includes(ka),'Canceling a pick is harmless.');

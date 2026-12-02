@@ -2,6 +2,7 @@
 (function(root){'use strict';
  function create(){let key=null,source=null;
   const token=data=>data.analysisSourceKey==null?null:JSON.stringify([data.analysisSourceKey,data.version]);
+  globalThis.CrateCacheDebug?.watch('toy.analysis-source',input,()=>({entries:Number(!!source),entryLimit:1}));
   function input(data){
    // Asset preparation happens on the client after the initial raw analysis.
    // Refresh these small fields without cloning packed map/rules/cell data.

@@ -15,8 +15,10 @@
  const fallbackTransfers=new WeakMap();
  const refinement=root.CrateRasterRefinement||(typeof module!=='undefined'?require('./raster-refinement.js'):null);
  const flat=[[[0,-15],[30,0],[0,15],[-30,0]]];
- const mapEdges=new WeakMap(),colorTables=new WeakMap();
+ const terrainOutline=typeof module!=='undefined'?require('./terrain-outline.js'):root.CrateTerrainOutline;
+ const colorTables=new WeakMap();
  const probabilityLabels=new WeakMap(),coordinateLabels=new WeakMap(),labelWidths=new Map();
+ globalThis.CrateCacheDebug?.track('raster.widths',labelWidths,8192);
  const armFraction=1/6;
  function surface(c,whole=false){return (whole?c.surface:c.visibleSurface)??flat;}
  const voidHeightCache=new WeakMap();
@@ -107,7 +109,7 @@
   outlineCache.set(c,out);return out;
  }
  function matchesLandFilter(cell,filter){
-  return filter==='all'||(filter==='water'?cell.land===2:cell.land!==2);
+  return CrateProbability.matchesSurface(cell.land,filter);
  }
  function heatVisible(cell,display,options){
   const value=display.get(cell);
@@ -150,7 +152,7 @@
   const collect=state.selected&&options.collectLabelBoxes!==false;
   if(collect||struck){
    const f=font||ctx.font,key=f+'|'+value;let w=labelWidths.get(key);
-   if(w===undefined){const old=ctx.font;ctx.font=f;w=ctx.measureText(value).width;ctx.font=old;if(labelWidths.size>=8192)labelWidths.delete(labelWidths.keys().next().value);labelWidths.set(key,w);}
+   if(w===undefined){const old=ctx.font;ctx.font=f;w=ctx.measureText(value).width;ctx.font=old;if(labelWidths.size>=8192){globalThis.CrateCacheDebug?.evict('raster.widths');labelWidths.delete(labelWidths.keys().next().value);}labelWidths.set(key,w);}
    if(struck)strikePadding??=ctx.measureText('0').width/2;
    const half=w/2+(struck?strikePadding:0);
    if(collect)labelBoxes.push({x:x-half-4,y:y-size-4,w:2*half+8,h:size+8});
@@ -180,17 +182,6 @@
   if(rx<18){const x=state.x+c.px*state.scale,y=state.y+c.py*state.scale;
    ctx.save();ctx.fillStyle='#472138';ctx.fillRect(x-4,y-4,8,8);ctx.strokeStyle='#ed9dca';ctx.lineWidth=1.5;ctx.strokeRect(x-4,y-4,8,8);ctx.beginPath();ctx.moveTo(x-3,y+3);ctx.lineTo(x+3,y-3);ctx.stroke();ctx.restore();}
  }
- function outlineEdge(c,x,y,rx,ry){
-  const points=[[x,y-ry],[x+rx,y],[x,y+ry],[x-rx,y]];
-   let edges=mapEdges.get(c);
-   if(edges===undefined){
-    edges=0;
-    [[c.x,c.y-1],[c.x+1,c.y],[c.x,c.y+1],[c.x-1,c.y]].forEach((p,i)=>{if(!state.lookup.has(p.join(',')))edges|=1<<i;});
-    mapEdges.set(c,edges);
-   }
-   for(let i=0;i<4;i++){if(!(edges&(1<<i)))continue;
-   ctx.beginPath();ctx.moveTo(...points[i]);ctx.lineTo(...points[(i+1)%4]);ctx.strokeStyle='#f16b66';ctx.lineWidth=2;ctx.stroke();}
- }
   ctx.save();ctx.beginPath();ctx.rect(area.x,area.y,area.w,area.h);ctx.clip();
   const rx=30*state.scale,ry=15*state.scale,labelsVisible=annotations.labelsVisible(state.scale),visible=options.visibleCells||visibleCells(state,area),minimum=options.threshold||0;
   let colored=options.foregroundOnly?(options.colored||0):0,labels=0;
@@ -219,12 +210,11 @@
    occupancy.draw(ctx,rings,state.scale);
   }
   ctx.restore();
+  terrainOutline.draw(ctx,state);
   for(const c of visible){const x=state.x+c.px*state.scale,y=state.y+c.py*state.scale;
    if(options.grid&&rx>=10){cellPath(c);ctx.strokeStyle='rgba(24,51,63,.43)';ctx.lineWidth=.7;ctx.stroke();}
-   outlineEdge(c,x,y,rx,ry);
    if(c.terrain&&r.missingSprites.includes(c.terrain)&&rx>=18)text('T',x,y+5,'#244d3c',14,'center');
   }
-  if(camera){ctx.strokeStyle='#56b5f5';ctx.lineWidth=2;ctx.strokeRect(state.x+camera[0]*state.scale,state.y+camera[1]*state.scale,camera[2]*state.scale,camera[3]*state.scale);}
   ctx.save();cameraClip();
   if(options.potentialMarkers)for(const c of visible)if(c.potentialMarked&&!c.marked)stripedMarker(c,rx);
   if(options.markers){for(const c of visible)if(c.marked&&surface(c).length){const x=state.x+c.px*state.scale,y=state.y+c.py*state.scale;
@@ -242,9 +232,19 @@
    const c=state.selected;cellPath(c);ctx.globalAlpha=display.cellAlpha(c,{opacity:(1-options.opacity/100)*opacityAt(1),baselineFactor:options.paletteColors?.baselineFactor,opaque:options.opaqueLayers});ctx.fillStyle=paletteColor(1);ctx.fill('evenodd');ctx.globalAlpha=1;if(surface(c).length)colored++;
   }
   options.sceneLayer?.(ctx,state,area);
+  if(options.objects&&options.scene==='all'&&options.objectAnnotations?.lamps?.length){
+   ctx.save();ctx.globalAlpha*=options.objectOpacity??1;
+   annotations.drawLamps(ctx,state,area,options.objectAnnotations);ctx.restore();
+  }
   if(options.buffFieldLayer){const counts=options.buffFieldLayer(ctx,state,area);colored+=counts?.colored||0;labels+=counts?.labels||0;}
   options.regionLayer?.(ctx,state,visible);
   options.seaLandLayer?.(ctx,state,area);
+  if(options.ghostKeys?.size){
+   ctx.save();ctx.fillStyle='rgba(205,122,39,.36)';ctx.strokeStyle='#ffbc61';ctx.lineWidth=2;ctx.setLineDash([4,3]);
+   for(const c of visible)if(options.ghostKeys.has(c.y*512+c.x)){cellPath(c);ctx.fill('evenodd');ctx.stroke();}
+   ctx.restore();
+  }
+  if(camera){ctx.strokeStyle='#56b5f5';ctx.lineWidth=2;ctx.strokeRect(state.x+camera[0]*state.scale,state.y+camera[1]*state.scale,camera[2]*state.scale,camera[3]*state.scale);}
   // Selection arms stay above filled layers and below every label family.
   if(state.selected&&onScreen(state.selected)){const c=state.selected,x=state.x+c.px*state.scale,y=state.y+c.py*state.scale,arms=selectionArms(c,state.scale),points=arms.flat();if(points.length){const left=Math.min(...points.map(p=>p[0])),top=Math.min(...points.map(p=>p[1]));selectedArmBounds={x:x+left-5,y:y+top-5,w:Math.max(...points.map(p=>p[0]))-left+10,h:Math.max(...points.map(p=>p[1]))-top+10};}ctx.save();ctx.beginPath();for(const [a,b]of arms){ctx.moveTo(x+a[0],y+a[1]);ctx.lineTo(x+b[0],y+b[1]);}ctx.lineCap='round';ctx.strokeStyle='#102b3a';ctx.lineWidth=5;ctx.stroke();ctx.strokeStyle='#46e86f';ctx.lineWidth=3.5;ctx.stroke();ctx.restore();}
   // Static risk glyphs remain cached. Redraw only glyphs touched by the arms,
@@ -256,6 +256,7 @@
   const autoHealth=options.healthMode==='auto';
   if(options.healthMode==='on'||autoHealth&&labelsVisible)
    annotations.drawHealth(ctx,state,area,options.objectAnnotations,options.healthAtlas,{scene:options.scene,damagedOnly:autoHealth});
+  if(options.unitRanks&&options.objects)annotations.drawRanks(ctx,state,area,options.objectAnnotations,options.rankImages,options.scene);
   labelStyle();
   if(labelsVisible&&(options.coords||options.values)){
    if(options.cellLabelLayer){const result=options.cellLabelLayer(ctx,state,area,visible);labels+=result.labels;labelBoxes.push(...result.labelBoxes);}
@@ -264,18 +265,27 @@
   if(options.buffFieldLabels){const counts=options.buffFieldLabels(ctx,state,area);labels+=counts?.labels||0;}
   options.regionLabels?.(ctx,state,area,visible);
   options.unitBuffLayer?.(ctx,state,area);
-  const priceRows=[];
+  const priceRows=[],buildingRows=[];
   if(options.probabilityMode==='price'&&options.objectAnnotations){
-   labelStyle();const offset=Math.max(probabilitySize*.85,ry*.5);
+   labelStyle();const offset=annotations.priceRowOffset(probabilitySize,state.scale);
+   const selectedBuildings=state.selected&&options.objectAnnotations.buildingPrices?.get(state.selected.x+','+state.selected.y);
    for(const [key,value] of options.objectAnnotations.prices){
     const conditional=value.conditionalSale!==undefined;
     const c=state.lookup.get(key);if(!c||!onScreen(c))continue;
-    if(c!==state.selected&&!conditional&&!options.showZeroPrices&&value.cost===0&&value.sale===0)continue;
+    if(c!==state.selected&&!selectedBuildings?.has(key)&&!conditional&&!options.showZeroPrices&&value.cost===0&&value.sale===0)continue;
     const x=state.x+c.px*state.scale,y=state.y+c.py*state.scale+probabilitySize/3,prefix=value.count>1?'Sum:':'';
     const struck=!conditional&&value.unsellable===value.count;
     const sale=struck?value.unavailableSale:annotations.saleAmount(value);
     const costText=prefix+value.cost,saleText=prefix+sale+(conditional?'?':''),costColor=(options.paletteColors||CrateProbability.paletteDefaults).labelBase;
     if(c===state.selected){priceRows.push({text:costText,color:costColor},{text:saleText,color:'#39ff5f',struck});continue;}
+    if(selectedBuildings?.has(key)){
+     for(const row of [{text:costText,color:costColor,y:y-offset},{text:saleText,color:'#39ff5f',y:y+offset,struck}]){
+      const half=(ctx.measureText(row.text).width+(row.struck?ctx.measureText('0').width:0))/2;
+      buildingRows.push({...row,x,half,size:probabilitySize,stroke:numberStroke,font:numberFont});
+      labelBoxes.push({x:x-half-3,y:row.y-probabilitySize,w:2*half+6,h:probabilitySize+numberStroke});
+     }
+     continue;
+    }
     ctx.fillStyle=costColor;labelText(costText,x,y-offset,probabilitySize,numberFont);
     ctx.fillStyle='#39ff5f';labelText(saleText,x,y+offset,probabilitySize,numberFont,struck);
    }
@@ -326,7 +336,7 @@
       }else{
        ctx.font=row.font;row.y=top+row.size*.83+row.stroke/2;
        const widthKey=row.font+'|'+row.text;let width=labelWidths.get(widthKey);
-       if(width===undefined){width=ctx.measureText(row.text).width;if(labelWidths.size>=8192)labelWidths.clear();labelWidths.set(widthKey,width);}
+       if(width===undefined){width=ctx.measureText(row.text).width;if(labelWidths.size>=8192){globalThis.CrateCacheDebug?.evict('raster.widths',null,labelWidths.size);labelWidths.clear();}labelWidths.set(widthKey,width);}
        row.half=(width+(row.struck?ctx.measureText('0').width:0))/2;
       }
       const h=row.size+row.stroke+1;
@@ -343,6 +353,10 @@
     ctx.beginPath();ctx.roundRect(bx,by,w,h,6);ctx.fillStyle='#172c36';ctx.fill();ctx.strokeStyle='#d9b777';ctx.lineWidth=1;ctx.stroke();
     text(label,bx+w/2,by+15,'#ffe7ad',11,'center');ctx.restore();
    }
+  }
+  if(buildingRows.length){
+   selection??={rows:[],players:[]};
+   selection.rows.unshift(...buildingRows);
   }
   if(!options.deferSelectedLabel)paintSelection(ctx,state,area,options,selection);
   ctx.restore();
@@ -376,14 +390,15 @@
  // At overview scales cache the complete map so panning is also a bitmap copy.
  function createViewCache(makeCanvas=()=>document.createElement('canvas'),schedule=null){
   let cache=null,view=null,live=null,navigation=null,overview=null,viewport=null,latest=null,refined=false;
-  let overviewSource=null,overviewReadyAt=0,overviewTimer=null;
+  let overviewSource=null,cancelOverviewWake=null;
   const refiner=root.CrateRasterRefinement?.create({makeCanvas,schedule});
-  const overviewRefiner=root.CrateRasterRefinement?.create({makeCanvas,schedule});
+  const overviewRefiner=root.CrateRasterRefinement?.create({makeCanvas,schedule,background:true});
   const previews=root.CrateRasterPreviewCache?.create({makeCanvas,schedule});
   const labelRaster=root.CrateMapLabelCache?.create({makeCanvas,schedule});
   const transferLayer=transferOverlay.create({makeCanvas,schedule,sourceCell,surface,outlineParts});
   let labelData=null,labelDisplay=null,labelRevision=0,labelKey='',labelDensity=0;
   const result=value=>{value.refined=refined;refined=false;return value;};
+  globalThis.CrateCacheDebug?.watch('raster.view',result,()=>(globalThis.CrateCacheDebug.images([cache?.imageBuffer,live?.art,live?.overlay,...(navigation?.buffers||[]),...(overview?.buffers||[]),...(viewport?.buffers||[])])));
   function scroll(buffer,pan){
    if(!pan)return;
    const target=buffer.getContext('2d');
@@ -477,7 +492,7 @@
    for(const image of [...new Set(buffers)].slice(0,2))if(image?.width){target.drawImage(image,0,0,64,64);yield;}
    if(labelRaster?.warmup)yield* labelRaster.warmup(target);
   }
-  return {warmup,get transferStatus(){return transferLayer.status;},get previewStatus(){return previews?.status;},get labelStatus(){return labelRaster?.status;},clear(){transferLayer.clear();labelRaster?.clear();labelData=labelDisplay=null;previews?.clear();refiner?.cancel();overviewRefiner?.cancel();clearTimeout(overviewTimer);overviewTimer=null;overviewSource=null;overviewReadyAt=0;cache=null;view=null;live=null;navigation=null;overview=null;viewport=null;latest=null;refined=false;},render(ctx,state,area,display,options){
+  return {warmup,get transferStatus(){return transferLayer.status;},get previewStatus(){return previews?.status;},get labelStatus(){return labelRaster?.status;},clear(){transferLayer.clear();labelRaster?.clear();labelData=labelDisplay=null;previews?.clear();refiner?.cancel();overviewRefiner?.cancel();cancelOverviewWake?.();cancelOverviewWake=null;overviewSource=null;cache=null;view=null;live=null;navigation=null;overview=null;viewport=null;latest=null;refined=false;},render(ctx,state,area,display,options){
    options={...options,transferLayer};
    if(labelRaster){
     if(labelData!==state.data||labelDisplay!==display){labelData=state.data;labelDisplay=display;labelRevision++;}
@@ -505,6 +520,7 @@
    const cw=full?w:(Math.ceil((area.w+2*margin)*ratio)+1)/ratio,ch=full?h:(Math.ceil((area.h+2*margin)*ratio)+1)/ratio;
    const settings=JSON.stringify([options.coordinateSpace?.key,CrateProbability.heatStyle(options.paletteColors),...['scene','opaqueLayers','filter','palette','opacity','threshold','heatmap','baselineLayer','zeroLayer','blocked','objects','objectOpacity','grid','potentialMarkers','markers'].map(k=>options[k])]);
    const key=[ratio,state.scale,full,cw,ch,area.x,area.y,area.w,area.h,settings].join('|');
+   const fastArt=artwork.navigationScene(state,options);
    latest={state,display,settings,ratio,key};refiner?.check();
    function refine(){
     if(!refiner?.available||options.navigation)return;
@@ -513,6 +529,7 @@
     const base={...state,x:-left,y:-top},width=Math.ceil(cw*ratio),height=Math.ceil(ch*ratio),clipKey=[area.x,area.y,area.w,area.h].join('|');
     refiner.start({key:key+'|'+usesLive,width,height,ratio,layers:usesLive?2:1,
      valid:()=>latest?.state===state&&state.scale===scale&&state.data===data&&state.image===image&&state.objectImage===objects&&state.artworkRevision===artworkRevision&&
+      (!fastArt||!state.navigating&&(full||state.x===x&&state.y===y))&&
       splitLayers(state)===usesLive&&latest.display===display&&latest.settings===settings&&latest.ratio===ratio&&latest.key===key&&[area.x,area.y,area.w,area.h].join('|')===clipKey&&!state.artworkDirty?.length&&!state.overlayDirty?.length,
      paint(contexts,part){
       if(usesLive){paintArt(contexts[0],base,part,options);render(contexts[1],base,part,display,{...options,baseOnly:true,overlayOnly:true});}
@@ -533,14 +550,14 @@
     previews?.clear();
     // Continuous edits supersede this optional whole-map warmup. Keep exact
     // viewport patches immediate, and start at most one warmup after settling.
-    overviewReadyAt=overviewSource?performance.now()+250:0;
+    const replacing=!!overviewSource;
     overviewSource={data:state.data,display,settings,ratio,image:state.image,objects:state.objectImage,artworkRevision:state.artworkRevision,liveEditing:splitLayers(state)};
-    clearTimeout(overviewTimer);overviewTimer=null;
-    if(overviewReadyAt&&!full&&overviewRefiner?.available&&schedule)overviewTimer=setTimeout(()=>{overviewTimer=null;overviewReadyAt=0;schedule();},250);
+    cancelOverviewWake?.();cancelOverviewWake=null;
+    if(replacing&&!full&&overviewRefiner?.available&&schedule)cancelOverviewWake=root.CrateIdleWork.schedule(()=>{cancelOverviewWake=null;schedule();});
    }
    if(overview&&!matches(overview))overview=null;
    overviewRefiner?.check();
-   if(!overview&&!full&&!options.navigation&&overviewRefiner?.available&&performance.now()>=overviewReadyAt){
+   if(!overview&&!full&&!options.navigation&&overviewRefiner?.available&&!cancelOverviewWake){
     // A focused result can arrive without ever drawing a whole-map frame.
     // Keep newly exposed terrain at twice the previous linear preview resolution.
     // The sharper resident viewport remains untouched, and warmup stays sliced.
@@ -557,6 +574,15 @@
      publish(buffers){overview={...source,buffers,full:true,x:0,y:0,left:extent.x*scale-4/ratio,top:extent.y*scale-4/ratio,scale};}});
    }
    let old=navigation,detail=null;
+   // A Toy source may need to light and depth-compose several native chunks to
+   // expose just one strip. Keep the exact viewport resident and fill its gaps
+   // from an already painted map while the camera moves. Only refine at rest.
+   let exposedPan=false;
+   if(fastArt&&refiner?.available&&matches(old)&&!old.full&&old.scale===state.scale){
+    const l=state.x+old.left-old.x,t=state.y+old.top-old.y;
+    exposedPan=l>area.x+1e-6||t>area.y+1e-6||l+old.buffers[0].width/ratio<area.x+area.w-1e-6||t+old.buffers[0].height/ratio<area.y+area.h-1e-6;
+    if(exposedPan&&overview){detail=old;old=overview;}
+   }
    // A complete overview fills newly exposed terrain, while the previous
    // viewport remains the sharper source for the area it already contains.
    if(matches(old)&&!old.full&&overview&&state.scale<old.scale){
@@ -565,7 +591,7 @@
    }
    // Reproject the last complete base. New zoom resolutions refine offscreen;
    // foreground labels remain screen-sized and edits still invalidate previews.
-   if((options.navigation||refiner?.available)&&old&&(old!==navigation||old.scale!==state.scale)&&old.data===state.data&&old.display===display&&old.settings===settings&&old.ratio===ratio&&
+   if((options.navigation||refiner?.available)&&old&&(exposedPan||old!==navigation||old.scale!==state.scale)&&old.data===state.data&&old.display===display&&old.settings===settings&&old.ratio===ratio&&
       old.image===state.image&&old.objects===state.objectImage&&old.artworkRevision===state.artworkRevision&&!state.artworkDirty?.length&&!state.overlayDirty?.length){
     const factor=state.scale/old.scale,left=state.x+(old.left-old.x)*factor,top=state.y+(old.top-old.y)*factor;
     const width=old.buffers[0].width/ratio*factor,height=old.buffers[0].height/ratio*factor;
@@ -577,12 +603,14 @@
      let detailSource=null;
      if(detail){const f=state.scale/detail.scale,x=state.x+(detail.left-detail.x)*f,y=state.y+(detail.top-detail.y)*f,w=detail.buffers[0].width/ratio*f,h=detail.buffers[0].height/ratio*f;detailSource={rect:{x,y,w,h},paint:()=>{for(const buffer of detail.buffers)ctx.drawImage(buffer,x,y,w,h);}};}
      const usesLive=splitLayers(state);
-     const tiled=previews?.render(ctx,state,area,{source:overviewSource,ratio,bounds:extent,layers:usesLive?2:1,basePhysical:old.scale*ratio,background,detail:detailSource,
+     const tiled=previews?.render(ctx,state,area,{source:overviewSource,ratio,bounds:extent,layers:usesLive?2:1,basePhysical:old.scale*ratio,background,detail:detailSource,deferPaint:!!fastArt&&options.navigation,
       valid:()=>matches(old)&&splitLayers(state)===usesLive&&latest?.settings===settings&&latest.ratio===ratio,
       paint(contexts,local,part){const base={...state,...local};if(usesLive){paintArt(contexts[0],base,part,options);render(contexts[1],base,part,display,{...options,baseOnly:true,overlayOnly:true});}else paintBase(contexts[0],base,part,display,options);}});
      let mixedDetail=tiled?.mixedDetail||false;
      if(!tiled){if(detailSource&&refinement?.composite)mixedDetail=refinement.composite(ctx,area,detailSource.rect,ratio,background,detailSource.paint);else background();}
-     if(!old.full)for(const part of root.CrateRasterRefinement?.uncovered(area,{x:left,y:top,w:width,h:height})||[])paintBase(ctx,state,part,display,options);
+     if(!old.full){
+      for(const part of root.CrateRasterRefinement?.uncovered(area,{x:left,y:top,w:width,h:height})||[])paintBase(ctx,fastArt||state,part,display,options);
+     }
      ctx.restore();
      refine();
      const cells=visibleCells(state,area),colored=coloredCells(cells,display,options);

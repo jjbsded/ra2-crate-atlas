@@ -5,8 +5,9 @@
  const gcd=(a,b)=>b?gcd(b,a%b):a,lcm=(a,b)=>a/gcd(a,b)*b,add=(m,k,n)=>m.set(k,(m.get(k)||0)+n);
  const pairs=[],ids=new Map();for(let n=1;n<=24;n++)for(let r=0;r<n;r++){ids.set(n*32+r,pairs.length);pairs.push([n,r]);}
  const denominators=new Map(),nibbleBits=[0,1,2,2,3,3,3,3,4,4,4,4,4,4,4,4];
+ globalThis.CrateCacheDebug?.track('prob.denominators',denominators,32);
  function bitLength(value){const hex=value.toString(16);return (hex.length-1)*4+nibbleBits[parseInt(hex[0],16)];}
- function denominatorInfo(d){let entry=denominators.get(d);if(entry){denominators.delete(d);denominators.set(d,entry);return entry;}const bits=bitLength(d),drop=Math.max(0,bits-112);entry={bits,drop,head:d>>BigInt(drop)};denominators.set(d,entry);if(denominators.size>32)denominators.delete(denominators.keys().next().value);return entry;}
+ function denominatorInfo(d){let entry=denominators.get(d);if(entry){denominators.delete(d);denominators.set(d,entry);return entry;}const bits=bitLength(d),drop=Math.max(0,bits-112);entry={bits,drop,head:d>>BigInt(drop)};denominators.set(d,entry);if(denominators.size>32){globalThis.CrateCacheDebug?.evict('prob.denominators');denominators.delete(denominators.keys().next().value);}return entry;}
  // The truncated operands bound the exact quotient. If their floors differ
  // by one, a full-integer comparison resolves the boundary; wider intervals
  // use ordinary division. No rounded decimal approximation reaches callers.

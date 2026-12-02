@@ -1,4 +1,6 @@
 """Paint a bounded edit patch without running probability/search or exporting a map."""
+from cache_diagnostics import watch, evict
+from map_memory import MemoryCache, memory_budget
 from copy import copy, deepcopy
 from collections import OrderedDict, defaultdict
 from io import BytesIO
@@ -15,9 +17,12 @@ TILE = 256
 
 class ByteLRU(OrderedDict):
     """On-demand cache ownership; count limits alone thrash on large maps."""
-    def __init__(self, budget, weight):
+    def __init__(self, budget, weight, name=None):
         super().__init__()
         self.budget, self.weight, self.bytes, self.sizes = budget, weight, 0, {}
+        self.name = name
+        if name:
+            watch(name, self, lambda cache: dict(entries=len(cache), bytes=cache.bytes, limit=cache.budget))
 
     def __setitem__(self, key, value):
         if key in self:
@@ -29,7 +34,10 @@ class ByteLRU(OrderedDict):
         self.sizes[key] = size
         self.bytes += size
         while self.bytes > self.budget:
+            before = self.bytes
             self.popitem(last=False)
+            if self.name:
+                evict(self.name, before - self.bytes)
 
     def __delitem__(self, key):
         super().__delitem__(key)
@@ -84,6 +92,23 @@ class SharedVoxelFrames:
                 self.owner['renderer'].close()
 
 
+def fork_painter(painter, res):
+    other = copy(painter)
+    other.res = res
+    for name in ('cache', 'files', 'palettes', 'rules'):
+        setattr(other, name, dict(getattr(painter, name)))
+    other.rules['COLORS'] = dict(painter.rules.get('COLORS', {}))
+    other.audit, other.missing, other.warnings = [], [], set()
+    if painter.voxels is not None:
+        if not isinstance(painter.voxels, SharedVoxelFrames):
+            painter.voxels = SharedVoxelFrames(painter.voxels)
+        other.voxels = painter.voxels.fork()
+    other.voxel_error = None
+    if painter.preset_painter is not None:
+        other.preset_painter = fork_painter(painter.preset_painter, painter.preset_painter.res)
+    return other
+
+
 def encode(image):
     stream = BytesIO()
     from PIL import features
@@ -98,6 +123,7 @@ def encode(image):
 
 class Scene:
     """Retain native draw inputs and replay only affected pixel tiles."""
+    background_lamps_changed = False
 
     def __init__(self, cells, res, theater, tmps, path, metadata, rendering):
         from PIL import Image
@@ -107,6 +133,7 @@ class Scene:
         self.width, self.height = rendering['width'], rendering['height']
         self.origin = rendering['origin']
         self.assets = PaintAssets(res, theater, tmps)
+        self.baseline_lamps = self.assets.lamps.records
         self.painter = ObjectPainter(res, theater, path.parent)
         self.terrain = defaultdict(set)
         self.sprites = defaultdict(set)
@@ -122,12 +149,25 @@ class Scene:
         self.cells = cells
         self.wall_art = theater.get('wallArt', {})
         self.events = self.original_events = self.index_events(self.object_events(cells, theater))
+        # All accepted visual variants share the base TMP geometry. Terrain
+        # indexing needs its rectangles, not thousands of lamp-tinted images.
+        from realmap_sprites import tile_layout
+        extras = {}
         for point, cell in cells.items():
             x, y = self.anchor(cell)
-            _, (parts, *_other) = self.assets.ground(cell)
-            for image, dx, dy in parts:
-                for tile in self.tiles(x-30+dx, y-15+dy, image):
-                    self.terrain[tile].add(point)
+            for tile in self.tiles(x-30, y-15, (60, 30)):
+                self.terrain[tile].add(point)
+            if not cell.get('terrainError'):
+                key = cell['file'], cell['subTile']
+                if key not in extras:
+                    if key[0] not in tmps:
+                        tmps[key[0]] = res.get(theater['tilemix'], key[0])
+                    extras[key] = tile_layout(tmps[key[0]], key[1])[1]
+                extra = extras[key]
+                if extra:
+                    dx, dy, w, h, _ = extra
+                    for tile in self.tiles(x-30+dx, y-15+dy, (w, h)):
+                        self.terrain[tile].add(point)
             self.update_sprites(point, cell, theater)
         # Only use the saved ground as a checkpoint if its pixel model matches.
         from realmap_render import VERSION
@@ -149,25 +189,15 @@ class Scene:
         other.tmps = dict(self.tmps)
         other.assets = copy(self.assets)
         other.assets.res, other.assets.tmps = res, other.tmps
-        for name in ('tiles', 'sprites', 'audit', 'tile_heights'):
+        for name in ('tiles', 'sprites', 'audit', 'tile_heights', 'surface_stats', 'lit_palettes'):
             setattr(other.assets, name, dict(getattr(self.assets, name)))
+        other.assets.observe_caches()
         other.assets.missing = set(self.assets.missing)
         other.assets.variants = copy(self.assets.variants)
         other.assets.variants.res = res
         other.assets.variants.raws = other.tmps
         other.assets.variants.definitions = dict(self.assets.variants.definitions)
-        other.painter = copy(self.painter)
-        other.painter.res = res
-        for name in ('cache', 'files', 'palettes', 'rules'):
-            setattr(other.painter, name, dict(getattr(self.painter, name)))
-        other.painter.audit, other.painter.missing, other.painter.warnings = [], [], set()
-        if self.painter.voxels is not None:
-            if not isinstance(self.painter.voxels, SharedVoxelFrames):
-                self.painter.voxels = SharedVoxelFrames(self.painter.voxels)
-            other.painter.voxels = self.painter.voxels.fork()
-        else:
-            other.painter.voxels = None
-        other.painter.voxel_error = None
+        other.painter = fork_painter(self.painter, res)
         other.sprites = defaultdict(set, ((key, set(value)) for key,value in self.sprites.items()))
         other.sprite_tiles = {key:set(value) for key,value in self.sprite_tiles.items()}
         other.tile_revisions = {}
@@ -185,10 +215,9 @@ class Scene:
         return other
 
     def init_caches(self):
-        self.flat_tiles = ByteLRU(128*1024*1024, lambda k,v: v[0].width*v[0].height*4+v[1].nbytes+128)
-        self.ground_encodings = ByteLRU(32*1024*1024, lambda k,v: len(v)+128)
-        weight = lambda k,v: len(v['patch'].get('ground',''))+len(v['patch']['objects'])+len(repr(k))*2+256
-        self.painted_tiles = ByteLRU(64*1024*1024, weight)
+        self.flat_tiles = MemoryCache(memory_budget, "service.flat", 4)
+        self.ground_encodings = MemoryCache(memory_budget, "service.encodings", 1)
+        self.painted_tiles = MemoryCache(memory_budget, "service.painted", 2)
         self.encoder = None
 
     def tile_signature(self, tile, events, bridge_flags):
@@ -203,9 +232,9 @@ class Scene:
         x, y = cell['x'], cell['y']
         return 30*(x-y)+self.origin[0], 15*(x+y-cell['level'])+self.origin[1]
 
-    def tiles(self, x, y, image):
+    def tiles(self, x, y, size):
         left, top = max(0, x), max(0, y)
-        right, bottom = min(self.width, x+image.width), min(self.height, y+image.height)
+        right, bottom = min(self.width, x+size[0]), min(self.height, y+size[1])
         if left < right and top < bottom:
             for ty in range(top//TILE, (bottom-1)//TILE+1):
                 for tx in range(left//TILE, (right-1)//TILE+1):
@@ -223,9 +252,9 @@ class Scene:
                 continue
             image, offset, shadow, _ = sprite
             sx, sy = x-image.width//2, y-image.height//2+offset
-            new.update(self.tiles(sx, sy, image))
+            new.update(self.tiles(sx, sy, image.size))
             if shadow is not None:
-                new.update(self.tiles(sx, sy, shadow))
+                new.update(self.tiles(sx, sy, shadow.size))
         if new:
             self.sprite_tiles[point] = new
             for key in new:
@@ -245,10 +274,10 @@ class Scene:
     def event_tiles(self, event):
         _, _, x, y, _, part = event
         image, shadow = part['image'], part['shadow']
-        yield from self.tiles(round(x+part['x']), round(y+part['y']), image)
+        yield from self.tiles(round(x+part['x']), round(y+part['y']), image.size)
         if shadow is not None:
             yield from self.tiles(round(x+part.get('shadowX', part['x'])),
-                                  round(y+part.get('shadowY', part['y'])), shadow)
+                                  round(y+part.get('shadowY', part['y'])), shadow.size)
 
     def index_events(self, events):
         result = defaultdict(list)
@@ -258,6 +287,17 @@ class Scene:
         return result
 
     def update(self, cells, theater, dirty, revision):
+        from realmap_palette_lighting import LampField
+        sources = LampField.sources(theater)
+        lamps_changed = sources != self.assets.lamps.records
+        if lamps_changed:
+            previous_lamps = self.assets.lamps
+            self.assets.lamps = self.painter.lamps = LampField(sources)
+            self.background_lamps_changed = sources != self.baseline_lamps
+            self.flat_tiles.clear()
+            self.ground_encodings.clear()
+            self.painted_tiles.clear()
+            self.ground_epoch = uuid4().hex
         if '_liveTanks' in theater:
             events, candidates = self.update_tanks(cells, theater)
         else:
@@ -272,6 +312,17 @@ class Scene:
                    if self.events.get(tile) is not events.get(tile) and
                    tuple(map(signature, self.events.get(tile, ()))) != tuple(map(signature, events.get(tile, ())))}
         visual_fields = ('overlayName', 'overlayData', 'terrain', 'simulationOverlay', 'visualOverlay')
+        if lamps_changed:
+            # Only publish tiles that receive a changed lamp. A source may
+            # light a tall tree whose pixels extend outside its ground tile.
+            lamps = self.assets.lamps
+            blocks = {b for b in previous_lamps.blocks.keys() | lamps.blocks.keys()
+                      if previous_lamps.blocks.get(b) != lamps.blocks.get(b)}
+            relit = {p for p in cells if (p[0]//16, p[1]//16) in blocks
+                     and previous_lamps.at(*p) != lamps.at(*p)}
+            changed.update(tile for tile, points in self.terrain.items() if not relit.isdisjoint(points))
+            for p in relit:
+                changed.update(self.sprite_tiles.get(p, ()))
         wall_art = theater.get('wallArt', self.wall_art)
         for point in set(dirty) | self.wall_art.keys() | wall_art.keys():
             previous, current = self.cells[point], cells[point]
@@ -345,10 +396,12 @@ class Scene:
         from PIL import Image
         import numpy as np
         from realmap_render import apply_shadows
-        if self.background is None or tile in self.original_sprite_tiles or self.sprites.get(tile):
+        if (self.background is None or self.background_lamps_changed
+                or tile in self.original_sprite_tiles or self.sprites.get(tile)):
             return None
         x,y,w,h = box
-        if tile not in self.flat_tiles:
+        flat = self.flat_tiles.get(tile)
+        if flat is None:
             points = self.terrain.get(tile, ())
             levels = {self.cells[p]['level'] for p in points}
             if len(levels) != 1:
@@ -364,9 +417,9 @@ class Scene:
                 at = cx-30+dx-x,cy-15+dy-y
                 owner.paste(1, (*at,at[0]+image.width,at[1]+image.height), image.getchannel('A'))
             ground = self.background.crop((x,y,x+w,y+h)).convert('RGBA')
-            self.flat_tiles[tile] = ground, np.asarray(owner), next(iter(levels))
-        ground, owners, level = self.flat_tiles[tile]
-        self.flat_tiles.move_to_end(tile)
+            flat = ground, np.asarray(owner), next(iter(levels))
+            self.flat_tiles.put(tile, flat, w*h*4+flat[1].nbytes+128)
+        ground, owners, level = flat
         # Different elevations can allow a foreground TMP to cover an object.
         if any(event[4] != level for event in events):
             return None
@@ -430,7 +483,6 @@ class Scene:
             cached = self.painted_tiles.get(signature)
             if cached is not None:
                 item = dict(cached['patch'])
-                self.painted_tiles.move_to_end(signature)
                 tile_reused += 1
                 if item.get('groundKey') in known_ground:
                     item.pop('ground', None)
@@ -468,11 +520,11 @@ class Scene:
             objects,ms=objects.result();encode_ms+=ms
             if not isinstance(ground,str):
                 ground,ms=ground.result();encode_ms+=ms
-                if flat:self.ground_encodings[tile]=ground
-            elif flat:self.ground_encodings.move_to_end(tile)
+                if flat:self.ground_encodings.put(tile,ground,len(ground)+128)
             item=dict(box=box,objects=objects,ground=ground)
             if flat:item['groundKey']=f'{self.ground_epoch}:{tile[0]},{tile[1]}'
-            self.painted_tiles[signature] = dict(patch=item,flat=int(flat))
+            size = len(item.get('ground',''))+len(item['objects'])+2*len(repr(signature))+256
+            self.painted_tiles.put(signature, dict(patch=item,flat=int(flat)), size)
             output=dict(item)
             if output.get('groundKey') in known_ground:
                 output.pop('ground',None);ground_reused+=1
@@ -495,8 +547,7 @@ class Scene:
                     owner['image'].close()
         elif self.background is not None:
             self.background.close()
-        if self.painter.voxels is not None:
-            self.painter.voxels.close()
+        self.painter.close()
         for name in ('flat_tiles','ground_encodings','painted_tiles'):
             getattr(self,name,{}).clear()
 
@@ -527,6 +578,8 @@ def patch(payload):
     rules['COLORS'] = dict(rules.get('COLORS', {}))
     cells = {(c['x'], c['y']):dict(c) for c in report['cells']}
     rubble = apply(plan, content, cells, rules, res.art)
+    from realmap_scenario import lighting_input
+    theater['sceneLighting'] = lighting_input(content, rules, cells)
     initialize_bridges(cells, strict=False)
     for c in cells.values(): c['terrain'] = None
     for position, kind in content.get('TERRAIN', {}).items():
@@ -534,7 +587,8 @@ def patch(payload):
         except ValueError: continue
         if c is not None: c['terrain'] = kind.upper()
     theater['effectiveRules'] = rules
-    theater['mapObjects'] = object_records(content, on_error=lambda *args: None)
+    from realmap_simulation import preset_ids
+    theater['mapObjects'] = object_records(content, on_error=lambda *args: None, presets=preset_ids(plan))
     theater['mapObjects'].extend(object_records({'STRUCTURES':dict(rubble)}))
     theater['emptyFoundationObjectIds'] = [o['id'] for o in report['metadata'].get('emptyFoundationObjects',[])]
     theater['mapHouses'] = {o['house']:content[o['house']] for o in theater['mapObjects'] if o['house'] in content}

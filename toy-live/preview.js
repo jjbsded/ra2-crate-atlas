@@ -2,6 +2,7 @@
 (function(root){'use strict';
  function create(parse,presentation){
   let source=null,plan=null,sourceKey=null,planKey=null,cached=null;
+  globalThis.CrateCacheDebug?.watch('toy.preview',get,()=>({entries:Number(!!cached),entryLimit:1}));
   function get(data,stock){
    const keyed=data.previewSourceKey!=null&&data.previewPlanKey!=null;
    if(keyed){

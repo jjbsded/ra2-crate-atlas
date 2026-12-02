@@ -2,7 +2,7 @@
 (function(root){
  'use strict';
  const historyKey='crate-atlas.formation-history.v1';
- const workerUrl='region-formation-worker.js?v=33';
+ const workerUrl='region-formation-worker.js?v=36';
  function onWorkerFailure(worker,report){
   worker.onerror=report;
   worker.addEventListener('messageerror',()=>report(new DOMException('The worker response could not be read','DataCloneError')));
@@ -37,6 +37,7 @@
   if(!rest||!c.usable||c.wall||c.terrainError)return flags;
   const deck=c.bridge?.kind==='high';
   const occupied=rest.some(o=>{
+   if(o.missingUnit)return false;
    if(o.category==='TERRAIN'){
     const cfg=model.source.rules[o.type]||{},bits=cfg[theater==='SNOW'?'SNOWOCCUPATIONBITS':'TEMPERATEOCCUPATIONBITS']??7;
     return !deck&&!!(Number(bits)&7);
@@ -53,6 +54,7 @@
  }
  function cellSignature(id,grid,status,blocks,allowed){return id*256+grid*16+status*4+blocks*2+Number(allowed);}
  const memories=new Map(),unsaved=new Set();
+ globalThis.CrateCacheDebug?.watch('formation.history',memories,()=>({entries:[...memories.values()].reduce((n,rows)=>n+rows.length,0)}));
  function historyRecords(key){
   if(unsaved.has(key))return memories.get(key);
   try{
@@ -75,6 +77,17 @@
   const m=report.metadata;
   const fields=[m.version,m.resourceFingerprint,m.rulesSha256,m.theaterSha256,m.mineralsEnabled!==false,
    m.treesEnabled!==false,report.probability.attemptLimit,[...region.cells].sort((a,b)=>a-b),objects,overlays,others];
+  // Occupied exceptions belong to this board: retaining a stack, a forced
+  // position or a different bridge level is possible only while it exists.
+  if(units.length){
+   const vacant=model.formationLayout(units),occupied=new Set(),exceptions=[];
+   for(const o of units){
+    const id=o.y*512+o.x,place=model.placement(type,o.x,o.y,{state:vacant});
+    if(occupied.has(id)||!place.allowed||!!place.onBridge!==!!o.onBridge)exceptions.push(id+(o.onBridge?262144:0));
+    occupied.add(id);
+   }
+   if(exceptions.length)fields.push(['retained-posts',exceptions.sort((a,b)=>a-b)]);
+  }
   // Old scores could come from relocating a native vehicle even with no edit
   // in plan.objects. Keep old scores only where the eligible pool is identical.
   if(model.current().objects.some(o=>o.category==='UNITS'&&!root.CrateSimulationModel.isFormationUnit(o,type)&&
@@ -84,24 +97,88 @@
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
   return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
  }
- function writeHistory(key,rows){
+ function writeHistory(key,rows,evicted=0){
+  globalThis.CrateCacheDebug?.evict('formation.history',null,evicted);
   memories.set(key,rows);
-  try{root.localStorage.setItem(key,JSON.stringify(rows));unsaved.delete(key);}catch{unsaved.add(key);}
+  try{root.localStorage.setItem(key,JSON.stringify(rows));unsaved.delete(key);globalThis.CrateCacheDebug?.evict('storage.history',null,evicted);}catch{unsaved.add(key);}
  }
  const maximumStore=historyKey+'.maximum';
+ const sum=values=>values.reduce((a,b)=>a+b,0);
+ const equalQuotas=(a,b)=>a.length===b.length&&a.every((n,i)=>n===b[i]);
+ // A search fixes the total for that run. Two locked roles determine the third.
+ function variableSplit(mask){return mask===0||mask===1||mask===2||mask===4;}
+ function panelSum(values){
+  const n=sum(values);return Number.isSafeInteger(n)?n:values.reduce((a,b)=>a+BigInt(b),0n);
+ }
+ function matchesSplit(a,b,mask){return a.every((n,i)=>!(mask&(1<<i))||n===b[i]);}
+ function layoutQuotas(plan,total){
+  const deployed=plan.ids.length,mobile=plan.roles?.filter(Boolean).length||0;
+  return [deployed-mobile,mobile,total-deployed];
+ }
+ function sameTarget(a,auto,quotas,locks=0){
+  return a.auto===auto&&sum(a.quotas)===sum(quotas)&&(auto?(a.locks||0)===locks&&matchesSplit(a.quotas,quotas,locks):equalQuotas(a.quotas,quotas));
+ }
+ function searchTarget(auto,quotas,locks=0){
+  const rally=auto||quotas[1]>0||quotas[2]>0;
+  return {auto,quotas,locks:auto?locks:7,rally,limit:auto?sum(quotas):quotas[0]+quotas[1],
+   historyKey:auto?historyKey+'.auto':rally?historyKey+'.rally':historyKey};
+ }
+ function balanceCounts(counts,total,locks,order){
+  let difference=BigInt(total)-BigInt(panelSum(counts));
+  for(const i of order){
+   if(!difference)break;
+   if(locks&(1<<i))continue;
+   const value=BigInt(counts[i]),next=value+difference;
+   const adjusted=next<0n?0n:next>BigInt(Number.MAX_SAFE_INTEGER)?BigInt(Number.MAX_SAFE_INTEGER):next;
+   counts[i]=Number(adjusted);difference-=adjusted-value;
+  }
+ }
+ // Ranked units occupy their actual roles first. Unlocked roles may also use
+ // unclaimed capacity, after reserving space for the other locked quantities.
+ function manualRoles(units,tags,counts,locks,total){
+  const used=[0,0,0],manual=[],badges=new Map();
+  for(const o of units){
+   const tag=tags?.get(o.id);
+   if(tag)used[isGuardRank(tag.rank)?0:1]++;
+   else manual.push(o);
+  }
+  for(const o of manual){
+   const role=[1,0,2].find(i=>{
+    if((locks&(1<<i))&&used[i]>=counts[i])return false;
+    if(!(locks&8))return true;
+    const occupied=used.reduce((n,value,j)=>n+(j!==i&&(locks&(1<<j))?Math.max(value,counts[j]):value),0);
+    return occupied<total;
+   });
+   badges.set(o.id,role??3);
+   if(role!==undefined)used[role]++;
+  }
+  return {badges,counted:used};
+ }
  function maximumRecord(j){
-  const total=j.quotas.reduce((a,b)=>a+b,0);
+  const total=sum(j.quotas);
+  if(!Number.isSafeInteger(total))return null;
   const matches=r=>r.board===j.board&&r.area===j.area&&r.type===j.type&&r.radius===j.radius&&(r.dropTerrain||'all')===j.dropTerrain&&currentRoleRule(r);
-  let best=historyRecords(maximumStore).find(r=>r.limit===total&&matches(r));
-  // Earlier automatic searches stored the peak alongside the preferred allocation.
-  for(const r of historyRecords(historyKey+'.auto')){
-   if(!matches(r)||r.quotas?.reduce((a,b)=>a+b,0)!==total||r.context?.split('/').at(-4)==='fixed')continue;
-   const value=r.peakValue??r.value;
-   if(!best||value>best.value){
-    best={...r,...r.peakPlan,value};
-    // Older peak plans stored pinned positions only in the parent layout.
-    const pinned=(best.roles?.length||0)-best.ids.length;
-    if(pinned>0&&pinned<=r.ids.length)best.ids=best.ids.concat(r.ids.slice(-pinned));
+  let best=null;
+  function consider(plan){
+   if(!Number.isFinite(plan.value)||best&&plan.value<=best.value)return;
+   const n=plan.ids.length;
+   if(n>total||plan.roles&&plan.roles.length!==n)return;
+   if(!matchesSplit(j.quotas,layoutQuotas(plan,total),j.auto?j.locks||0:7))return;
+   best=plan;
+  }
+  for(const r of historyRecords(maximumStore))if(r.limit===total&&matches(r))consider(r);
+  // The preferred automatic allocation and its peak can have different roles.
+  // Check each actual layout before reusing its score for a fixed split.
+  for(const key of [historyKey,historyKey+'.rally',historyKey+'.auto']){
+   for(const r of historyRecords(key)){
+    if(!matches(r)||r.mode!=='regular'||(r.quotas?sum(r.quotas):r.limit)!==total||!r.quotas&&r.ids.length!==total||r.context?.split('/').at(-4)==='fixed')continue;
+    consider(r);
+    if(r.peakPlan&&Number.isFinite(r.peakValue)){
+     const peak={...r,...r.peakPlan,value:r.peakValue};
+     const pinned=(peak.roles?.length||0)-peak.ids.length;
+     if(pinned>0&&pinned<=r.ids.length)peak.ids=peak.ids.concat(r.ids.slice(-pinned));
+     consider(peak);
+    }
    }
   }
   return best;
@@ -109,10 +186,12 @@
  function saveMaximum(j,data){
   const value=data.peakValue??data.value;
   if(!Number.isFinite(value)||j.maximum&&j.maximum.value>=value)return;
-  const limit=j.quotas.reduce((a,b)=>a+b,0);
+  const limit=sum(j.quotas);
+  if(!Number.isSafeInteger(limit))return;
   const record={area:j.area,board:j.board,type:j.type,radius:j.radius,dropTerrain:j.dropTerrain,limit,
+   ...(!j.auto?{quotas:j.quotas.slice()}:j.locks?{locks:j.locks}:{}),
    multiplierBasis:'absolute',excludesCrateCell:true,roleRule,value,ids:data.peakPlan?.ids??data.ids,roles:data.peakPlan?.roles??data.roles};
-  const rows=historyRecords(maximumStore),same=r=>r.area===record.area&&r.board===record.board&&r.type===record.type&&r.radius===record.radius&&r.dropTerrain===record.dropTerrain&&r.limit===limit;
+  const rows=historyRecords(maximumStore),same=r=>r.area===record.area&&r.board===record.board&&r.type===record.type&&r.radius===record.radius&&(r.dropTerrain||'all')===record.dropTerrain&&r.limit===limit&&currentRoleRule(r)&&(j.auto?!r.quotas&&(r.locks||0)===(j.locks||0)&&matchesSplit(layoutQuotas(r,limit),j.quotas,j.locks||0):r.quotas&&equalQuotas(r.quotas,j.quotas));
   const old=rows.find(same);
   if(old&&old.value>=value){j.maximum=old;return;}
   j.maximum=record;
@@ -123,18 +202,36 @@
    if(same(row)||slots+row.ids.length>65536)continue;
    kept.push(row);slots+=row.ids.length;
   }
-  writeHistory(maximumStore,kept);
+  writeHistory(maximumStore,kept,rows.length+(old?0:1)-kept.length);
  }
  function previousPlans(j){
-  const priority=r=>4*Number(r.type===j.type)+2*Number(r.mode===j.policy)+Number(r.radius===j.radius);
-  const rows=historyRecords(j.historyKey).slice();
-  // Older releases also let a guard-only layout be saved with rally enabled.
-  if(j.auto)rows.push(...historyRecords(historyKey),...historyRecords(historyKey+'.rally'));
-  if(!j.rally)rows.push(...historyRecords(historyKey+'.rally').filter(r=>r.quotas?.[1]===0&&r.quotas?.[2]===0));
-  const seeds=rows.filter(r=>r.area===j.area).sort((a,b)=>
-   Number(b.context===j.context)-Number(a.context===j.context)||priority(b)-priority(a)||
-   Math.abs(a.limit-j.limit)-Math.abs(b.limit-j.limit)).flatMap(r=>j.rally?[{ids:r.ids,roles:r.roles},...(Array.isArray(r.peakPlan?.ids)?[r.peakPlan]:[])]:[r.ids]);
-  if(j.maximum)seeds.unshift(j.rally?{ids:j.maximum.ids,roles:j.maximum.roles}:j.maximum.ids);
+  const total=sum(j.quotas),candidates=[],seeds=[],seen=new Set();
+  function add(ids,roles,previousTotal){
+   const key=JSON.stringify(ids.map((id,i)=>id*2+Number(j.rally&&!!roles?.[i])).sort((a,b)=>a-b));
+   if(seen.has(key))return;
+   seen.add(key);seeds.push(j.rally?{ids,roles:roles??Array(ids.length).fill(0),total:previousTotal}:ids);
+  }
+  if(j.maximum)add(j.maximum.ids,j.maximum.roles,total);
+  for(const key of [j.historyKey,maximumStore,...[historyKey,historyKey+'.rally',historyKey+'.auto'].filter(k=>k!==j.historyKey)]){
+   for(const row of historyRecords(key)){
+    if(row.area!==j.area)continue;
+    const count=row.quotas?sum(row.quotas):row.limit;
+    function candidate(ids,roles){
+     const mobile=roles?.filter(Boolean).length||0;
+     const distance=j.auto?Math.abs(total-count):Math.abs(j.quotas[0]-(ids.length-mobile))+Math.abs(j.quotas[1]-mobile)+Math.abs(j.quotas[2]-(count-ids.length));
+     const priority=16*Number(row.context===j.context)+8*Number(row.type===j.type)+4*Number(row.board===j.board)+2*Number(row.radius===j.radius)+Number((row.dropTerrain||'all')===j.dropTerrain);
+     candidates.push({ids,roles,total:count,distance,priority});
+    }
+    candidate(row.ids,row.roles);
+    const peak=row.peakPlan;
+    if(Array.isArray(peak?.ids)){
+     const pinned=(peak.roles?.length||0)-peak.ids.length;
+     candidate(pinned>0?peak.ids.concat(row.ids.slice(-pinned)):peak.ids,peak.roles);
+    }
+   }
+  }
+  candidates.sort((a,b)=>b.priority-a.priority||a.distance-b.distance);
+  for(const plan of candidates)add(plan.ids,plan.roles,plan.total);
   return seeds;
  }
  function remember(j){
@@ -178,15 +275,15 @@
    if(memory.length>=64||total+slots(row)>65536)continue;
    memory.push(row);total+=slots(row);
   }
-  writeHistory(j.historyKey,memory);
+  writeHistory(j.historyKey,memory,rows.length+(old?0:1)-memory.length);
  }
- function create({getState,getRegion,getRegions,getSimulation,getRegularDisplay,getPolicy,getRadius,showNotice,schedule}){
+ function create({editHistory,getState,getRegion,getRegions,getSimulation,getRegularDisplay,getPolicy,getRadius,showNotice,schedule}){
   const matchesPlacement=root.CrateSimulationModel.isFormationUnit;
   function formationMembers(model,region,type){
    return model.current().objects.filter(o=>matchesPlacement(o,type)&&region.cells.has(root.CrateRegionStatistics.key(o))).sort((a,b)=>Number(!!b.onBridge)-Number(!!a.onBridge));
   }
   const $=id=>document.getElementById(id),t=root.CrateI18n.t;
-  const box=$('formationSettings'),type=$('formationType'),start=$('formationStart'),pause=$('formationPause'),note=$('formationStatus'),summary=$('formationBest');
+  const box=$('formationSettings'),type=$('formationType'),start=$('formationStart'),note=$('formationStatus');
   const rankSlider=$('formationRankSlider'),rankInput=$('formationRankLimit'),rankMaxima=new WeakMap();
   const currentNumbers=$('formationCurrentNumbers');
   let maxRank=0,rankLimit=0,rankDraft=null;
@@ -196,21 +293,24 @@
   const counts=['formationGuard','formationMobile','formationReserve'].map($);
   function quotas(){return counts.map(el=>el.valueAsNumber);}
   const committed=quotas(),labelsByModel=new WeakMap(),clearLabels=$('formationClearLabels');
-  const currentScore=$('formationCurrent'),policiesByModel=new WeakMap();
+  const currentScore=$('formationCurrent');
   let inspection=null,roleRevision=0;
   const validCount=n=>Number.isSafeInteger(n)&&n>=0;
   let job=null,marginalMemory=null,reference=null;
   const maximumButton=$('formationMaximumMode'),finiteMs=30000;
   let maximumMode='finite';
-  const lockCounts=$('formationLockCounts'),auto=$('formationAutoAllocate'),tolerance=$('formationTolerance');
+  const lockCounts=$('formationLockCounts'),tolerance=$('formationTolerance');
+  const lockButtons=['Guard','Mobile','Reserve','Total'].map(name=>$('formationLock'+name));
+  let locks=0,targetTotal=panelSum(committed),lastOuter=0,resumeAfterBalance=null;
+  const autoSplit=()=>variableSplit(locks&7),conflicted=()=>targetTotal!==panelSum(committed);
+  function neighbours(i){return i===0?[1,2]:i===2?[1,0]:i===1?[2-lastOuter,lastOuter]:[2,1,0];}
   let percent=tolerance.valueAsNumber;
   const validPercent=n=>Number.isFinite(n)&&n>=0&&n<=100;
   const total=$('formationTotal'),drafts=new Set();
-  const sum=values=>values.reduce((a,b)=>a+b,0);
   let observed=null,reserveModel=null,reserves=new Map();
   const reserveKey=(regionId,type)=>regionId+'|'+type;
-  function reserveStorageKey(model){
-   return ['crate-atlas.formation-reserves.v1',model.source.sourceSha256,model.source.version,getState().data?.metadata.resourceFingerprint||''].join(':');
+  function reserveStorageKey(model,sha=getState().editMapSha||model.source.sourceSha256){
+   return ['crate-atlas.formation-reserves.v1',sha,model.source.version,getState().data?.metadata.resourceFingerprint||''].join(':');
   }
   function readReserveRows(rows){
    const values=new Map(),seen=new Set();
@@ -230,7 +330,7 @@
     try{
      reserves=root.CrateMapEditCache.read(root.localStorage,reserveStorageKey(model),raw=>{
       const data=JSON.parse(raw);return readReserveRows(data.rows??data);
-     })??reserves;
+     },reserveStorageKey(model,model.source.sourceSha256))??reserves;
     }catch{}
    }
    return reserves;
@@ -260,33 +360,46 @@
    if(observed?.model===model&&observed.region?.id===region.id&&observed.unitType===unitType)observed.quantities[2]=count;
    saveReserves(model);
   }
+  let manualSnapshot=null;
+  function assignments(model,region,unitType){
+   const tags=labelsByModel.get(model),revision=root.CrateRegionStatistics.revision(region),edit=getSimulation().formationRevision;
+   const key=[unitType,locks,targetTotal,...committed].join('/');
+   if(manualSnapshot?.model===model&&manualSnapshot.region===region&&manualSnapshot.revision===revision&&
+      manualSnapshot.edit===edit&&manualSnapshot.tags===tags&&manualSnapshot.key===key)return manualSnapshot;
+   const units=[];
+   model.eachPlacement(o=>{
+    if(matchesPlacement(o,unitType)&&region.cells.has(root.CrateRegionStatistics.key(o)))units.push(o);
+   });
+   manualSnapshot={model,region,revision,edit,tags,key,units,...manualRoles(units,tags,committed,locks,targetTotal)};
+   return manualSnapshot;
+  }
   function syncCounts({force=false,adopted=null}={}){
    const sim=getSimulation(),model=sim?.model,region=getRegion(),unitType=type.value;
-   if(!model||lockCounts.checked){observed=null;return;}
+   if(!model)return;
+   if(lockCounts.checked){observed=null;return;}
    const sameScope=observed?.model===model&&region?.id===observed.region?.id&&unitType===observed.unitType;
    const edit=sim.formationRevision,revision=region&&root.CrateRegionStatistics.revision(region);
    if(!force&&sameScope&&region===observed.region&&edit===observed.edit&&revision===observed.revision)return;
-   const quantities=[0,0,0];
-   if(region){
-    const key=reserveKey(region.id,unitType),labels=labelsByModel.get(model);
-    quantities[2]=reserveValues(model).get(key)?.count||0;
-    model.eachPlacement(o=>{
-     if(!matchesPlacement(o,unitType)||!region.cells.has(root.CrateRegionStatistics.key(o)))return;
-     quantities[isGuardRank(labels?.get(o.id)?.rank)?0:1]++;
-    });
-   }
+   const quantities=region?assignments(model,region,unitType).counted.slice():[0,0,0];
+   const stored=region?reserveValues(model).get(reserveKey(region.id,unitType))?.count||0:0;
+   quantities[2]=Math.max(quantities[2],stored);
    const previous=observed;
    observed={model,region,unitType,edit,revision,quantities};
-   // The worker owns its targets, including excluded units and an in-flight restart.
-   // Record its applied board as the baseline for subsequent user edits.
-   if(adopted&&adopted.region===region&&adopted.type===unitType)return;
-   counts.forEach((el,i)=>{
-    if(sameScope&&previous.quantities[i]===quantities[i])return;
-    committed[i]=quantities[i];
-    if(!drafts.has(el))el.value=quantities[i];
-   });
+   if(adopted&&adopted.region===region&&adopted.type===unitType||conflicted())return;
+   const changed=[];
+   for(let i=0;i<3;i++){
+    if(locks&(1<<i)||sameScope&&previous.quantities[i]===quantities[i])continue;
+    committed[i]=quantities[i];changed.push(i);
+   }
+   if(locks&8){
+    const i=changed.length===1?changed[0]:-1;
+    balanceCounts(committed,targetTotal,locks,i<0?neighbours(i):[...neighbours(i),i]);
+   }else targetTotal=panelSum(committed);
+   if(region&&!(locks&4)&&committed[2]!==stored)setReserve(model,region,unitType,committed[2]);
+   writeFields();
+
   }
-  lockCounts.onchange=()=>{observed=null;syncCounts();controls();};
+  lockCounts.onchange=()=>{observed=null;syncCounts();controls();schedule();};
   function ask(dialog,signal,anchor){
    const viewport=root.visualViewport,gap=8;
    function position(rect){
@@ -318,42 +431,56 @@
    // Preparation can finish while the user is deciding whether to switch regions.
    if(j.switchPrompt){await j.switchPrompt;if(!valid(j))return 'cancel';}
    $('formationExistingQuestion').textContent=t`当前区域已有 ${items.length} 辆同类型模拟单位，如何参与搜索？`;
-   const excess=Math.max(0,items.length-j.limit);
+   const allowed=j.auto&&(j.locks&4)?j.limit-j.quotas[2]:j.limit;
+   const excess=Math.max(0,items.length-allowed);
    $('formationExistingLimit').textContent=(excess?t`允许重排会先减少 ${excess} 辆。`:t('固定的单位计入上限。不包括时保留原位，仅统计新单位。'))+' '+t('允许重排会先沿用现有站位，再比较局部调整和整体重排。');
    existingDialog.querySelector('[value=fixed]').disabled=excess>0;
    return ask(existingDialog,j.controller.signal,j.anchor);
   }
   const number=new Intl.NumberFormat(root.CrateI18n.language,{maximumFractionDigits:2});
   const peakNumber=new Intl.NumberFormat(root.CrateI18n.language,{minimumFractionDigits:1,maximumFractionDigits:2});
-  function peakComparison(value,maximum,comparable=true){
-   if(!Number.isFinite(maximum))return '\n(Max: —)';
-   const percent=maximum>0?100*(value-maximum)/maximum:0;
-   const delta=(percent>0&&percent.toFixed(1)!=='0.0'?'+':'-')+Math.abs(percent).toFixed(1)+'%';
-   return `\n(${comparable&&(maximum||!value)?delta+', ':''}Max: ${peakNumber.format(maximum)}×)`;
+  function peakComparison(value,maximum){
+   if(!Number.isFinite(maximum))return '\n(—%, Max: —)';
+   const percent=maximum?100*(value-maximum)/maximum:0;
+   const magnitude=Math.abs(percent).toFixed(1);
+   const delta=maximum===0&&value>0?'+∞':(percent>0&&magnitude!=='0.0'?'+':'-')+magnitude;
+   return `\n(${delta}%, Max: ${peakNumber.format(maximum)}×)`;
   }
-  function sameSettings(j){return type.value===j.type&&dropTerrain(type.value)===j.dropTerrain&&getRadius()===j.radius&&auto.checked===j.auto&&(!j.auto||percent===j.tolerance)&&(committed.every((n,i)=>n===j.quotas[i])||j.auto&&[j.applied,j.displayed].some(q=>q?.every((n,i)=>n===committed[i])));}
+  function sameSettings(j){return type.value===j.type&&dropTerrain(type.value)===j.dropTerrain&&getRadius()===j.radius&&
+   !conflicted()&&sameTarget(j,autoSplit(),committed,locks&7)&&(!j.auto||percent===j.tolerance);}
+  function writeFields(){
+   [...counts,total].forEach((field,i)=>{
+    const value=String(i===3?targetTotal:committed[i]);
+    if(!drafts.has(field)&&field.value!==value)field.value=value;
+   });
+  }
+  function searchingCurrent(){
+   return job&&job.region===getRegion()&&job.type===type.value&&!job.paused&&!job.done;
+  }
   function controls(){
    $('formationOrderHint').hidden=!(committed[0]>0||committed[1]>0);
    const region=getRegion(),s=getState(),sim=getSimulation();
    const reasons=sim?.blockedReasons()||[];
-   const active=job&&!job.paused&&!job.done;
-   const draft=quotas();tolerance.disabled=!auto.checked;
-   for(const el of counts)if(el.readOnly!==auto.checked)el.readOnly=auto.checked;
-   if(total.readOnly===auto.checked)total.readOnly=!auto.checked;
-   if(!drafts.has(total)){
-    const value=draft.every(validCount)?String(Number.isSafeInteger(sum(draft))?sum(draft):draft.reduce((a,b)=>a+BigInt(b),0n)):'';
+   const searching=!!searchingCurrent();
+   const draft=quotas();tolerance.disabled=!autoSplit();
+   if(!drafts.has(total)&&!(locks&8)&&!conflicted()){
+    const value=draft.every(validCount)?String(panelSum(draft)):'';
     if(total.value!==value)total.value=value;
    }
-   const invalidAuto=auto.checked&&(!validPercent(tolerance.valueAsNumber)||!validCount(total.valueAsNumber)||!Number.isSafeInteger(sum(draft)));
+   const gap=BigInt(panelSum(committed))-BigInt(targetTotal),warning=$('formationCountConflict');
+   warning.hidden=!gap;
+   if(gap)warning.textContent=gap>0?t`分类合计比总数多 ${gap}，配平后继续搜索。`:t`分类合计比总数少 ${-gap}，配平后继续搜索。`;
+   const invalidAuto=conflicted()||drafts.has(total)&&!validCount(total.valueAsNumber)||autoSplit()&&(!validPercent(tolerance.valueAsNumber)||!validCount(total.valueAsNumber));
    clearLabels.disabled=!job?.rankLabels?.size&&!liveLayers(sim?.model).length;
-   start.disabled=!!(active&&job.region===region&&(sameSettings(job)||job.pausing))||!!job?.handoff||!!job?.applyPending||!!reasons.length||!!s.busy||!s.data?.probability?.exact||!region?.cells.size||!sim?.considered||invalidAuto||(!draft.every(validCount)||!Number.isSafeInteger(draft[0]+draft[1]));
-   pause.disabled=!job?.worker||job.pausing||job.paused||job.done;
-   const hint=reasons.join('\n')||(!region?.cells.size?t('请先选择有格子的区域。'):job?.paused&&job.region===region&&sameSettings(job)?t('继续搜索'):'');
+   if(start.dataset.searching!==String(searching))start.dataset.searching=String(searching);
+   start.disabled=searching?job.pausing||!!job.handoff:
+    !!job?.handoff||!!job?.applyPending||!!reasons.length||!!s.busy||!s.data?.probability?.exact||!region?.cells.size||!sim?.considered||invalidAuto||(!draft.every(validCount)||!Number.isSafeInteger(draft[0]+draft[1]));
+   const hint=searching?(job.worker?t('暂停并应用最佳方案'):t('暂停搜索')):reasons.join('\n')||(!region?.cells.size?t('请先选择有格子的区域。'):job?.paused&&job.region===region&&sameSettings(job)?t('继续搜索'):'');
    if(start.title!==hint)start.title=hint;
   }
   function discard(message=''){
    if(job){job.worker?.terminate();job.controller.abort();clearInterval(job.watch);job=null;}
-   summary.textContent='';summary.title='';note.textContent=message;controls();schedule();
+   note.textContent=message;controls();schedule();
   }
   function valid(j){
    const s=getState(),r=j.region,sim=getSimulation();
@@ -380,15 +507,16 @@
   }
   function syncCurrentScore(){
    const sim=getSimulation(),model=sim?.model,s=getState(),region=getRegion();
-   if(!box.open||!region?.cells.size||!model||!sim.considered||!s.data?.probability?.exact||job?.region===region&&job.type===type.value){
+   if(!box.open||!region?.cells.size||!model||!sim.considered||!s.data?.probability?.exact){
     if(inspection)stopInspection();return;
    }
    const revision=root.CrateRegionStatistics.revision(region),edit=sim.formationRevision,unitType=type.value,radius=getRadius();
-   const reserve=reserveValues(model).get(reserveKey(region.id,unitType))?.count||0;
+   const variableReserve=autoSplit()&&!(locks&4);
+   const allowance=variableReserve?sum(committed):committed[2];
    if(inspection&&inspection.model===model&&inspection.region===region&&inspection.revision===revision&&inspection.edit===edit&&
-    inspection.type===unitType&&inspection.dropTerrain===dropTerrain(unitType)&&inspection.radius===radius&&inspection.reserve===reserve&&inspection.auto===auto.checked&&inspection.roles===roleRevision)return;
+    inspection.type===unitType&&inspection.dropTerrain===dropTerrain(unitType)&&inspection.radius===radius&&inspection.allowance===allowance&&inspection.variableReserve===variableReserve&&inspection.auto===autoSplit()&&inspection.roles===roleRevision)return;
    stopInspection();
-   const task=inspection={model,region,revision,edit,type:unitType,dropTerrain:dropTerrain(unitType),radius,reserve,auto:auto.checked,roles:roleRevision,controller:new AbortController()};
+   const task=inspection={model,region,revision,edit,type:unitType,dropTerrain:dropTerrain(unitType),radius,allowance,variableReserve,auto:autoSplit(),roles:roleRevision,controller:new AbortController()};
    inspectCurrent(task,sim).catch(error=>{
     task.worker?.terminate();task.worker=null;
     if(inspection===task){currentScore.textContent=t('格局期望计算失败：')+error.message;currentScore.hidden=false;}
@@ -426,18 +554,21 @@
    return best;
   }
   async function inspectCurrent(task,sim){
-   const {model,region,type:unitType,radius,reserve,controller}=task,signal=controller.signal;
+   const {model,region,type:unitType,radius,controller}=task,signal=controller.signal;
    await sim.whenLayoutReady(signal);signal.throwIfAborted();
    const s=getState(),report=s.data,display=getRegularDisplay(),ranks=labelsByModel.get(model);
-   const policy=policiesByModel.get(model)?.get(reserveKey(region.id,unitType));
-   const units=formationMembers(model,region,unitType).filter(o=>!policy?.has(o.id));
+   const units=formationMembers(model,region,unitType);
    const roles=units.map(o=>!isGuardRank(ranks?.get(o.id)?.rank)),mobile=roles.filter(Boolean).length;
+   const reserve=task.variableReserve?Math.max(0,task.allowance-units.length):task.allowance;
    const quantities=[units.length-mobile,mobile,reserve];
-   const board=await comparisonBoard(report,model,region,units,unitType);signal.throwIfAborted();
-   const best=await historicalBest(task,report,units,board,quantities);signal.throwIfAborted();
+   let best=null;
+   if(!task.auto){
+    const board=await comparisonBoard(report,model,region,units,unitType);signal.throwIfAborted();
+    best=await historicalBest(task,report,units,board,quantities);signal.throwIfAborted();
+   }
    const showValue=value=>{
     if(inspection!==task||sim.formationRevision!==task.edit)return;
-    Object.assign(task,{value,best,count:sum(quantities)});paintCurrent();
+    Object.assign(task,{value,best});paintCurrent();
    };
    if(!units.length&&!reserve){showValue(0);return;}
    const vacant=model.formationLayout(units),home=[],values=[],surfaces=[],decks=[],transit=[];
@@ -450,7 +581,7 @@
     if(mobile||reserve)addParkingSurfaces(model,unitType,vacant,c,id,surfaces,decks,transit);
     if(!(home.length%128)&&performance.now()-slice>5){await new Promise(resolve=>setTimeout(resolve,0));signal.throwIfAborted();slice=performance.now();}
    }
-   const worker=task.worker=new Worker(new URL(workerUrl,document.baseURI));
+   const worker=task.worker=new Worker(new URL(workerUrl,document.baseURI));globalThis.CrateCacheDebug?.attach(worker);
    worker.onmessage=({data})=>{
     worker.terminate();task.worker=null;
     if(data.error){if(inspection===task){currentScore.textContent=t('格局期望计算失败：')+data.error;currentScore.hidden=false;}}
@@ -464,9 +595,10 @@
   }
   function paintCurrent(){
    if(inspection?.value==null)return;
-   const {value,best,count,auto}=inspection;
+   const {value,best,auto}=inspection;
    const maximum=reference?.maximum?.value;
-   currentScore.textContent=t`当前格局绝对期望 ${number.format(value)}×`+peakComparison(value,maximum,count===sum(committed))+
+   const comparison=conflicted()?'\n(—%, Max: '+t('待配平')+')':peakComparison(value,maximum);
+   currentScore.textContent=t`当前格局绝对期望 ${number.format(value)}×`+comparison+
     (!auto&&best!=null?' · '+t`同配置历史最优 ${number.format(best)}×`:'');
    currentScore.hidden=false;
   }
@@ -522,53 +654,44 @@
    return matched;
   }
   function show(j){
-   const comparison=peakComparison(j.value,j.benchmark?.value);
-   if(!j.rally&&j.value!==null)summary.textContent=t`最佳 Buff 绝对期望总和 ${number.format(j.value)}× · 已用 ${j.ids.length+(j.fixed?.length||0)} / ${j.limit} 辆`+comparison;
-   const q=j.allocation||j.quotas;
-   if(j.rally&&j.value!==null){
-    summary.textContent=t`集结总期望（绝对倍率） ${number.format(j.value)}×${comparison} · 固守 ${q[0]} · 机动 ${q[1]} · 预备 ${q[2]}`;
-   }
-   const range=(start,end)=>start===end?String(start):start+'–'+end;
-   summary.title=[j.auto&&Number.isFinite(j.peakValue)&&t`本次最高 ${number.format(j.peakValue)}× · 容差下限 ${number.format(j.peakValue*(1-j.tolerance/100))}×`,
-    q[0]>0&&q[1]>0&&t`${range(1,q[0])} 号固守，${range(q[0]+1,q[0]+q[1])} 号可集结。`].filter(Boolean).join('\n');
    const seconds=Math.floor(((j.paused||j.done?0:performance.now()-j.since)+j.elapsed)/1000);
    const status=j.applyPending?t('等待应用最佳方案'):j.done?t('已穷举，已应用最佳方案。'):j.paused?t('已暂停，已应用最佳方案。'):t('搜索中');
    note.textContent=root.CrateRegionStatistics.displayName(j.region)+' · '+t`${status} · 已评估 ${j.tested} 个方案 · ${seconds} 秒`;controls();
   }
-  function searchSettings(){return {type:type.value,dropTerrain:dropTerrain(type.value),radius:getRadius(),quotas:committed.slice(),auto:auto.checked,tolerance:percent,anchor:start.getBoundingClientRect()};}
+  function searchSettings(){return {type:type.value,dropTerrain:dropTerrain(type.value),radius:getRadius(),quotas:committed.slice(),auto:autoSplit(),locks:locks&7,tolerance:percent,anchor:start.getBoundingClientRect()};}
   function sameBenchmark(a,b){
    return a&&b&&a.region===b.region&&a.model===b.model&&a.type===b.type&&a.radius===b.radius&&a.dropTerrain===b.dropTerrain&&
-    sum(a.quotas)===sum(b.quotas)&&(a.benchmarkBoard||a.board)===b.board;
+    sameTarget(a,b.auto,b.quotas,b.locks||0)&&a.board===b.board;
   }
   function shareMaximum(source){
    if(!source.maximum)return;
-   if(sameBenchmark(job,source)&&(!job.benchmark||job.benchmark.value<source.maximum.value)){
-    job.benchmark=source.maximum;show(job);
-   }
+   if(sameBenchmark(job,source)&&(!job.maximum||job.maximum.value<source.maximum.value))job.maximum=source.maximum;
    if(sameBenchmark(source,reference)&&(!reference.maximum||reference.maximum.value<source.maximum.value))reference.maximum=source.maximum;
    paintCurrent();
   }
   function stopMaximum(r){
    if(!r)return;
-   clearTimeout(r.timer);r.timer=null;
+   r.cancelStart?.();r.cancelStart=null;
+   r.run?.unsubscribe?.();
    r.run?.controller.abort();r.run?.worker?.terminate();r.run=null;r.pending=null;
   }
   function syncMaximum(){
-   const sim=getSimulation(),region=getRegion(),model=sim?.model,s=getState(),unitType=type.value,limit=sum(committed);
-   if(!region?.cells.size||!model||!sim.considered||!s.data?.probability?.exact||!Number.isSafeInteger(limit)||!box.open&&!reference){
-    if(reference){stopMaximum(reference);reference=null;}
+   const sim=getSimulation(),region=getRegion(),model=sim?.model,s=getState(),unitType=type.value,totalCount=sum(committed);
+   if(conflicted()||!region?.cells.size||!model||!sim.considered||!s.data?.probability?.exact||!Number.isSafeInteger(totalCount)||!box.open&&!reference){
+    if(reference){stopMaximum(reference);reference=null;paintCurrent();}
     return;
    }
    const radius=getRadius(),drop=dropTerrain(unitType),revision=root.CrateRegionStatistics.revision(region);
    if(!reference||reference.model!==model||reference.region!==region||reference.type!==unitType||reference.radius!==radius||
-      reference.dropTerrain!==drop||reference.limit!==limit||reference.regionRevision!==revision){
+      reference.dropTerrain!==drop||!sameTarget(reference,autoSplit(),committed,locks&7)||reference.regionRevision!==revision){
     stopMaximum(reference);
-    reference={model,region,regionRevision:revision,type:unitType,radius,dropTerrain:drop,limit,area:s.data.metadata.sourceSha256+'/'+region.id,
-     policy:'regular',auto:true,rally:true,quotas:[0,0,limit],tolerance:0,historyKey:historyKey+'.auto'};
+    const quotas=autoSplit()&&!(locks&7)?[0,0,totalCount]:committed.slice();
+    reference={model,region,regionRevision:revision,type:unitType,radius,dropTerrain:drop,area:s.data.metadata.sourceSha256+'/'+region.id,
+     ...searchTarget(autoSplit(),quotas,locks&7),policy:'regular',tolerance:0};
     paintCurrent();
    }
    const r=reference,edit=sim.formationRevision;
-   if(!limit){
+   if(!totalCount){
     if(!r.maximum){r.maximum={value:0,ids:[],roles:[]};paintCurrent();}
     return;
    }
@@ -576,61 +699,80 @@
     r.edit=edit;r.checking=true;
     const ticket=r.ticket=(r.ticket||0)+1;
     const units=formationMembers(model,region,unitType);
+    const labels=labelsByModel.get(model);
+    const layout={ids:units.map(o=>o.y*512+o.x),roles:units.map(o=>isGuardRank(labels?.get(o.id)?.rank)?0:1)};
+    const layoutKey=layout.ids.map((id,i)=>2*id+layout.roles[i]).sort((a,b)=>a-b).join(',');
     comparisonBoard(s.data,model,region,units,unitType).then(board=>{
      if(reference!==r||ticket!==r.ticket)return;
      if(board!==r.board){
-      stopMaximum(r);r.board=board;r.finished=false;r.exhausted=false;r.maximum=maximumRecord(r);paintCurrent();
+      stopMaximum(r);r.board=board;r.finished=false;r.exhausted=false;r.recheck=false;r.maximum=maximumRecord(r);paintCurrent();
       if(r.maximum)shareMaximum(r);
+     }else if(r.layoutKey!==layoutKey){
+      r.recheck=!r.exhausted;
+      if(r.run&&!r.finished){
+       const update={action:'checkLayout',plan:layout,ticket};
+       if(r.run.worker)r.run.worker.postMessage(update);
+       else r.run.nextPlan=update;
+      }
      }
+     r.layoutKey=layoutKey;r.layout=layout;
      r.checking=false;
      if(r.pending){const data=r.pending;r.pending=null;receiveMaximum(r,r.run,data);}
      syncMaximum();schedule();
     }).catch(error=>{if(reference===r&&r.ticket===ticket){stopMaximum(r);r.checking=false;r.finished=true;maximumButton.title=error.message;}});
    }
    const manual=job&&!job.paused&&!job.done;
-   const duplicate=manual&&job.auto&&job.region===region&&job.type===unitType&&job.radius===radius&&job.dropTerrain===drop&&sum(job.quotas)===limit;
-   if(maximumMode==='off'||duplicate){if(r.timer||r.run)stopMaximum(r);return;}
-   if(r.checking||r.finished)return;
+   const duplicate=manual&&job.worker&&!job.fixed.length&&!job.excluded.size&&sameBenchmark(job,r);
+   if(maximumMode==='off'||duplicate){if(r.cancelStart||r.run)stopMaximum(r);return;}
+   if(r.checking||r.finished&&!r.recheck)return;
    if(r.run){
     if(r.run.worker&&r.run.shared!==!!manual){
      r.run.shared=!!manual;r.run.worker.postMessage({action:'share',shared:r.run.shared});
     }
     return;
    }
-   if(!r.timer)r.timer=setTimeout(()=>{
-    r.timer=null;
+   if(!r.cancelStart)r.cancelStart=root.CrateIdleWork.schedule(()=>{
+    r.cancelStart=null;
     if(reference!==r||r.checking)return;
     void runMaximum(r);
-   },300);
+   });
   }
   async function runMaximum(r){
    const sim=getSimulation(),run=r.run={controller:new AbortController()},signal=run.controller.signal;
+   run.onlyCheck=r.finished;r.recheck=false;
    const check=()=>signal.throwIfAborted();
    try{
-    await sim.whenLayoutReady(signal);check();
+    await sim.whenLayoutReady(signal);await root.CrateIdleWork.wait(signal);check();
     // Work from a snapshot. Movement within the free set leaves this search
     // valid. Changes to other objects invalidate it through comparisonBoard.
-    const j={...r,background:true,data:getState().data,fixed:[],movable:formationMembers(r.model,r.region,r.type)};
+    const j={...r,background:true,signal,data:getState().data,fixed:[],movable:formationMembers(r.model,r.region,r.type)};
     const message=await prepareSearch(j,'rearrange',check);check();
-    const worker=run.worker=new Worker(new URL(workerUrl,document.baseURI));
+    await root.CrateIdleWork.wait(signal);check();
+    const worker=run.worker=new Worker(new URL(workerUrl,document.baseURI));globalThis.CrateCacheDebug?.attach(worker);
     run.shared=!!(job&&!job.paused&&!job.done);
     worker.onmessage=({data})=>{
      if(reference!==r||r.run!==run)return;
+     if(data.checkedLayout!==undefined){if(r.ticket===data.checkedLayout)r.recheck=false;return;}
      syncMaximum();if(reference!==r||r.run!==run)return;
      if(r.checking){if(data.ids||data.done||data.error)r.pending=data;return;}
      receiveMaximum(r,run,data);
     };
     onWorkerFailure(worker,e=>receiveMaximum(r,run,{error:e.message}));
     Object.assign(message[0],{shared:run.shared,finiteMs:maximumMode==='finite'?finiteMs:0});
+    if(run.onlyCheck)message[0].checkOnly=r.layout;
     worker.postMessage(...message);
+    if(run.nextPlan)worker.postMessage(run.nextPlan);
+    run.unsubscribe=root.CrateIdleWork.subscribe(blocked=>worker.postMessage({action:'idle',blocked}));
    }catch(error){if(!signal.aborted)receiveMaximum(r,run,{error:error.message});}
   }
   function receiveMaximum(r,run,data){
    if(reference!==r||!run||r.run!==run)return;
    if(data.ids){saveMaximum(r,data);shareMaximum(r);}
    if(data.done||data.expired||data.error){
-    stopMaximum(r);r.finished=true;r.exhausted=!!data.done;
+    if(run.onlyCheck&&data.expired&&!r.finished){stopMaximum(r);schedule();return;}
+    stopMaximum(r);r.finished=true;r.exhausted=!!data.done;if(r.exhausted||data.error)r.recheck=false;
     if(data.error)maximumButton.title=t('搜索失败：')+data.error;
+    if(r.recheck)schedule();
    }
   }
   maximumButton.onclick=()=>{
@@ -647,7 +789,7 @@
   async function begin(e,previousJob=null,region=getRegion(),settings=null){
    if(!settings){syncCounts();settings=searchSettings();}
    const s=getState(),sim=getSimulation();
-   if(!region?.cells.size||!getRegions().includes(region)||(e&&start.disabled))return;
+   if(conflicted()||!region?.cells.size||!getRegions().includes(region)||(e&&start.disabled))return;
    if(e&&getPolicy()!=='regular'){
     const box=start.getBoundingClientRect(),point=e.detail?e:{clientX:box.x+box.width/2,clientY:box.y+box.height/2};
     showNotice(point,t('Buff 布阵搜索始终使用常规刷新概率。'),true);
@@ -673,8 +815,8 @@
     job.paused=false;job.since=performance.now();job.worker.postMessage({action:'resume'});show(job);schedule();return;
    }
    discard();
-   const quantities=settings.quotas,rally=settings.auto||quantities[1]>0||quantities[2]>0;
-   const j=job={region,regionRevision:root.CrateRegionStatistics.revision(region),data:s.data,model:sim.model,revision:sim.formationRevision,policy:'regular',radius:settings.radius,type:settings.type,dropTerrain:settings.dropTerrain,limit:quantities[0]+quantities[1]+(settings.auto?quantities[2]:0),quotas:quantities,rally,auto:settings.auto,tolerance:settings.tolerance,historyKey:settings.auto?historyKey+'.auto':rally?historyKey+'.rally':historyKey,
+   const quantities=settings.quotas;
+   const j=job={region,fixed:previousJob?.fixed,excluded:previousJob?.excluded,regionRevision:root.CrateRegionStatistics.revision(region),data:s.data,model:sim.model,revision:sim.formationRevision,policy:'regular',radius:settings.radius,type:settings.type,dropTerrain:settings.dropTerrain,...searchTarget(settings.auto,quantities,settings.locks),tolerance:settings.tolerance,
     anchor:settings.anchor,ids:[],value:null,tested:0,preparing:true,paused:false,done:false,since:performance.now(),elapsed:0,controller:new AbortController()};
    const check=()=>{if(!valid(j))throw Error(t('搜索条件已变化，请重新搜索。'));};
    controls();note.textContent=t('正在准备可放置格…');
@@ -684,10 +826,10 @@
     await sim.whenLayoutReady(j.controller.signal);check();
     j.data=s.data;
     const model=j.model=sim.model;
-    setReserve(model,region,j.type,quantities[2]);
     if(quantities.every(n=>n===0)){
      const remove=formationMembers(model,region,j.type);
      j.committing=true;
+     setReserve(model,region,j.type,0);
      if(remove.length)sim.applyFormation(j.type,[],remove);
      discard(t`已清除 ${remove.length} 辆指定模拟单位。`);return;
     }
@@ -699,7 +841,8 @@
     const inherit=previousJob?.type===j.type&&previousJob.excluded;
     const pinned=new Set(previousJob?.fixed?.map(o=>o.id));
     let policy;
-    if(inherit&&items.filter(o=>pinned.has(o.id)).length<=j.limit){
+    const postLimit=j.auto&&(j.locks&4)?j.limit-j.quotas[2]:j.limit;
+    if(inherit&&items.filter(o=>pinned.has(o.id)).length<=postLimit){
      j.excluded=previousJob.excluded;
      j.fixed=items.filter(o=>pinned.has(o.id));
      j.movable=items.filter(o=>!pinned.has(o.id)&&!j.excluded.has(o.id));
@@ -711,15 +854,11 @@
      j.excluded=new Set(policy==='exclude'?items.map(o=>o.id):[]);
     }
     j.participants=new Set([...j.movable,...j.fixed].map(o=>o.id));
-    let policies=policiesByModel.get(model);if(!policies)policiesByModel.set(model,policies=new Map());
-    policies.set(reserveKey(region.id,j.type),j.excluded);
     j.area=j.data.metadata.sourceSha256+'/'+region.id;
     j.board=await comparisonBoard(j.data,model,region,[...j.fixed,...j.movable],j.type);check();
     j.maximum=maximumRecord(j);
-    j.benchmarkBoard=j.excluded.size?await comparisonBoard(j.data,model,region,items,j.type):j.board;check();
-    j.benchmark=j.excluded.size?maximumRecord({...j,board:j.benchmarkBoard}):j.maximum;
     const message=await prepareSearch(j,policy,check);check();
-    const worker=j.worker=new Worker(new URL(workerUrl,document.baseURI));
+    const worker=j.worker=new Worker(new URL(workerUrl,document.baseURI));globalThis.CrateCacheDebug?.attach(worker);
     worker.onmessage=({data})=>{
      if(job!==j)return;if(!valid(j)){sync();return;}
      if(data.error){discard(t('搜索失败：')+data.error);return;}
@@ -733,9 +872,9 @@
       if(!samePosts)j.rankLabels=j.labelsCleared?null:formationLabels(j);
       j.unapplied=true;
       j.value=data.value;
-      if(j.auto&&!j.fixed.length&&!j.excluded.size){
+      if(!j.fixed.length&&!j.excluded.size){
        saveMaximum(j,data);
-       j.benchmark=j.maximum;shareMaximum(j);
+       shareMaximum(j);
       }
       remember(j);schedule();
      }
@@ -749,6 +888,7 @@
     };
     onWorkerFailure(worker,e=>{if(job===j)discard(t('搜索失败：')+e.message);});
     worker.postMessage(...message);
+    setReserve(model,region,j.type,quantities[2]);
     note.textContent=t('正在计算首个方案…');controls();
    }catch(e){if(job===j)discard(valid(j)?e.message:'');}
   }
@@ -791,7 +931,9 @@
     signature=mixSignature(signature,cellSignature(id,grid[id],statuses[id],blocks[id],positions.at(-1)===id));
     if((i&127)===127&&performance.now()-slice>5){
      const delay=j.background&&job&&!job.done&&!job.paused?10*(performance.now()-slice):0;
-     await new Promise(resolve=>setTimeout(resolve,delay));check();slice=performance.now();
+     await new Promise(resolve=>setTimeout(resolve,delay));
+     if(j.background)await root.CrateIdleWork.wait(j.signal);
+     check();slice=performance.now();
     }
    }
    check();
@@ -808,12 +950,12 @@
    j.cacheKey=[j.historyKey,j.area,j.type,j.policy,j.radius,room,report.metadata.resourceFingerprint,report.probability.attemptLimit,signature].join('/');
    signature=gridSignature;
    for(const group of [j.fixedIds,originalPositions,originalCells])signature=mixGroup(signature,group);
-   j.context=[report.metadata.resourceFingerprint,...j.quotas,j.type,j.policy,j.radius,j.limit,policy,room,report.probability.attemptLimit,signature].join('/');
+   j.context=[report.metadata.resourceFingerprint,...(j.auto&&j.locks?['locks'+j.locks]:[]),...j.quotas,j.type,j.policy,j.radius,j.limit,policy,room,report.probability.attemptLimit,signature].join('/');
    const candidates=Uint32Array.from(positions);
    const home=Uint32Array.from(homeCells);
    const rallyInput=j.rally?{quotas:j.quotas,surfaces:Int32Array.from(surfaces),deckCells:Uint32Array.from(deckCells),transitOnly:Uint32Array.from(transitOnly),homeCells:home,
     vacantFixed:true,fixedNodes:j.fixed.map(o=>(o.onBridge?262144:0)+o.y*512+o.x),originalNodes:j.movable.map(o=>(o.onBridge?262144:0)+o.y*512+o.x)}:null;
-   return [{action:'start',input:{autoAllocate:j.auto,tolerance:j.tolerance,rally:rallyInput,guardHome:j.rally?null:home,dropTerrain:j.dropTerrain,radius:j.radius,mode:j.policy,limit:budget,rearrange:policy==='rearrange',seedMaximum:!!j.maximum,marginalCache:j.area&&marginalMemory?.key===j.cacheKey?marginalMemory.cache:null,history:j.area?previousPlans(j):[],fixed:j.fixedIds,initial:originalPositions,initialGuards,fixedRoles,capacity:budget,originalCells,candidates,blocks,multipliers,
+   return [{action:'start',input:{autoAllocate:j.auto,quotaLocks:j.locks,tolerance:j.tolerance,rally:rallyInput,guardHome:j.rally?null:home,dropTerrain:j.dropTerrain,radius:j.radius,mode:j.policy,limit:budget,rearrange:policy==='rearrange',seedMaximum:!!j.maximum,marginalCache:j.area&&marginalMemory?.key===j.cacheKey?marginalMemory.cache:null,history:j.area?previousPlans(j):[],fixed:j.fixedIds,initial:originalPositions,initialGuards,fixedRoles,capacity:budget,originalCells,candidates,blocks,multipliers,
     data:{multiplierBasis:'absolute',metadata:{size:report.metadata.size},geometry:{headers},packed:{grid,statuses},probability:{attemptLimit:report.probability.attemptLimit,exact:{denominator:report.probability.exact.denominator,coefficients:report.probability.exact.coefficients}}}}},
     [headers.buffer,grid.buffer,statuses.buffer,multipliers.buffer,candidates.buffer,blocks.buffer,home.buffer,...(rallyInput?[rallyInput.surfaces.buffer,rallyInput.deckCells.buffer,rallyInput.transitOnly.buffer]:[])]];
   }
@@ -836,9 +978,10 @@
      labelsByModel.set(j.model,tags);roleRevision++;j.appliedRanks=j.rankLabels;checkPlacementOrders=true;
     }
     if(j.auto&&j.allocation){
-     setReserve(j.model,j.region,j.type,j.allocation[2]);
-     if(j.region===getRegion()&&j.type===type.value&&sameSettings(j)&&!j.restart&&!counts.some(el=>drafts.has(el))){
-      counts.forEach((el,i)=>{el.value=committed[i]=j.allocation[i];});j.displayed=j.allocation;
+     const shown=j.region===getRegion()&&j.type===type.value;
+     if(!shown||sameSettings(j))setReserve(j.model,j.region,j.type,j.allocation[2]);
+     if(shown&&sameSettings(j)&&!drafts.size){
+      counts.forEach((el,i)=>{if(!(locks&(1<<i)))committed[i]=j.allocation[i];});writeFields();j.displayed=j.allocation;
      }
      j.applied=j.allocation;
     }
@@ -852,7 +995,6 @@
   function continueAfterPause(j){
    if(j.unapplied||j.applyPending||!(j.paused||j.done))return;
    if(j.handoff){const next=j.handoff;j.handoff=null;discard();void begin(null,null,next.region,next.settings);}
-   else if(j.restart)void begin(null,{type:j.type,fixed:j.fixed,excluded:j.excluded},j.region,j.restart);
   }
   function formationLabels(j){
    const labels=new Map(),posts=j.ids.concat(j.fixedIds);
@@ -862,12 +1004,49 @@
    });
    return labels;
   }
-  const labelLayouts=new WeakMap();
+  let labelLayouts=new WeakMap();
   const labelStyle={groupX:0,groupY:3,maxWidth:1,maxHeight:1,monospace:true,
    rallyColor:'#00d4f0',rallySize:20,textX:0,textY:0,circle:true,circleColor:'#12202b',circleOpacity:.8,
    circleDiameter:28,circleOutline:true,outlineColor:'#c4c4c4',circleStroke:1,
    guardColor:'#dbbe00',guardSize:20,guardTextX:0,guardTextY:0,square:true,guardWidth:28,guardHeight:28,
    squareColor:'#12202b',squareRegionColor:false,squareOpacity:.8,squareOutline:true,squareOutlineColor:'#dbbe00',squareStroke:1};
+  const badgeFields=[
+   ['opacity','手放图标不透明度',.90,'%'],['offsetX','图标水平偏移',0,'px'],['offsetY','图标垂直偏移',3,'px'],
+   ['fill','图标底色','#12202b'],['fillOpacity','底色不透明度',.8,'%'],
+   ['guardWidth','固守方框宽度',28,'px'],['guardHeight','固守方框高度',28,'px'],['guardOutline','固守描边颜色','#fdff9e'],
+   ['mobileDiameter','可集结圆框直径',31,'px'],['mobileOutline','可集结描边颜色','#d8f5a3'],['outlineWidth','方框与圆框线宽',3,'px'],
+   ['symbolSize','箭头与叉号大小',24.96,'px'],['symbolWidth','箭头与叉号线宽',2.5,'px'],
+   ['haloWidth','符号外描边宽度',2.25,'px'],['haloColor','符号外描边颜色','#000000'],
+   ['reserveColor','不布阵箭头颜色','#98fe62'],['overflowColor','超额叉号颜色','#fe5858'],
+  ];
+  const lightFields=[
+   ['lap','流光绕行一周时间',2000,'ms'],['trail','光尾占周长',.26,'%'],['head','亮部占周长',.07,'%'],
+   ['lightWidth','流光线宽',3,'px'],['glowRadius','辉光半径',3,'px'],['lightOpacity','流光不透明度',.73,'%'],
+   ['trailColor','光尾颜色','#27ff0a'],['headColor','亮部颜色','#1aff5e']
+  ];
+  const tuningFields=[...badgeFields,...lightFields];
+  function updateSearchLight(settings){
+   for(const [key,value] of Object.entries({
+    lap:settings.lap+'ms',trail:settings.trail*100,head:settings.head*100,width:settings.lightWidth+'px',
+    blur:settings.glowRadius+'px',opacity:settings.lightOpacity,tail:settings.trailColor,tip:settings.headColor
+   }))start.style.setProperty('--search-light-'+key,value);
+  }
+  const {settings:badgeStyle,element:tuningPanel}=root.CrateMapDisplayControls.create({host:document.body,visible:false,
+   custom:{id:'formationTuning',caption:'布阵显示 · 调试',sectionStarts:{opacity:'手放单位分配图标',lap:'搜索按钮流光'},
+    defaults:Object.fromEntries(tuningFields.map(([key,,value])=>[key,value])),
+    specs:tuningFields.map(([key,label,value,unit])=>[key,label,typeof value==='string'?'color':'number',unit,unit==='%'?100:1]),
+    valid:(key,value)=>{
+     if(['offsetX','offsetY'].includes(key))return true;
+     if(['opacity','fillOpacity','trail','head','lightOpacity'].includes(key))return value>=0&&value<=1;
+     if(['lap','guardWidth','guardHeight','mobileDiameter','symbolSize'].includes(key))return value>0;
+     return value>=0;
+    }},
+   onChange:(settings,key)=>{
+    if(!key||lightFields.some(([name])=>name===key))updateSearchLight(settings);
+    if(!key||badgeFields.some(([name])=>name===key)){labelLayouts=new WeakMap();schedule();}
+   }});
+  tuningPanel.classList.add('region-title-size-tuning');
+  updateSearchLight(badgeStyle);
   function badgePath(guard,x,w,h){
    const path=new Path2D();
    if(guard)path.rect(x-w/2,-h/2,w,h);
@@ -878,53 +1057,93 @@
    let shape=labelLayouts.get(ranks);if(shape)return shape;
    const style=labelStyle,items=[],family=style.monospace?'monospace':'system-ui';
    let advance=0,top=Infinity,bottom=-Infinity,firstEdge,lastEdge;
+   const bounds=new Map();
    ctx.save();
    for(const [i,rank] of ranks.entries()){
-    const guard=isGuardRank(rank),background=guard?style.square:style.circle;
-    const text=rank?String(Math.abs(rank)):'';
+    const manual=typeof rank==='string',guard=manual?rank==='guard':isGuardRank(rank);
+    const symbol=rank==='reserve'||rank==='overflow',background=guard?style.square:style.circle;
+    const text=!manual&&rank?String(Math.abs(rank)):'';
     if(!background&&!text)continue;
     const size=guard?style.guardSize:style.rallySize,font='bold '+size+'px '+family;
     ctx.font=font;
     const tw=text?ctx.measureText(text).width+3:0,th=text?size+3:0;
     const dx=guard?style.guardTextX:style.textX,dy=guard?style.guardTextY:style.textY;
     // Keep three-digit numbers inside the badge at the same type size.
-    const w=background?Math.max(guard?style.guardWidth:style.circleDiameter,tw+4):0;
-    const h=guard?w*(style.guardHeight/style.guardWidth):w;
-    const stroke=background?(guard?(style.squareOutline?style.squareStroke:0):(style.circleOutline?style.circleStroke:0)):0;
+    const w=manual?(symbol?badgeStyle.symbolSize:guard?badgeStyle.guardWidth:badgeStyle.mobileDiameter):
+     background?Math.max(guard?style.guardWidth:style.circleDiameter,tw+4):0;
+    const h=manual&&guard?badgeStyle.guardHeight:guard?w*(style.guardHeight/style.guardWidth):w;
+    const stroke=manual?(symbol?badgeStyle.symbolWidth+2*badgeStyle.haloWidth:badgeStyle.outlineWidth):
+     background?(guard?(style.squareOutline?style.squareStroke:0):(style.circleOutline?style.circleStroke:0)):0;
     const halfW=(w+stroke)/2,halfH=(h+stroke)/2;
     const left=Math.min(-halfW,text?dx-tw/2:0),right=Math.max(halfW,text?dx+tw/2:0);
     const x=advance-left;
     const nominalHalf=background?halfW:tw/2;
     firstEdge??=x-nominalHalf;lastEdge=x+nominalHalf;
-    items.push({i,guard,path:background?badgePath(guard,x,w,h):null,stroke,text,font,tx:x+dx,ty:dy});
-    top=Math.min(top,-halfH,text?dy-th/2:0);bottom=Math.max(bottom,halfH,text?dy+th/2:0);
+    let path=background&&!symbol?badgePath(guard,x,w,h):null;
+    if(symbol){
+     path=new Path2D();const r=w/2;
+     if(rank==='reserve'){
+      path.moveTo(x-r,0);path.lineTo(x+r,0);
+      for(const side of [-1,1]){
+       path.moveTo(x+side*r*.55,-r*.48);path.lineTo(x+side*r,0);path.lineTo(x+side*r*.55,r*.48);
+      }
+     }else{
+      path.moveTo(x-r,-r);path.lineTo(x+r,r);path.moveTo(x+r,-r);path.lineTo(x-r,r);
+     }
+    }
+    items.push({i,guard,manual,symbol,rank,path,stroke,text,font,tx:x+dx,ty:dy});
+    const upper=Math.min(-halfH,text?dy-th/2:0),lower=Math.max(halfH,text?dy+th/2:0);
+    top=Math.min(top,upper);bottom=Math.max(bottom,lower);
+    const group=bounds.get(manual);
+    if(group){group.right=x+right;group.top=Math.min(group.top,upper);group.bottom=Math.max(group.bottom,lower);}
+    else bounds.set(manual,{left:advance,right:x+right,top:upper,bottom:lower});
     advance+=right-left+4;
    }
    ctx.restore();
    const width=items.length?advance-4:0;
-   shape={items,width,height:items.length?bottom-top:0,anchorX:items.length?(firstEdge+lastEdge)/2:0,
-    midY:items.length?(top+bottom)/2:0,text:ranks.filter(Boolean).map(Math.abs).join(' / ')};
+   shape={items,bounds,width,height:items.length?bottom-top:0,anchorX:items.length?(firstEdge+lastEdge)/2:0,
+    text:ranks.filter(rank=>typeof rank==='number'&&rank).map(Math.abs).join(' / ')};
    labelLayouts.set(ranks,shape);return shape;
   }
   function labelLayout(ctx,ranks,owners,scale){
    const shape=labelShape(ctx,ranks),style=labelStyle;
    if(!shape.items.length)return null;
    const k=Math.min(1,60*scale*style.maxWidth/shape.width,30*scale*style.maxHeight/shape.height);
-   return {width:shape.width*k,height:shape.height*k,text:shape.text,
-    offsetX:style.groupX+(shape.width/2-shape.anchorX)*k,offsetY:style.groupY+shape.midY*k,
+   let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+   for(const [manual,bounds] of shape.bounds){
+    const x=manual?badgeStyle.offsetX:style.groupX,y=manual?badgeStyle.offsetY:style.groupY;
+    left=Math.min(left,x+(bounds.left-shape.anchorX)*k);right=Math.max(right,x+(bounds.right-shape.anchorX)*k);
+    top=Math.min(top,y+bounds.top*k);bottom=Math.max(bottom,y+bounds.bottom*k);
+   }
+   const offsetX=(left+right)/2,offsetY=(top+bottom)/2;
+   return {width:right-left,height:bottom-top,text:shape.text,offsetX,offsetY,
     paint(ctx,x,y,pass){
      if(!k)return;
-     ctx.save();ctx.translate(x,y);ctx.scale(k,k);ctx.translate(-shape.width/2,-shape.midY);
+     ctx.save();ctx.translate(x-offsetX+style.groupX,y-offsetY+style.groupY);ctx.scale(k,k);ctx.translate(-shape.anchorX,0);
      ctx.lineJoin='round';
      if(pass!=='numbers'){
       const alpha=ctx.globalAlpha;
-      for(const {i,path,guard,stroke} of shape.items){
+      for(const {i,path,guard,stroke,manual,symbol,rank} of shape.items){
        if(!path)continue;
-       const owner=Array.isArray(owners)?owners[i]:owners;
-       ctx.fillStyle=guard?(style.squareRegionColor&&owner?.color||style.squareColor):style.circleColor;
-       ctx.globalAlpha=alpha*Math.min(1,guard?style.squareOpacity:style.circleOpacity);ctx.fill(path);ctx.globalAlpha=alpha;
-       if(stroke){ctx.lineWidth=stroke;ctx.strokeStyle=guard?style.squareOutlineColor:style.outlineColor;ctx.stroke(path);}
+       const opacity=manual?badgeStyle.opacity:1;
+       if(manual){ctx.save();ctx.translate((badgeStyle.offsetX-style.groupX)/k,(badgeStyle.offsetY-style.groupY)/k);}
+       ctx.globalAlpha=alpha*opacity;
+       if(symbol){
+        ctx.lineCap='round';
+        if(badgeStyle.haloWidth){ctx.strokeStyle=badgeStyle.haloColor;ctx.lineWidth=stroke;ctx.stroke(path);}
+        if(badgeStyle.symbolWidth){ctx.strokeStyle=rank==='reserve'?badgeStyle.reserveColor:badgeStyle.overflowColor;ctx.lineWidth=badgeStyle.symbolWidth;ctx.stroke(path);}
+       }else{
+        const owner=Array.isArray(owners)?owners[i]:owners;
+        ctx.fillStyle=manual?badgeStyle.fill:guard?(style.squareRegionColor&&owner?.color||style.squareColor):style.circleColor;
+        ctx.globalAlpha*=manual?badgeStyle.fillOpacity:guard?style.squareOpacity:style.circleOpacity;ctx.fill(path);ctx.globalAlpha=alpha*opacity;
+        if(stroke){
+         ctx.lineWidth=stroke;ctx.strokeStyle=manual?(guard?badgeStyle.guardOutline:badgeStyle.mobileOutline):(guard?style.squareOutlineColor:style.outlineColor);
+         ctx.stroke(path);
+        }
+       }
+       if(manual)ctx.restore();
       }
+      ctx.globalAlpha=alpha;
      }
      if(pass!=='backgrounds'){
       ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineWidth=3;ctx.strokeStyle='#12202b';
@@ -1057,7 +1276,7 @@
      const reserve=reserveValues(model).get(reserveKey(region.id,group.type))?.count||0;
      const input=await placementOrderInput(model,members,region,group.type,group.radius||getRadius(),reserve,task.controller.signal);
      if(orderTask!==task||!orderCurrent(task)){schedule();return;}
-     const worker=task.worker=new Worker(new URL(workerUrl,document.baseURI));
+     const worker=task.worker=new Worker(new URL(workerUrl,document.baseURI));globalThis.CrateCacheDebug?.attach(worker);
      worker.onmessage=({data})=>data.error?failed(new Error(data.error)):update(data.order||data.prefix,!!data.order);
      onWorkerFailure(worker,failed);
      const {headers}=input.data.geometry,{grid,statuses}=input.data.packed;
@@ -1095,11 +1314,28 @@
      probability:{attemptLimit:report.probability.attemptLimit,exact:{denominator:report.probability.exact.denominator,coefficients:report.probability.exact.coefficients}}}};
   }
   const previewJob=()=>job?.unapplied&&!job.done&&!job.paused&&valid(job)?job:null;
-  function* labelLayers(){
+  function manualLayers(sim,omit){
+   const region=getRegion(),unitType=type.value;
+   if(!region?.cells.size)return [];
+   const snapshot=assignments(sim.model,region,unitType);
+   if(snapshot.layers&&snapshot.omit===omit)return snapshot.layers;
+   const {units,badges}=snapshot;
+   const levels=[new Map(),new Map()],names=['guard','mobile','reserve','overflow'];
+   for(const o of units){
+    if(!badges.has(o.id)||omit?.has(o.id))continue;
+    const cells=levels[Number(!!o.onBridge)],id=o.y*512+o.x;
+    if(!cells.has(id))cells.set(id,[]);
+    cells.get(id).push(names[badges.get(o.id)]);
+   }
+   const layers=levels.map((labels,i)=>({labels,type:unitType,region:region.id,manual:true,deck:!!i})).filter(layer=>layer.labels.size);
+   snapshot.layers=layers;snapshot.omit=omit;return layers;
+  }
+  function* labelLayers(withManual=false){
    const sim=getSimulation();if(!sim?.considered||!sim.model)return;
    const next=previewJob(),preview=next?.rankLabels?next:null;
    yield* liveLayers(sim.model,preview?.participants);
    if(preview)yield {labels:preview.rankLabels,type:preview.type,region:preview.region.id};
+   if(withManual)yield* manualLayers(sim,preview?.participants);
   }
   function layerMaxRank(labels){
    if(rankMaxima.has(labels))return rankMaxima.get(labels);
@@ -1167,18 +1403,19 @@
   function labelAt(ctx,c){
    if(!$('showFormationNumbers').checked)return null;
    const regions=getRegions(),region=currentNumbers.checked?getRegion():null;let stack;
-   for(const layer of labelLayers()){
-    const ranks=visibleRanks(layer.labels.get(c.y*512+c.x),c,layer.type,region);
+   for(const layer of labelLayers(true)){
+    const all=layer.labels.get(c.y*512+c.x);
+    const ranks=layer.manual?all:visibleRanks(all,c,layer.type,region);
     if(ranks)stack=addStack(stack,ranks,ownerFor(regions,regions.find(r=>r.id===layer.region),c));
    }
    return stack?labelLayout(ctx,stack.ranks,stack.owners,getState().scale):null;
   }
-  function draw(ctx,s,area,selection){
+  function draw(ctx,s,area,selection,includePreview=true){
    const sim=getSimulation();if(!sim?.model||!sim.considered)return;
-   const j=previewJob();
+   const j=includePreview&&previewJob();
    const showNumbers=$('showFormationNumbers').checked;
-   if(!j&&(!showNumbers||!labelsByModel.get(sim.model)?.size))return;
-   const floatsFor=type=>String(sim.model.source.rules[type]?.SPEEDTYPE||'Track').toUpperCase()==='FLOAT';
+   if(!j&&!showNumbers)return;
+   const floatsFor=type=>type==='HYD';
    ctx.save();ctx.beginPath();ctx.rect(area.x,area.y,area.w,area.h);ctx.clip();
    if(j)for(const id of j.ids){
     const c=s.lookup.get((id&511)+','+(id>>>9));if(!c)continue;
@@ -1187,7 +1424,7 @@
      sim.drawFormationUnit(ctx,{type:j.type,category:'UNITS',x:c.x,y:c.y,onBridge:c.bridge?.kind==='high'&&!floatsFor(j.type)},s);
    }
    if(!showNumbers){ctx.restore();return;}
-   const layers=[...labelLayers()],regions=getRegions(),currentRegion=currentNumbers.checked?getRegion():null,stacks=layers.length>1?new Map():null,numbers=[];
+   const layers=[...labelLayers(true)],regions=getRegions(),currentRegion=currentNumbers.checked?getRegion():null,stacks=layers.length>1?new Map():null,numbers=[];
    function backgrounds(c,deck,ranks,owners){
     const line=labelLayout(ctx,ranks,owners,s.scale);if(!line)return;
     const x=s.x+c.px*s.scale+line.offsetX;
@@ -1196,12 +1433,12 @@
     line.paint(ctx,x,y,'backgrounds');
     if(line.text)numbers.push({line,x,y});
    }
-   for(const {labels,type,region} of layers){
+   for(const {labels,type,region,manual,deck:manualDeck} of layers){
     const source=regions.find(r=>r.id===region);
     for(const [id,allRanks] of labels){
      const c=s.lookup.get((id&511)+','+(id>>>9));if(!c||s.selected?.x===c.x&&s.selected.y===c.y)continue;
-     const ranks=visibleRanks(allRanks,c,type,currentRegion);if(!ranks)continue;
-     const deck=c.bridge?.kind==='high'&&!floatsFor(type),owner=ownerFor(regions,source,c);
+     const ranks=manual?allRanks:visibleRanks(allRanks,c,type,currentRegion);if(!ranks)continue;
+     const deck=manualDeck??(c.bridge?.kind==='high'&&!floatsFor(type)),owner=ownerFor(regions,source,c);
      if(!stacks){backgrounds(c,deck,ranks,owner);continue;}
      const key=id+(deck?262144:0);
      stacks.set(key,{c,deck,...addStack(stacks.get(key),ranks,owner)});
@@ -1218,41 +1455,83 @@
   start.onpointerdown=e=>{if(e.button===0&&editingSearchInput())e.preventDefault();};
   start.onclick=e=>{
    const anchor=start.getBoundingClientRect();
+   const pauseCurrent=searchingCurrent();
    if(editingSearchInput()){document.activeElement.blur();start.focus({preventScroll:true});}
+   if(pauseCurrent){
+    if(searchingCurrent()){
+     if(job.worker)requestPause(job);else discard(t('搜索已暂停。'));
+    }
+    return;
+   }
    syncCounts();void begin(e,null,getRegion(),{...searchSettings(),anchor});
   };
   function requestPause(j){
    if(!j?.worker||j.done||j.paused||j.pausing||!valid(j))return;
    j.pausing=true;j.worker.postMessage({action:'pause'});controls();
   }
-  pause.onclick=()=>requestPause(job);
   function parametersChanged(){
-   if(auto.checked&&!Number.isSafeInteger(committed.reduce((sum,n)=>sum+n,0)))return;
+   if(conflicted()||autoSplit()&&!Number.isSafeInteger(sum(committed)))return;
+   schedule();
    const j=job;
    if(j&&(j.region!==getRegion()||j.type!==type.value||j.handoff))return;
    if(!j||!valid(j)||j.paused||j.done){discard();return;}
-   j.restart=searchSettings();
-   if(!j.worker){void begin(null,{type:j.type,fixed:j.fixed,excluded:j.excluded},j.region,j.restart);return;}
-   requestPause(j);
+   // A checkpoint of the old search can violate the newly locked counts.
+   // Restart from the applied board and its saved history without adopting it.
+   void begin(null,{type:j.type,fixed:j.fixed,excluded:j.excluded},j.region,searchSettings());
   }
   crossTerrain.onchange=()=>{if(job?.region===getRegion()&&job.dropTerrain===dropTerrain(type.value))return;parametersChanged();syncCurrentScore();};
-  auto.onchange=()=>{controls();parametersChanged();};
-  total.oninput=()=>{drafts.add(total);controls();};
-  const commitTotal=()=>{
-   if(!drafts.delete(total))return;
-   const n=total.valueAsNumber;
-   if(auto.checked&&validCount(n)&&n!==sum(committed)){
-    // Keep deployed roles as far as the new total permits. The search can
-    // redistribute all three quantities once it evaluates a better layout.
-    const guard=Math.min(n,committed[0]),mobile=Math.min(n-guard,committed[1]);
-    [guard,mobile,n-guard-mobile].forEach((v,i)=>{counts[i].value=committed[i]=v;});
-    setReserve(getSimulation()?.model,getRegion(),type.value,committed[2]);
-    parametersChanged();
+  function finishCounts(saveReserve=true){
+   writeFields();controls();
+   if(conflicted()){
+    if(job&&job.region===getRegion()&&job.type===type.value&&!job.done&&!job.paused){
+     resumeAfterBalance={region:job.region,type:job.type,fixed:job.fixed,excluded:job.excluded};discard();
+    }
+    syncMaximum();paintCurrent();schedule();return;
    }
-   controls();
-  };
-  total.onchange=total.onblur=commitTotal;
-  total.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();total.blur();}};
+   if(saveReserve)setReserve(getSimulation()?.model,getRegion(),type.value,committed[2]);
+   const resume=resumeAfterBalance;resumeAfterBalance=null;
+   if(resume&&resume.region===getRegion()&&resume.type===type.value&&!job){
+    void begin(null,resume,resume.region,searchSettings());schedule();
+   }else parametersChanged();
+  }
+  lockButtons.forEach((button,i)=>{
+   button.onclick=()=>{
+    const wasConflict=conflicted(),oldMask=locks&7;
+    locks^=1<<i;
+    button.setAttribute('aria-pressed',String(!!(locks&(1<<i))));
+    if(wasConflict){
+     if(i===3&&!(locks&8))targetTotal=panelSum(committed);
+     else balanceCounts(committed,targetTotal,locks,neighbours(-1));
+    }
+    syncCounts({force:true,adopted:{region:getRegion(),type:type.value}});
+    if(wasConflict||oldMask!==(locks&7))finishCounts(wasConflict);
+    else{writeFields();controls();schedule();}
+   };
+  });
+  [...counts,total].forEach((field,i)=>{
+   field.oninput=()=>{drafts.add(field);controls();};
+   const commit=()=>{
+    if(!drafts.delete(field))return;
+    const n=field.valueAsNumber,old=i===3?targetTotal:committed[i];
+    if(validCount(n)&&n!==old){
+     const next=committed.slice(),mustBalance=!!(locks&8)||conflicted();
+     if(i===3){balanceCounts(next,n,locks,neighbours(-1));}
+     else{
+      next[i]=n;
+      if(mustBalance)balanceCounts(next,targetTotal,locks,neighbours(i));
+     }
+     if(next.every(validCount)){
+      if(i===3)targetTotal=n;
+      else if(!mustBalance)targetTotal=panelSum(next);
+      if(i===0||i===2)lastOuter=i;
+      committed.splice(0,3,...next);finishCounts();return;
+     }
+    }
+    writeFields();controls();
+   };
+   field.onchange=field.onblur=commit;
+   field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();field.blur();}};
+  });
   tolerance.oninput=controls;
   tolerance.onchange=tolerance.onblur=()=>{
    const next=tolerance.valueAsNumber;
@@ -1268,22 +1547,25 @@
   tolerance.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();tolerance.blur();}};
   currentNumbers.onchange=schedule;
   type.onchange=()=>{syncCounts();controls();schedule();};
-  counts.forEach((el,i)=>{
-   el.oninput=()=>{drafts.add(el);controls();};
-   const commit=()=>{
-    if(!drafts.delete(el))return;
-    const n=el.valueAsNumber;
-    if(!validCount(n)||!Number.isSafeInteger(i<2?n+committed[1-i]:n)||auto.checked&&!Number.isSafeInteger(committed.reduce((sum,v,j)=>sum+(j===i?n:v),0))){el.value=committed[i];controls();return;}
-    if(committed[i]!==n){committed[i]=n;if(i===2)setReserve(getSimulation()?.model,getRegion(),type.value,n);parametersChanged();}
-   };
-   el.onchange=el.onblur=commit;
-   el.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();el.blur();}};
-  });
+  editHistory?.register('formationLabels',{ready:()=>!!getSimulation()?.model&&!getState().busy});
   clearLabels.onclick=()=>{
-   const model=getSimulation()?.model;if(model)labelsByModel.delete(model);
-   roleRevision++;
-   if(job){job.labelsCleared=true;job.rankLabels=null;}
-   syncCounts({force:true});getSimulation()?.saveEdits();controls();schedule();
+   const model=getSimulation()?.model,tags=labelsByModel.get(model);
+   if(!model||!tags?.size&&!job?.rankLabels?.size)return;
+   const jobId=job?(job.labelsHistoryId??=Symbol()):null,wasCleared=!!job?.labelsCleared;
+   const previousRanks=job?.rankLabels,previousIds=job?.ids,previousRoles=job?.roles;
+   function apply(clear){
+    const current=getSimulation()?.model;if(!current)return false;
+    if(clear||!tags)labelsByModel.delete(current);else labelsByModel.set(current,tags);
+    if(jobId&&job?.labelsHistoryId===jobId){
+     job.labelsCleared=clear||wasCleared;
+     if(job.labelsCleared||!job.ids)job.rankLabels=null;
+     else job.rankLabels=job.ids===previousIds&&job.roles===previousRoles?previousRanks:formationLabels(job);
+    }
+    roleRevision++;checkPlacementOrders=true;
+    syncCounts({force:true});getSimulation().saveEdits();controls();schedule();return true;
+   }
+   apply(true);
+   editHistory?.record('formationLabels',t('清除标签'),{change:{undo:()=>apply(false),redo:()=>apply(true)}});
   };
   box.addEventListener('toggle',()=>{controls();schedule();});
   window.addEventListener('pagehide',()=>{stopMaximum(reference);reference=null;stopInspection();stopOrder();discard();});

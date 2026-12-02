@@ -138,10 +138,14 @@ def verify(root):
                 report = request(url); reports.append((url, report))
                 assert report['probability']['positiveCellCount'] > 0
                 assert not report['metadata'].get('approximate') and not report['rendering']['missingSprites']
-                print(f'PASS {version} official map: {report["metadata"]["cellCount"]} cells', flush=True)
+                source = report['metadata']['calculationSource']
+                assert source['kind'] == 'official-precomputed', (name, source)
+                print(f'PASS {version} official precomputed map: {report["metadata"]["cellCount"]} cells', flush=True)
             url, report = reports[-1]
             variant = complete(request('/api/maps/minerals', {'result':url, 'enabled':False}))
-            assert request(variant)['metadata']['mineralsEnabled'] is False
+            cleared = request(variant)['metadata']
+            assert cleared['mineralsEnabled'] is False
+            assert cleared['calculationSource']['kind'] == 'official-precomputed', cleared['calculationSource']
             assert complete(request('/api/maps/minerals', {'result':variant, 'enabled':True})) == url
             patch = request('/api/maps/terrain3d?'+urlencode({'result':variant, 'x':99, 'y':105, 'radius':10}))
             assert patch['metadata']['mineralsEnabled'] is False and patch['textures'] and not patch['metadata']['missing']

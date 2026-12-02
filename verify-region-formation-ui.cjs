@@ -7,9 +7,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
  const wait=fn=>page.waitForFunction(fn,null,{timeout:90000});
  const el=id=>page.locator('#'+id);
  async function result(){
-  await wait(()=>document.querySelector('#formationBest')?.textContent||document.querySelector('#formationStatus')?.textContent.includes('失败'));
+  await wait(()=>{const status=document.querySelector('#formationStatus').textContent;return status.includes('失败')||status.includes('已评估')&&window.lastFormationResult;});
   assert(!/失败/.test(await el('formationStatus').innerText()),await el('formationStatus').innerText());
-  return el('formationBest').innerText();
+  return page.evaluate(()=>lastFormationResult);
  }
  try{
   // Exercise the download fallback in browsers without the save picker.
@@ -21,11 +21,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
     if(message.action==='start'&&message.input?.candidates&&!('finiteMs' in message)){
      window.formationStarts=(window.formationStarts||0)+1;
      const {history,initial,rearrange,mode,limit}=message.input;
-     window.firstFormationIds=null;
+     window.firstFormationIds=null;window.lastFormationResult=null;
      window.lastFormationInput={history,initial,rearrange,mode,limit,cachedUnits:message.input.marginalCache?.ids.length||0};
      const generation=window.formationStarts;
      window.completedMarginalUnits=0;
      this.addEventListener('message',({data})=>{
+      if(generation===window.formationStarts&&data.ids)window.lastFormationResult={count:data.ids.length+message.input.fixed.length,value:data.value};
       if(generation===window.formationStarts&&data.ids&&!window.firstFormationIds)window.firstFormationIds=data.ids;
       if(generation===window.formationStarts&&data.marginalCache)window.completedMarginalUnits=data.marginalCache.ids.length;
      });
@@ -35,10 +36,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
   });
   await page.route('**/language-settings.js*',route=>route.fulfill({contentType:'application/javascript',body:'window.CrateLanguageSettings={saved:"zh-CN"};'}));
   await page.goto(process.env.SIM_BASE+'maps.html');
-  if(process.env.SIM_EDITION!=='toy'){
-   await el('loadHeck').click();await el('officialMapSearch').fill('xmp32s8.map');await page.locator('#officialMapList button').first().dblclick();
-  }
-  await wait(()=>globalThis.CrateMapViewer?.state.data&&!CrateMapViewer.state.busy&&document.querySelectorAll('#regionRows tr').length>2);
+  await el('loadHeck').click();await el('officialMapSearch').fill('xmp32s8.map');await page.locator('#officialMapList button').first().dblclick();
+  await wait(()=>globalThis.CrateMapViewer?.state.data&&!CrateMapViewer.state.busy);
   await el('regionToggle').click();await el('regionEditorTab').click();
   const loading=page.waitForEvent('download');await el('regionBackup').click();
   let backup=JSON.parse(fs.readFileSync(await (await loading).path(),'utf8'));
@@ -97,9 +96,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
   });
   assert.deepEqual(teams.options.slice(0,2),[['neutral','-'],['empty','×']]);assert(teams.first&&teams.sameLine&&!teams.overflow,JSON.stringify(teams));
   await page.locator('#regionAutoSettings summary span').click();
-  await page.locator('#formationSettings summary').click();await el('formationAutoAllocate').uncheck();await el('formationGuard').fill('200');
+  await page.locator('#formationSettings summary').click();await el('formationLockMobile').click();await el('formationLockReserve').click();await el('formationGuard').fill('200');
   assert.equal(await el('formationLayers').count(),0);
-  assert.equal(await el('formationApply').count(),0);assert.equal(await el('formationStart').innerText(),'搜索');
+  assert.equal(await el('formationApply').count(),0);assert.equal(await el('formationStart').innerText(),'开始搜索');
   // Browsers can reject a transferred result even after successfully starting
   // the worker. The same Search control must be usable immediately afterwards.
   await page.evaluate(()=>{
@@ -123,7 +122,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
   });
   assert(squares>0,'Guard stands display square backgrounds');assert(await el('formationOrderHint').isVisible());
   async function pauseSearch(){
-   await el('formationPause').click();await wait(()=>document.querySelector('#formationStatus').textContent.includes('已暂停，已应用'));
+   await page.locator('#formationStart[data-searching="true"]').click();await wait(()=>document.querySelector('#formationStatus').textContent.includes('已暂停，已应用'));
    await wait(()=>!CrateMapViewer.simulation.waiting&&!CrateMapViewer.unitBuffs.status.pending);
   }
   await pauseSearch();const starts=await page.evaluate(()=>formationStarts);
@@ -131,9 +130,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
   assert.equal(await page.evaluate(()=>formationStarts),starts,'search resumes the same worker');
   await wait(()=>Number(document.querySelector('#formationStatus').textContent.match(/(\d+) 秒/)?.[1])>=3);
   await pauseSearch();
-  const largePreview=await el('formationBest').innerText();
-  const largeValue=Number(largePreview.match(/([\d,.]+)×/)[1].replaceAll(',','')),largeCount=Number(largePreview.match(/已用\s*(\d+)/)[1]);
-  assert.equal(largeCount,200,largePreview);
+  const {value:largeValue,count:largeCount}=await result();
+  assert.equal(largeCount,200);
   await page.waitForFunction(n=>!CrateMapViewer.simulation.waiting&&CrateMapViewer.unitBuffs.values().length===n&&!CrateMapViewer.unitBuffs.status.pending,largeCount,{timeout:120000});
   await checkBuffRow(['Land']);
   const largeActual=await guardScore(cells);
@@ -148,11 +146,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
   await wait(()=>!CrateMapViewer.unitBuffs.values().length);
   await checkBuffRow([]);
   await el('formationGuard').fill('50');await el('formationStart').click();
-  await wait(()=>document.querySelector('#formationBest').textContent.includes('50 / 50'));await pauseSearch();
+  await wait(()=>window.lastFormationResult?.count===50);await pauseSearch();
   const positions=()=>page.evaluate(()=>CrateMapViewer.simulation.model.plan.placements.map(o=>o.y*512+o.x));
   const original=await positions();assert.equal(original.length,50);
   await el('formationGuard').fill('100');await el('formationStart').click();await el('formationExistingDialog').locator('button[value="rearrange"]').click();
-  await wait(()=>document.querySelector('#formationBest').textContent.includes('100 / 100'));await pauseSearch();
+  await wait(()=>window.lastFormationResult?.count===100);await pauseSearch();
   const grown=await positions();assert.equal(grown.length,100);
   const firstGrown=await page.evaluate(()=>firstFormationIds);assert.equal(firstGrown.length,100);assert(original.every(id=>firstGrown.includes(id)));
   while((await positions()).length===100)await undoPlacement();assert.deepEqual(await positions(),original);
@@ -160,12 +158,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
   console.log('PASS',process.env.SIM_EDITION,'local 50 -> 100; retained',original.filter(id=>grown.includes(id)).length,'of 50');
   await el('formationGuard').fill('20');await el('formationStart').click();await result();
   await restore(cells.slice(0,5));
-  await wait(()=>document.querySelector('#formationPause').disabled&&!document.querySelector('#formationBest').textContent);
+  await wait(()=>document.querySelector('#formationStart').dataset.searching==='false'&&!document.querySelector('#formationStatus').textContent.includes('已评估'));
   await el('formationGuard').fill('2');await el('formationStart').click();await result();
   assert((await page.evaluate(()=>lastFormationInput.history)).some(p=>p.length===200),'missing historical seed after region resize and limit change');
   await wait(()=>document.querySelector('#formationStatus').textContent.includes('已穷举'));
-  const summary=await el('formationBest').innerText(),value=Number(summary.match(/([\d,.]+)×/)[1].replaceAll(',','')),count=Number(summary.match(/已用\s*(\d+)/)[1]);
-  assert.equal(count,2,summary);
+  const {value,count}=await result();
+  assert.equal(count,2);
   await page.waitForFunction(n=>CrateMapViewer.unitBuffs.values().length===n&&!CrateMapViewer.simulation.waiting&&!CrateMapViewer.unitBuffs.status.pending,count,{timeout:120000});
   const actual=await guardScore(cells.slice(0,5));
   assert(Math.abs(actual-value)<.00501,JSON.stringify({actual,value}));
@@ -175,19 +173,19 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
   assert.equal(await el('formationExistingDialog').locator('button[value="local"]').count(),0);
   await el('formationExistingDialog').locator('button[value="rearrange"]').click();await result();
   await wait(()=>document.querySelector('#formationStatus').textContent.includes('已穷举'));
-  const local=await page.evaluate(()=>({input:lastFormationInput,label:document.querySelector('#formationBest').textContent,
+  const local=await page.evaluate(()=>({input:lastFormationInput,value:lastFormationResult.value,
    saved:JSON.parse(localStorage.getItem('crate-atlas.formation-history.v1'))}));
   assert(local.input.rearrange&&local.input.initial.length===count);
   assert(local.saved.some(s=>s.ids.length===100)&&local.saved.some(s=>s.ids.length===count));
-  assert(Math.abs(Number(local.label.match(/([\d,.]+)×/)[1].replaceAll(',',''))-actual)<.00501,JSON.stringify({actual,local:local.label}));
+  assert(Math.abs(local.value-actual)<.00501,JSON.stringify({actual,local:local.value}));
   if(count>1){
    await el('formationGuard').fill('1');await el('formationStart').click();
    assert((await el('formationExistingLimit').innerText()).includes('先减少 '+(count-1)+' 辆'));
    await el('formationExistingDialog').locator('button[value="cancel"]').click();
   }
-  console.log('PASS',process.env.SIM_EDITION,'history reused after resize, local mode matches applied score',local.label);
+  console.log('PASS',process.env.SIM_EDITION,'history reused after resize, local mode matches applied score',local.value);
   await el('editUndo').click();await wait(()=>!CrateMapViewer.simulation.model.plan.placements.length&&!CrateMapViewer.unitBuffs.values().length);
-  console.log('PASS',process.env.SIM_EDITION,'pause/resume, stale search invalidation, exhaustive preview, grouped apply and undo; actual',actual,'preview',summary);
+  console.log('PASS',process.env.SIM_EDITION,'pause/resume, stale search invalidation, exhaustive preview, grouped apply and undo; actual',actual,'preview',value);
   await restore(cells.slice(0,32));
   await wait(()=>!CrateMapViewer.state.simulationPending&&!CrateMapViewer.simulation.waiting&&!CrateMapViewer.unitBuffs.status.pending);
   await el('formationGuard').fill('5');await el('formationStart').click();await result();
@@ -197,13 +195,13 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
   await result();
   await wait(()=>window.completedMarginalUnits===6);
   await restore(cells.slice(0,31));await el('formationStart').click();
-  await wait(()=>document.querySelector('#formationExistingDialog').open||document.querySelector('#formationBest').textContent);
+  await wait(()=>document.querySelector('#formationExistingDialog').open||document.querySelector('#formationStatus').textContent.includes('已评估'));
   if(await el('formationExistingDialog').isVisible())await el('formationExistingDialog').locator('button[value="rearrange"]').click();await result();
   assert.equal(await page.evaluate(()=>lastFormationInput.cachedUnits),0);
   console.log('PASS',process.env.SIM_EDITION,'new worker reuses completed 5-unit gains at 6 units and invalidates the cache on region change');
   const old=backup.mapSha256;
   await el('loadHeck').click();await el('officialMapSearch').fill('xmp12s4.map');await page.locator('#officialMapList button').first().dblclick();
-  await page.waitForFunction(sha=>CrateMapViewer.state.data?.metadata.sourceSha256!==sha&&!CrateMapViewer.state.busy&&document.querySelectorAll('#regionRows tr').length>2,old,{timeout:90000});
+  await page.waitForFunction(sha=>CrateMapViewer.state.data?.metadata.sourceSha256!==sha&&!CrateMapViewer.state.busy,old,{timeout:90000});
   if(!await page.evaluate(()=>CrateMapViewer.regionsActive))await el('regionToggle').click();
   const download=page.waitForEvent('download');await el('regionBackup').click();
   backup=JSON.parse(fs.readFileSync(await (await download).path(),'utf8'));
@@ -222,14 +220,14 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
    await result();await wait(()=>document.querySelector('#formationStatus').textContent.includes('已穷举'));
    assert.equal(await page.evaluate(()=>lastFormationInput.mode),'regular');
    if(type==='HYD')assert.equal((await page.evaluate(()=>lastFormationInput.history)).length,0,'history from another map leaked into this region');
-   const best=await el('formationBest').innerText(),n=Number(best.match(/已用\s*(\d+)/)[1]),v=Number(best.match(/([\d,.]+)×/)[1].replaceAll(',',''));
-   assert.equal(n,2,best);
+   const {count:n,value:v}=await result();
+   assert.equal(n,2);
    await page.waitForFunction(({n,policy})=>CrateMapViewer.state.probabilityPolicyPublished===policy&&CrateMapViewer.unitBuffs.values().length===n&&!CrateMapViewer.unitBuffs.status.pending&&!CrateMapViewer.simulation.waiting,{n,policy},{timeout:90000});
    const real=await guardScore(keys);
    assert(Math.abs(real-v)<.00501,JSON.stringify({type,policy,real,v}));
    await checkBuffRow([type==='HYD'?'Sea':'Hover'],policy);
    await el('editUndo').click();await wait(()=>!CrateMapViewer.simulation.model.plan.placements.length&&!CrateMapViewer.unitBuffs.values().length&&!CrateMapViewer.simulation.waiting);
-   console.log('PASS',process.env.SIM_EDITION,type,policy,best,'applied',real);
+   console.log('PASS',process.env.SIM_EDITION,type,policy,v,'applied',real);
   }
   // Co-located movement classes, including a land infantry unit.
   const mixed=await page.evaluate(()=>{
@@ -270,7 +268,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=requ
    region:document.querySelector('#regionActiveText')?.textContent,policy:globalThis.CrateMapViewer?.state.probabilityPolicyPublished,
    plan:CrateMapViewer.simulation.model?.plan.placements.length,units:CrateMapViewer.unitBuffs.values().map(e=>e.group),
    stats:document.querySelector('#regionActiveBuffs')?.innerText,message:document.querySelector('#simulationStatus')?.textContent,
-   search:document.querySelector('#formationStatus')?.textContent,best:document.querySelector('#formationBest')?.textContent
+   search:document.querySelector('#formationStatus')?.textContent,current:document.querySelector('#formationCurrent')?.textContent
   })).catch(()=>null));
   throw error;
  }finally{await browser.close();}

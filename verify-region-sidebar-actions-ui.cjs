@@ -40,11 +40,11 @@ const base=process.env.SIM_BASE||'http://127.0.0.1:8767/',toy=process.env.SIM_ED
   await finished();
   await summary.locator('span').click();await view();await el('regionAutoQuick').click();await assertRegion();
   assert(!await el('regionAutoSettings').evaluate(d=>d.open));await finished();
-  await view();await layer.click();assert.equal(await layer.getAttribute('data-mode'),'off');
+  await view();await layer.click({button:'right'});assert.equal(await layer.getAttribute('data-mode'),'off');
   for(const id of ['regionFocus','regionClear','regionDelete','regionAutoRun','regionAutoQuick'])assert(await el(id).isDisabled(),id);
   await summary.locator('span').click();assert(!await el('regionAutoSettings').evaluate(d=>d.open));assert.equal(await mode(),null);
-  await layer.click();assert.equal(await layer.getAttribute('data-mode'),'on');await el('regionFocus').click();assert.equal(await mode(),null);
-  await layer.click();await el('simulationPlaceTab').click();await el('simulationTool').selectOption('normal');await el('regionEditorTab').click();
+  await layer.click({button:'right'});assert.equal(await layer.getAttribute('data-mode'),'on');await el('regionFocus').click();assert.equal(await mode(),null);
+  await layer.click({button:'right'});await el('simulationPlaceTab').click();await el('simulationTool').selectOption('normal');await el('regionEditorTab').click();
   assert.equal(await layer.getAttribute('aria-pressed'),'false');assert(await el('regionFocus').isDisabled());
   await view();assert(await el('regionFocus').isEnabled());
   assert.deepEqual(errors,[]);console.log('PASS',toy?'Toy':'Full','sidebar region actions, auto partition, keyboard, undo, empty selection, formation and explicit layer modes');

@@ -10,6 +10,18 @@ import re
 
 SECTIONS = ('STRUCTURES', 'UNITS', 'INFANTRY', 'AIRCRAFT')
 HOUSE = 'CRATE_ATLAS_SIMULATION'
+PRESET_UNITS = frozenset(('MTNK', 'HYD', 'YHVR'))
+
+
+def preset_unit(item):
+    return (item.get('category') == 'UNITS' and item.get('type') in PRESET_UNITS
+            and not item.get('named') and not item.get('template'))
+
+
+def preset_ids(plan):
+    return {item['id'] for item in (plan or {}).get('placements', ()) if preset_unit(item)}
+
+
 CELL_FIELDS = ('x', 'y', 'level', 'slope', 'tileIndex', 'subTile', 'file', 'rawLand',
                'overlay', 'overlayName', 'overlayData', 'usable', 'bridge', 'bridgeProjection', 'terrainError', 'overlayError', 'overlayUnknown')
 WALL_NEIGHBORS = ((0, -1, 1), (1, 0, 2), (0, 1, 4), (-1, 0, 8))
@@ -98,8 +110,9 @@ def apply(plan, content, cells, rules, art, *, dirty=None):
     from realmap_format import yes, ini_integer
     overlays = [v.upper() for k, v in sorted(rules['OVERLAYTYPES'].items(), key=lambda pair: int(pair[0]))]
     rubble, removed_walls = [], []
+    moved_terrain = {}
     # A copy may outlive the original or share a transaction with its removal.
-    templates = {(section, key): line for section in SECTIONS for key, line in content.get(section, {}).items()} if any(isinstance(p, dict) and 'template' in p for p in plan['placements']) else {}
+    templates = {(section, key): line for section in (*SECTIONS, 'TERRAIN') for key, line in content.get(section, {}).items()} if any(isinstance(p, dict) and 'template' in p for p in plan['placements']) else {}
     for identifier, edit in plan['objects'].items():
         moving = isinstance(edit, dict)
         mode = edit.get('effect') if moving else edit
@@ -114,7 +127,7 @@ def apply(plan, content, cells, rules, art, *, dirty=None):
         cfg = rules.get(kind, {})
         if moving:
             x, y = edit.get('x'), edit.get('y')
-            if (section not in SECTIONS or len(fields) < 5 or type(x) is not int or type(y) is not int
+            if (section != 'TERRAIN' and len(fields) < 5 or type(x) is not int or type(y) is not int
                     or (x, y) not in cells or type(edit.get('onBridge')) is not bool
                     or edit['onBridge'] and section not in ('UNITS', 'INFANTRY')
                     or section == 'STRUCTURES' and ini_integer(fields[2]) <= 0):
@@ -127,7 +140,16 @@ def apply(plan, content, cells, rules, art, *, dirty=None):
             wall = structure_wall_overlay(kind, cfg, art, overlays) if section == 'STRUCTURES' else None
             if wall:
                 removed_walls.append((int(fields[3]), int(fields[4]), wall))
-            fields[3:5] = [str(x), str(y)]
+            if section == 'TERRAIN':
+                if mode is None:
+                    key = str(y*1000+x)
+                    if key in moved_terrain:
+                        raise ValueError('移动目标已被地形物占用')
+                    moved_terrain[key] = line
+                    del content[section][entry]
+                    continue
+            else:
+                fields[3:5] = [str(x), str(y)]
             if section == 'INFANTRY':
                 slot = edit.get('subcell')
                 if type(slot) is not int or slot not in range(5):
@@ -161,6 +183,11 @@ def apply(plan, content, cells, rules, art, *, dirty=None):
                 except ValueError:
                     pass  # An unlocatable record has no wall connections.
         del content[section][entry]
+    # Remove every source before filling destinations so terrain swaps are atomic.
+    terrain = content.get('TERRAIN', {})
+    if moved_terrain.keys() & terrain.keys():
+        raise ValueError('移动目标已被地形物占用')
+    terrain.update(moved_terrain)
     for point, pair in plan['overlays'].items():
         if (not isinstance(point, str) or not re.fullmatch(r'\d{1,3},\d{1,3}', point) or not isinstance(pair, list)
                 or not (len(pair) == 2 or len(pair) == 3 and pair[2] is True and pair[0] != 255)
@@ -188,7 +215,8 @@ def apply(plan, content, cells, rules, art, *, dirty=None):
         if not isinstance(item, dict):
             raise ValueError('放置对象格式无效')
         identifier, section, kind = item.get('id'), item.get('category'), item.get('type')
-        if not isinstance(identifier, str) or not re.fullmatch(r'sim-[a-z0-9-]{1,64}', identifier) or identifier in seen or section not in ('STRUCTURES', 'UNITS', 'INFANTRY', 'AIRCRAFT', 'TERRAIN', 'OVERLAY', 'RUBBLE') or kind not in rules:
+        native_record = section in (*SECTIONS, 'TERRAIN') and isinstance(item.get('template'), str)
+        if not isinstance(identifier, str) or not re.fullmatch(r'sim-[a-z0-9-]{1,64}', identifier) or identifier in seen or section not in ('STRUCTURES', 'UNITS', 'INFANTRY', 'AIRCRAFT', 'TERRAIN', 'OVERLAY', 'RUBBLE') or not isinstance(kind, str) or (kind not in rules and not native_record and not preset_unit(item)):
             raise ValueError('放置对象类型或编号无效')
         named = item.get('named') is True
         if 'named' in item:
@@ -199,13 +227,13 @@ def apply(plan, content, cells, rules, art, *, dirty=None):
                 named_types[registered_section] = {v.strip().upper() for v in rules.get(registries[registered_section], {}).values()}
             if kind not in named_types[registered_section]:
                 raise ValueError('无效的放置对象类型')
-        if not named and 'template' not in item and (section == 'AIRCRAFT' or section == 'UNITS' and kind not in ('MTNK','HYD','YHVR') or section == 'INFANTRY' and kind != 'E2'):
+        if not named and 'template' not in item and (section == 'AIRCRAFT' or section == 'UNITS' and kind not in PRESET_UNITS or section == 'INFANTRY' and kind != 'E2'):
             raise ValueError('不支持的模拟单位')
         for name in ('x', 'y', 'facing', 'subcell'):
             if type(item.get(name)) is not int:
                 raise ValueError('放置坐标或方向无效')
         x, y, facing, subcell = (item[k] for k in ('x', 'y', 'facing', 'subcell'))
-        if (x, y) not in cells or not 0 <= facing <= 255 or not 0 <= subcell <= 2 or type(item.get('onBridge')) is not bool:
+        if (x, y) not in cells or not 0 <= facing <= 255 or not 0 <= subcell <= (3 if section == 'INFANTRY' else 2) or type(item.get('onBridge')) is not bool:
             raise ValueError('放置坐标、方向或层级无效')
         if named and section == 'STRUCTURES':
             footprint = source_footprint(section, art.get(rules[kind].get('IMAGE', kind).upper(), {}))
@@ -216,17 +244,20 @@ def apply(plan, content, cells, rules, art, *, dirty=None):
             template = item['template']
             line = templates.get(tuple(template.split('/', 1))) if isinstance(template, str) else None
             original_section = 'STRUCTURES' if section == 'RUBBLE' else section
+            if section == 'TERRAIN' and line and template.startswith('TERRAIN/') and line.strip().upper() == kind and not item['onBridge']:
+                content.setdefault('TERRAIN', {})[str(y*1000+x)] = kind
+                continue
             if not line or not template.startswith(original_section + '/') or original_section not in SECTIONS:
                 raise ValueError('复制来源无效')
             fields = line.split(',')
             if len(fields) < 5 or fields[1].strip().upper() != kind or identifier in content.get(section, {}):
                 raise ValueError('复制来源无效')
-            footprint = source_footprint(section, art.get(rules[kind].get('IMAGE', kind).upper(), {}))
+            footprint = source_footprint(section, art.get(rules.get(kind, {}).get('IMAGE', kind).upper(), {}))
             if any((x+dx,y+dy) not in cells for dx,dy in footprint):
                 raise ValueError('复制目标超出地图')
             fields[3:5] = [str(x), str(y)]
             if section == 'INFANTRY':
-                fields[5:6] = [str((3,4,2)[subcell])]
+                fields[5:6] = [str((3,4,2,0)[subcell])]
             if section in ('UNITS','INFANTRY'):
                 i = 12 if section == 'INFANTRY' else 11
                 if len(fields) > i or item['onBridge']:
@@ -281,7 +312,7 @@ def apply(plan, content, cells, rules, art, *, dirty=None):
                 raise ValueError('只允许放置军事建筑')
             fields = [house, kind, '256', str(x), str(y), str(facing), 'None', '1', '0', '1', '0', '0', 'None', 'None', 'None', '0', '0']
         elif section == 'INFANTRY':
-            fields = [house, kind, '256', str(x), str(y), str((3,4,2)[subcell]), 'Guard', str(facing), 'None', '0', '-1', '0', str(int(item['onBridge']))]
+            fields = [house, kind, '256', str(x), str(y), str((3,4,2,0)[subcell]), 'Guard', str(facing), 'None', '0', '-1', '0', str(int(item['onBridge']))]
         else:
             fields = [house, kind, '256', str(x), str(y), str(facing), 'Guard', 'None', '0', '-1', '0', str(int(item['onBridge'])), '1', '0']
         content.setdefault(section, {})[identifier] = ','.join(fields)
@@ -346,7 +377,9 @@ def changed_points(prepared, plan, previous):
             if old.get(name) == new.get(name): continue
             section, entry = name.split('/',1); line = prepared['m'][section][entry]
             if section == 'TERRAIN':
-                footprint(section, line.upper(), int(entry)%1000, int(entry)//1000)
+                for edit in (old.get(name), new.get(name)):
+                    x, y = (edit['x'], edit['y']) if isinstance(edit, dict) else (int(entry)%1000, int(entry)//1000)
+                    footprint(section, line.upper(), x, y)
             else:
                 fields = line.split(',')
                 for edit in (old.get(name), new.get(name)):

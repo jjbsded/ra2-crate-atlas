@@ -8,12 +8,14 @@ import re
 from runtime_bootstrap import ROOT
 from realmap_resources import BASE_ARCHIVES, Resources, THEATERS
 from realmap_format import sha
+from realmap_parser import UNIT_REGISTRIES
 from map_storage import singleflight
 
 from ra2mod import Context, Resources as DirectoryResources, lookup_scope
 
 DIRECTORY_VERSIONS = ('directory', 'shikong')  # Compatibility with old reports only.
 DISCOVERY_VERSION = 4
+
 
 def profile_path():
     """Settings path; no archive indices or derived search orders are persisted."""
@@ -306,21 +308,40 @@ class ModResources(Resources):
             # The map preview resolves placed IDs against this table. A MOD with
             # no registry has zero known overlays, including any on this map.
             self.rules.setdefault('OVERLAYTYPES', {})
+        self.missing_units = self.missing_map_units()
         self.art = self.flatten('art')
         self.rules_bytes = json.dumps(self.rules, sort_keys=True).encode()
         self.mix_paths = tuple(self.context.config['search_order'])+tuple('@base/'+m for m in self.context.config.get('base_search_order', []))
         self.version = self.discovery['engineVersion']
         self.art_hash = sha(json.dumps(self.art, sort_keys=True).encode())
 
+    def missing_map_units(self):
+        doc = self.context.map_doc
+        incomplete = {'unresolved-include-or-root', 'include-limit', 'include-not-enabled', 'ambiguous-include-list'}
+        if not doc or any(i['domain'] == 'rules' and i['code'] in incomplete for i in self.context.issues):
+            return frozenset()
+        registered = {v.strip().upper() for registry in (*UNIT_REGISTRIES.values(), 'BUILDINGTYPES')
+                      for v in self.rules.get(registry, {}).values()}
+        referenced = {f[1].strip().upper() for section, registry in UNIT_REGISTRIES.items()
+                      if registry in self.rules for row in doc.rows(section)
+                      if len(f := row.value.split(',', 5)) >= 5}
+        return frozenset(referenced - registered)
+
     def flatten(self, domain):
         result = {}
+        map_layer = False
         for layer in self.context.layers[domain]:
             doc = self.context.documents[layer['source']]
+            map_layer = map_layer or doc is self.context.map_doc
             for entry in doc.entries:
                 name, key = entry.section.upper(), entry.key.upper()
                 if name == '#INCLUDE' or name.endswith('PACK') or name in ('ISOMAPPACK5','PREVIEWPACK'):
                     continue
                 section = result.setdefault(name, {})
+                # Techno declarations in a scenario add names, even when their
+                # numeric keys overlap the MOD's registry (e.g. 1=DNOAA).
+                if map_layer and name in (*UNIT_REGISTRIES.values(), 'BUILDINGTYPES') and key in section and section[key].upper() != entry.value.upper():
+                    key = '+'
                 if key == '+':
                     key = str(max((int(k) for k in section if k.isdigit()), default=-1)+1)
                 section[key] = entry.value

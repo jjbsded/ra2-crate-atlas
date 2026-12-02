@@ -10,12 +10,90 @@ import struct
 from collections import Counter
 from functools import lru_cache
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from realmap_parser import object_records as records  # Legacy import compatibility.
 
 
 class MissingSprite(ValueError):
     pass
+
+
+def unit_insignia(res, rules, ranked_types):
+    """Decode only insignias actually worn on the map, using its mounted artwork."""
+    import base64
+    from io import BytesIO
+    from realmap_sprites import palette, shp_frame
+
+    images, by_type, decoded, files = [], {}, {}, {}
+    mixes = ('conqmd.mix', 'conquer.mix', 'cachemd.mix', 'cache.mix', 'localmd.mix', 'local.mix')
+
+    def resource(name):
+        if name not in files:
+            try:
+                files[name] = res.get(mixes, name)
+            except ValueError:
+                files[name] = None
+        return files[name]
+
+    def filename_for(value, extension):
+        name = value.lower().removesuffix(extension)+extension
+        return name if value and re.fullmatch(r'[^/\\:<>\x00]+', name) and '..' not in name else None
+
+    for kind, rank in sorted(set(ranked_types)):
+        if rank not in (1, 2):
+            continue
+        cfg = rules.get(kind, {})
+        level = ('', 'VETERAN', 'ELITE')[rank]
+        # Placed transports start empty. A gunner's first weapon overrides
+        # zero-passenger artwork, which in turn overrides the base type.
+        suffixes = []
+        if cfg.get('GUNNER', '').lower() in ('yes', 'true', '1'):
+            suffixes.append('.WEAPON1')
+        if cfg.get('PASSENGERS', '').strip() not in ('', '0'):
+            suffixes.append('.PASSENGERS0')
+        suffixes.append('')
+        groups = []
+        for suffix in suffixes:
+            shared = rules.get(cfg.get('INSIGNIATYPE'+suffix, '').strip().upper())
+            groups.append((shared, '') if shared is not None else (cfg, suffix))
+
+        def setting(key, ranked=True):
+            for settings, suffix in groups:
+                for ending in (('.'+level, '') if ranked else ('',)):
+                    value = settings.get(key+suffix+ending, '').strip()
+                    if value:
+                        return value
+            return ''
+
+        custom = filename_for(setting('INSIGNIA'), '.shp')
+        filename = custom if custom and resource(custom) else 'pips.shp'
+        custom_palette = filename_for(setting('INSIGNIAPALETTE'), '.pal')
+        palname = custom_palette if custom_palette and resource(custom_palette) else 'palette.pal'
+        sequence = setting('INSIGNIAFRAMES', False).split(',')
+        default = 0 if custom and resource(custom) else rank+(12 if res.version == 'ra2' else 13)
+        frame = default
+        for value in (setting('INSIGNIAFRAME'), sequence[rank] if rank < len(sequence) else ''):
+            if re.fullmatch(r'\+?\d+', value.strip()):
+                frame = int(value)
+                break
+        key = (filename, frame, palname)
+        if key not in decoded:
+            decoded[key] = None
+            raw, colors = resource(filename), resource(palname)
+            if not raw or not colors or len(colors) != 768:
+                continue
+            try:
+                image = shp_frame(raw, frame, palette(colors))
+                if image.getbbox():
+                    png = BytesIO()
+                    image.save(png, 'PNG')
+                    decoded[key] = len(images)
+                    images.append('data:image/png;base64,'+base64.b64encode(png.getvalue()).decode('ascii'))
+            except (ValueError, IndexError, struct.error, OSError):
+                pass  # One missing or invalid insignia must not invalidate the map.
+        if decoded[key] is not None:
+            by_type.setdefault(kind, {})[str(rank)] = decoded[key]
+    return dict(images=images, byType=by_type)
 
 
 def shape_names(image, art, letter, ext, building):
@@ -96,6 +174,12 @@ def visual_foundation(art):
     return [(0, 0)]
 
 
+def foundation_center(art):
+    """Centre of the foundation cells, measured from the origin cell's rear corner."""
+    cells = visual_foundation(art)
+    return [.5 + sum(axis)/len(cells) for axis in zip(*cells)]
+
+
 def shp_vehicle_facing(raw_facing, facings):
     # FA2SPHE LoadObjects rotates the SHP frame list left by Facings/8.
     # Infantry sequences and VXL orientation use different conventions.
@@ -115,10 +199,18 @@ def turret_offset(art, raw_facing, facings):
             int(round((x+y)/(2*math.sqrt(2))-height*scale*math.sqrt(3)/2, 8)))
 
 
+@lru_cache(maxsize=1)
+def missing_unit_marker():
+    image = Image.new('RGBA', (16, 16), '#28ce55')
+    ImageDraw.Draw(image).line((0, 0, 15, 15), fill='#ef2828', width=2)
+    return dict(image=image, shadow=None, x=-8, y=-8, file='missing-unit', frame=0, palette=None)
+
+
 class ObjectPainter:
     def __init__(self, res, theater, folder):
-        from realmap_palette_lighting import value
+        from realmap_palette_lighting import LampField, value
         self.res, self.theater, self.folder = res, theater, folder
+        self.lamps = LampField(LampField.sources(theater))
         self.height_lighting = bool(value(theater.get('mapLighting', {}), 'LEVEL', 0))
         self.rules = {**theater['effectiveRules']}
         for house, cfg in theater.get('mapHouses', {}).items():
@@ -129,6 +221,7 @@ class ObjectPainter:
         self.audit, self.missing, self.warnings = [], [], set()
         self.voxels = None
         self.voxel_error = None
+        self.preset_painter = None
         ext, stem = theater['ext'], theater['stem']
         self.mixes = theater['tilemix']+['isogenmd.mix', 'isogen.mix', stem+'md.mix', stem+'.mix', ext+'.mix', 'conqmd.mix', 'conquer.mix',
                       'genermd.mix', 'generic.mix', 'cameomd.mix', 'cameo.mix', 'localmd.mix', 'local.mix', 'cachemd.mix', 'cache.mix']
@@ -188,7 +281,7 @@ class ObjectPainter:
         from realmap_palette_lighting import light_step
         cell = self.cells.get((obj.get('x'), obj.get('y')), {})
         return light_step(self.rules, self.theater.get('mapLighting', {}),
-                          obj['category'], cell.get('level', 0))
+                          obj['category'], cell.get('level', 0), self.lamps.at(obj.get('x'), obj.get('y'))[0])
 
     def voxel_colors(self, art, obj):
         from realmap_palette_lighting import light_palette
@@ -222,7 +315,7 @@ class ObjectPainter:
                 return
         self.warnings.add(str(error))
 
-    def shp(self, image, art, cfg, house, frame=0, building=False, dx=0, dy=0, remap=True, *, default_shadow=True, brightness=31, level=0):
+    def shp(self, image, art, cfg, house, frame=0, building=False, dx=0, dy=0, remap=True, *, default_shadow=True, brightness=31, level=0, local=(0, 0, 0, 0), neutral_material=False):
         from realmap_sprites import shp_frame
         from realmap_format import yes
         from realmap_sprites import shadow_frame
@@ -237,10 +330,11 @@ class ObjectPainter:
         # excluded by colors(); explicit caller opt-outs remain supported.
         colors, palname = self.colors(art, house, remap=remap)
         from realmap_palette_lighting import light_palette, terrain_gains, tint_palette
-        if yes(art.get('TERRAINPALETTE', 'no')):
-            colors = tint_palette(colors, terrain_gains(self.theater.get('mapLighting', {}), level))
-        elif not yes(art.get('ANIMPALETTE', 'no')):
-            colors = light_palette(colors, brightness)
+        if not neutral_material:
+            if yes(art.get('TERRAINPALETTE', 'no')):
+                colors = tint_palette(colors, terrain_gains(self.theater.get('mapLighting', {}), level, local))
+            elif not yes(art.get('ANIMPALETTE', 'no')):
+                colors = light_palette(colors, brightness)
         im = shp_frame(raw, frame, colors)
         pattern = self.patterned(art, house, remap)
         if pattern:
@@ -263,9 +357,40 @@ class ObjectPainter:
         cell = self.cells.get((obj.get('x'), obj.get('y')), {})
         return 0 if obj.get('aboveGround') and elevated(cell) else cell.get('slope', 0)
 
+    def close(self):
+        if self.voxels is not None:
+            self.voxels.close()
+        if self.preset_painter is not None:
+            self.preset_painter.close()
+            self.preset_painter = None
+
+    def preset_parts(self, obj):
+        # Art, palette and unit rules come from the bundled game. The scene
+        # still supplies elevation, lighting and the editor's region tint.
+        if self.preset_painter is None:
+            from realmap_resources import resources
+            stock = resources('yr')
+            theater = dict(stock.theater('TEMPERATE'), effectiveRules=stock.rules,
+                           mapLighting=self.theater.get('mapLighting', {}))
+            self.preset_painter = ObjectPainter(stock, theater, self.folder)
+            self.preset_painter.rules['COLORS'] = dict(stock.rules.get('COLORS', {}))
+        painter = self.preset_painter
+        painter.cells = self.cells
+        painter.lamps = self.lamps
+        house = obj['house']
+        color = self.rules.get(house, {}).get('COLOR', '')
+        pattern = self.rules.get('COLORS', {}).get(color.upper(), 'stripe-3-yellow-black-fixed')
+        painter.rules[house] = {'COLOR': house}
+        painter.rules['COLORS'][house] = pattern
+        return painter.parts(dict(obj, presetUnit=False))
+
     def parts(self, obj):
         from functools import partial
         from realmap_format import yes, ini_integer
+        if obj.get('presetUnit'):
+            return self.preset_parts(obj)
+        if obj['type'] in self.theater.get('missingUnitTypes', getattr(self.res, 'missing_units', ())) and obj['category'] in ('INFANTRY', 'UNITS', 'AIRCRAFT'):
+            return [missing_unit_marker()]
         cfg, image, art = self.art_for(obj['type'])
         if image in ('NONE', '<NONE>') or yes(cfg.get('INVISIBLEINGAME', 'no')):
             return []
@@ -273,10 +398,11 @@ class ObjectPainter:
         key = obj['type'], house, category, obj['facing'], obj['health'], obj['mission'], tuple(obj['upgrades'])
         brightness = self.voxel_brightness(obj)
         level = self.cells.get((obj.get('x'), obj.get('y')), {}).get('level', 0) if self.height_lighting else 0
-        key += (brightness, level, self.placement_slope(obj))
+        local = self.lamps.at(obj.get('x'), obj.get('y')) if category == 'STRUCTURES' or yes(art.get('TERRAINPALETTE', 'no')) else (0, 0, 0, 0)
+        key += (brightness, level, self.placement_slope(obj), local)
         if key in self.cache:
             return self.cache[key]
-        shp = partial(self.shp, brightness=brightness, level=level)
+        shp = partial(self.shp, brightness=brightness, level=level, local=local)
         parts = []
         if category == 'STRUCTURES':
             if obj['health'] == 0:
@@ -506,15 +632,31 @@ class ObjectPainter:
                 if obj['category'] == 'INFANTRY':
                     dx, dy = {2:(15,0), 3:(-15,0), 4:(0,7)}.get(obj['subcell'], (0,0))
                     x += dx; y += dy; depth += dy/15
+                foreground = ()
                 if obj['category'] == 'STRUCTURES':
                     # Flat rubble stays below every mobile object within its
                     # foundation, including the unit at its rear anchor cell.
-                    depth = obj['x']+obj['y']+.2 if obj['health'] == 0 else depth+max(dx+dy for dx, dy in visual_foundation(art))
+                    if obj['health'] == 0:
+                        depth = obj['x']+obj['y']+.2
+                    else:
+                        footprint = visual_foundation(art)
+                        front = max(dx+dy for dx, dy in footprint)
+                        depth += front
+                        # The front tip sorts the whole building late. A tree can
+                        # already be in front of a nearer side of the foundation.
+                        edge = {}
+                        for dx, dy in footprint:
+                            if dx-dy not in edge or dx+dy > sum(edge[dx-dy]):
+                                edge[dx-dy] = dx, dy
+                        foreground = tuple((obj['x']+dx+k, obj['y']+dy+k)
+                            for dx, dy in edge.values() for k in range(1, (front-dx-dy)//2+1))
                 elif obj['category'] in ('UNITS', 'INFANTRY', 'AIRCRAFT'):
                     # Parked or docking units stay above the building at their cell.
                     depth = max(depth, roofs.get((obj['x'], obj['y']), depth))
                 group = [] if event_groups is not None else None
                 for part in parts:
+                    if foreground:
+                        part = dict(part, foreground=foreground)
                     event = (depth, obj['x'], x, y, c['level']+(4 if on_deck else 0), part)
                     events.append(event)
                     if event_groups is not None:

@@ -7,14 +7,16 @@
  const overlap=(a,b)=>!!intersect(a,b);
  function create({makeCanvas=()=>document.createElement('canvas'),schedule,maxPixels=14000000}={}){
   const tiles=new Map();let pixels=0,source=null,request=null,pending=[],cancelJob=null,failed=false;
+  globalThis.CrateCacheDebug?.watch('raster.tiles',tiles,()=>({entries:tiles.size,bytes:pixels*4,limit:maxPixels*4}));
   const enabled=!!root.CrateRasterRefinement?.enqueue&&typeof schedule==='function';
   function release(tile){pixels-=tile.cost;for(const image of tile.images){image.width=1;image.height=1;}tiles.delete(tile.key);}
   function cancel(){cancelJob?.();cancelJob=null;pending=[];}
   function clear(){cancel();for(const tile of [...tiles.values()])release(tile);source=null;request=null;}
   function invalidate(rectangles){cancel();for(const tile of [...tiles.values()])if(rectangles.some(rect=>overlap(tile.world,rect)))release(tile);}
+  function discard(tile){globalThis.CrateCacheDebug?.evict('raster.tiles',tile.cost*4);release(tile);}
   function evict(wanted){
-   for(const tile of [...tiles.values()])if(pixels>maxPixels&&!wanted.has(tile.key))release(tile);
-   while(pixels>maxPixels&&tiles.size)release(tiles.values().next().value);
+   for(const tile of [...tiles.values()])if(pixels>maxPixels&&!wanted.has(tile.key))discard(tile);
+   while(pixels>maxPixels&&tiles.size)discard(tiles.values().next().value);
   }
   const job={
    valid:()=>!!request&&request.valid()&&pending.length>0,
@@ -80,7 +82,7 @@
     }
    }
    // Replace the request in place; obsolete zoom/pan states never form a queue.
-   request={...spec,view:{x:view.x,y:view.y,scale:view.scale},wanted};pending=items;
+   request={...spec,view:{x:view.x,y:view.y,scale:view.scale},wanted};pending=spec.deferPaint?[]:items;
    if(pending.length&&!cancelJob)cancelJob=R.enqueue(job);else if(!pending.length)cancel();
    const candidates=[];
    for(const tile of [...tiles.values()])if(tile.physical>spec.basePhysical*1.05&&tile.physical<=physical*4&&visible&&overlap(tile.world,visible)){

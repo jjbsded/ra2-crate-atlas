@@ -91,6 +91,19 @@ class ModShadowTests(unittest.TestCase):
             self.assertEqual(mask.getpixel((2, 3)), 128)
             self.assertEqual(info['shadowPixels'], 1)
 
+    def test_cropped_rows_preserve_palette_zero_and_allow_only_zero_padding(self):
+        colors = [(i, 17, 32) for i in range(256)]
+        for mode, row in ((2, bytes((22, 0, 0))), (3, bytes((22, 0, 8)))):
+            def sprite(encoded):
+                return (struct.pack('<4H4HB3xIII', 0, 4, 3, 1, 1, 1, 2, 1, mode, 0, 0, 32)
+                        + struct.pack('<H', len(encoded)+2) + encoded)
+            im = shp_frame(sprite(row), 0, colors)
+            self.assertEqual(im.getpixel((0, 1)), (0, 0, 0, 0))
+            self.assertEqual(im.getpixel((1, 1)), (22, 17, 32, 255))
+            self.assertEqual(im.getpixel((2, 1)), (0, 17, 32, 0))
+            with self.assertRaisesRegex(ValueError, 'SHP row invalid'):
+                shp_frame(sprite(row+bytes((1,))), 0, colors)
+
     def test_original_padded_frame_headers_match_cleaned_headers(self):
         res = resources('yr'); colors = [(i, i, i) for i in range(256)]
         for name, mixes in [('gglite.shp', ['generic.mix']),

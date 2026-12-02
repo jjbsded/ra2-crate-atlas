@@ -30,15 +30,12 @@
   }
   return best;
  }
- function draw(ctx,state,view,{radius=13,offset=0,clip=null,regionStyles=null,focusPlayers=[],includePlayers=null,fit=false}={}){
-  ctx.save();
-  if(clip){ctx.beginPath();ctx.rect(clip.x,clip.y,clip.w,clip.h);ctx.clip();}
-  ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`700 ${Math.round(radius*1.35)}px "Microsoft YaHei",sans-serif`;
+ function draw(ctx,state,view,{radius=13,offset=0,clip=null,regionStyles=null,focusPlayers=[],includePlayers=null,fit=false,project=null}={}){
   const priority=new Set(Array.isArray(focusPlayers)?focusPlayers:[focusPlayers]),included=includePlayers===null?null:new Set(includePlayers),markers=[],sx=view.scaleX??view.scale,sy=view.scaleY??view.scale;
   for(const p of positions(state)){
    if(included&&!included.has(p.number))continue;
    const style=regionStyles?.[p.number],stem=style?Math.max(offset,radius*1.65):offset,side=radius*1.3;
-   const point={x:view.x+p.px*sx,y:view.y+p.py*sy},x=point.x,y=point.y-stem;
+   const point=project?project(p):{x:view.x+p.px*sx,y:view.y+p.py*sy},x=point.x,y=point.y-stem;
    const reach=style?radius*1.4:radius,bottom=style?stem+side:radius;
    if(fit&&clip){
     const cell=state.lookup.get(`${p.x},${p.y}`),rings=cell?.surface||[[[0,-15],[30,0],[0,15],[-30,0]]];let left=Infinity,top=Infinity,right=-Infinity,below=-Infinity;
@@ -48,6 +45,10 @@
    const square=!!style&&!style.empty,marker={p,style,x,y,point,stem,side,square,anchorX:point.x,anchorY:point.y+(square?side/2:0),distance:stem+(square?side/2:0),direction:'up',dx:0,dy:-1};
    marker.bounds=markerBounds(marker,radius);markers.push(fit&&clip?fitMarker(marker,clip,radius):marker);
   }
+  if(!markers.length)return markers;
+  ctx.save();
+  if(clip){ctx.beginPath();ctx.rect(clip.x,clip.y,clip.w,clip.h);ctx.clip();}
+  ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`700 ${Math.round(radius*1.35)}px "Microsoft YaHei",sans-serif`;
   function colors({style,x,y,stem,side,anchorX,anchorY,dx,dy,square}){
    ctx.save();if(style?.empty)ctx.globalAlpha*=.42;
    if(stem){ctx.beginPath();ctx.moveTo(x-dx*radius,y-dy*radius);ctx.lineTo(anchorX+dx*(square?side/2:0),anchorY+dy*(square?side/2:0));ctx.strokeStyle=style?'#050a0b':'#102531';ctx.lineWidth=3;ctx.stroke();ctx.strokeStyle=style?'#fff':'#ffe39c';ctx.lineWidth=1;ctx.stroke();}

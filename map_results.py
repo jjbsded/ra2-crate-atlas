@@ -3,8 +3,8 @@
 Consumers treat cached reports as read-only. This module has no dependency on
 the HTTP server or either renderer; heavy resource imports are deferred.
 """
-from functools import lru_cache
-from collections import OrderedDict
+from map_memory import MemoryCache, memory_budget
+import sys
 from copy import copy
 import hashlib
 import json
@@ -12,12 +12,13 @@ import os
 from pathlib import Path
 import re
 import threading
-from map_storage import PUBLICATION_LOCK, decode_bytes, storage_path, singleflight, write_report
+from map_storage import PUBLICATION_LOCK, decode_bytes, storage_path, singleflight, write_report, stored_report, expand_range
 
 ROOT = Path(__file__).resolve().parent
-_contexts = OrderedDict()
+_contexts = MemoryCache(memory_budget, 'service.contexts', 3)
 _context_lock = threading.Lock()
-_reports = OrderedDict()  # One read-only report and cell index per canonical path, at most two paths.
+_reports = MemoryCache(memory_budget, 'service.reports', 12)
+_source_inis = MemoryCache(memory_budget, 'service.source-ini', 2)
 
 
 def _dependency_names(res):
@@ -52,16 +53,29 @@ def _dependency_stamp(root, names, base_root=None):
     return tuple(stamps)
 
 
-def _directory_context(meta, path):
+def _context_key(meta, path, data, root, fingerprint):
+    # A mission range suffix is an editor comment. Relative includes, however,
+    # resolve against the individual analysis folder.
+    from realmap_scenario import range_bytes
+    local = str(path.parent.resolve()) if '#INCLUDE' in source_ini(data, True) else None
+    source = meta['sourceSha256']
+    if local is None and len(meta.get('viewRanges', ())) > 1:
+        source = hashlib.sha256(range_bytes(data, 0)).hexdigest()
+    return str(Path(root).resolve()), fingerprint, local, source, meta['theater']
+
+
+def _store_context(key, entry):
+    res = entry[0]
+    reader = res.context.resources
+    size = 5 * len(res.rules_bytes) + sum(len(raw) + 512 for raw, info in reader.cache.values())
+    _contexts.put(key, entry, size)
+
+
+def _directory_context(meta, path, data):
     from realmap_mod import ModResources, discovery_for_report
     found = discovery_for_report(meta)  # Revalidate archives even on cache hits.
     root = found['config']['root']
-    # Generated render folders of the same map share one rules context. A
-    # map-local include still makes its directory part of resource identity.
-    content = source_ini(source_bytes({'metadata': meta}, path), True)
-    local_scope = str(path.parent.resolve()) if '#INCLUDE' in content else None
-    key = (str(Path(root).resolve()), found['fingerprint'],
-           local_scope, meta['sourceSha256'], meta['theater'])
+    key = _context_key(meta, path, data, root, found['fingerprint'])
     with _context_lock:
         entry = _contexts.get(key)
         base = found.get('baseRoot') if found.get('baseMode')=='directory' else None
@@ -71,10 +85,7 @@ def _directory_context(meta, path):
             theater = res.theater(meta['theater'])
             names = _dependency_names(res)
             entry = (res, theater, names, _dependency_stamp(root, names, base))
-            _contexts[key] = entry
-        _contexts.move_to_end(key)
-        while len(_contexts) > 2:
-            _contexts.popitem(last=False)
+            _store_context(key, entry)
         # Per-request readers can cache sprites without retaining an unbounded
         # image collection in the context cache or sharing mutable dictionaries.
         res = copy(entry[0]); res.context = copy(res.context)
@@ -93,17 +104,15 @@ def remember_analysis_context(meta, path, res):
         return
     from realmap_mod import discovery_for_report
     root = res.discovery['config']['root']
-    content = source_ini(source_bytes({'metadata':meta}, path), True)
+    data = source_bytes({'metadata':meta}, path)
+    key = _context_key(meta, path, data, root, res.discovery['fingerprint'])
     # Map-local include provenance is still handled by the ordinary loader.
-    if '#INCLUDE' in content:
+    if key[2] is not None:
         return False
     try:
         discovery_for_report(meta)
     except (OSError, ValueError):
         return False  # Inputs changed while rendering; never seed stale data.
-    local_scope = None
-    key = (str(Path(root).resolve()), res.discovery['fingerprint'], local_scope,
-           meta['sourceSha256'], meta['theater'])
     names = _dependency_names(res)
     stamps = _dependency_stamp(root, names, res.discovery.get('baseRoot') if res.discovery.get('baseMode')=='directory' else None)
     loaded = {name.casefold():info for _,info in res.context.resources.cache.values() for name in [info['name']]}
@@ -117,10 +126,7 @@ def remember_analysis_context(meta, path, res):
                 return False  # Detect loose-file edits with preserved size/mtime.
     entry = res, res.theater(meta['theater']), names, stamps
     with _context_lock:
-        _contexts[key] = entry
-        _contexts.move_to_end(key)
-        while len(_contexts) > 2:
-            _contexts.popitem(last=False)
+        _store_context(key, entry)
     return True
 
 
@@ -128,7 +134,7 @@ def result_path(value):
     if not isinstance(value, str) or not re.fullmatch(r'/output/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+){0,2}/result\.json', value):
         raise ValueError('需要本工具生成的地图分析结果')
     path = storage_path((ROOT/value.lstrip('/')).resolve()).resolve()
-    if not path.is_relative_to((ROOT/'output').resolve()) or not path.is_file():
+    if not path.is_relative_to((ROOT/'output').resolve()) or not stored_report(path).is_file():
         raise ValueError('地图分析结果不存在，请重新分析地图')
     return path
 
@@ -137,15 +143,25 @@ def _file_version(stat):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+class CellLookup(dict):
+    """Identity of one published report, including its analytical values."""
+
+
 def _index_report(report):
-    return report, {(c['x'], c['y']): c for c in report.get('cells', [])}
+    lookup = CellLookup(((c['x'], c['y']), c) for c in report.get('cells', []))
+    lookup.revision = object()
+    return report, lookup
 
 
 def _remember(path, version, value):
-    _reports[path] = version, value
-    _reports.move_to_end(path)
-    if len(_reports) > 2:
-        _reports.popitem(last=False)
+    report, lookup = value
+    cells = report.get('cells', [])
+    # Sample retained Python containers without serializing/walking a whole map.
+    sample = [cells[i] for i in range(0,len(cells),max(1,len(cells)//24))][:24]
+    per_cell = sum(sys.getsizeof(c) + sum(sys.getsizeof(v) for v in c.values()
+                   if isinstance(v,(list,dict,tuple))) for c in sample) / max(1,len(sample))
+    size = sys.getsizeof(lookup) + len(cells)*int(per_cell+160) + 4096
+    _reports.put(path,(version,value),size)
     return value
 
 
@@ -155,7 +171,7 @@ def read_report(path, stored, version):
         entry = _reports.get(path)
         if entry and entry[0] == version:
             return entry[1]
-        if storage_path(path) != stored:
+        if stored_report(path) != stored:
             return None
         # Release the Windows read handle before a publisher can replace the file.
         with stored.open('rb') as stream:
@@ -164,9 +180,12 @@ def read_report(path, stored, version):
             raw = stream.read()
             if _file_version(os.fstat(stream.fileno())) != version:
                 return None
-    value = _index_report(json.loads(decode_bytes(stored, raw)))
+    data = json.loads(decode_bytes(stored, raw))
+    if stored.name == 'range.json.gz':
+        data = expand_range(path.parent, data)
+    value = _index_report(data)
     with PUBLICATION_LOCK:
-        if storage_path(path) == stored and _file_version(stored.stat()) == version:
+        if stored_report(path) == stored and _file_version(stored.stat()) == version:
             return _remember(path, version, value)
     return None
 
@@ -177,15 +196,20 @@ def load_report(path):
         path = path.with_suffix('')
     while True:
         with PUBLICATION_LOCK:
-            stored = storage_path(path)
+            stored = stored_report(path)
             version = _file_version(stored.stat())
             entry = _reports.get(path)
             if entry and entry[0] == version:
-                _reports.move_to_end(path)
                 return entry[1]
         value = read_report(path, stored, version)
         if value is not None:
             return value
+
+
+def remember_projection(path, report):
+    path = Path(path).resolve()
+    with PUBLICATION_LOCK:
+        _remember(path, _file_version(stored_report(path).stat()), _index_report(report))
 
 
 def publish_report(path, report, *, compressed=True):
@@ -208,10 +232,15 @@ def source_bytes(report, path, *, required=True):
     return data
 
 
-@lru_cache(maxsize=2)
 def source_ini(data, append_lists=False):
-    from realmap_format import ini
-    return ini(data, append_lists=append_lists)
+    key = data, append_lists
+    parsed = _source_inis.get(key)
+    if parsed is None:
+        from realmap_format import ini
+        parsed = ini(data, append_lists=append_lists)
+        size = 3 * len(data) + sum(192 + 112 * len(section) for section in parsed.values())
+        _source_inis.put(key, parsed, size)
+    return parsed
 
 
 def resource_context(report, path):
@@ -222,7 +251,7 @@ def resource_context(report, path):
     directory = meta['version'] in ('directory', 'shikong')
     data = source_bytes(report, path, required=directory)
     if directory:
-        res, theater = _directory_context(meta, path)
+        res, theater = _directory_context(meta, path, data)
         if meta.get('artSha256') and res.art_hash != meta['artSha256']:
             raise ValueError('当前 art 定义与该分析结果不一致，请重新分析地图')
     else:
@@ -236,9 +265,12 @@ def resource_context(report, path):
             if not key.endswith('PACK') and key != 'ISOMAPPACK5':
                 rules.setdefault(key, {}).update(section)
     theater['effectiveRules'] = rules
+    theater['missingUnitTypes'] = set(meta.get('missingUnitTypes', getattr(res, 'missing_units', ())))
     from realmap_palette_lighting import active_lighting
     lighting = source_ini(data).get('LIGHTING', {}) if data is not None else {}
     theater['mapLighting'] = active_lighting(lighting, meta.get('useMapLighting', True))
+    theater['useMapLighting'] = meta.get('useMapLighting', True)
+    theater['sceneLighting'] = meta.get('sceneLighting')
     return res, theater
 
 def default_buff_radius(content, res):
@@ -267,6 +299,8 @@ def simulation_source(report, path, *, context=None):
     from realmap_simulation import recipe, CELL_FIELDS
     from realmap_format import ini, yes
     from realmap_parser import map_rules, tolerant_rules, land_after
+    from realmap_parser import clipped_rect, unit_rank, usable
+    from realmap_objects import unit_insignia
     meta = report['metadata']
     if meta.get('version') not in ('ra2', 'yr', 'directory', 'shikong') or meta.get('previewOnly'):
         raise ValueError('当前结果没有可编辑的地图布局，请重新分析地图')
@@ -286,7 +320,16 @@ def simulation_source(report, path, *, context=None):
                     name = resolved.get('value') or resolved.get('candidate')
                     if name:
                         local_names[kind] = name
+    ranked_types = ((fields[1].strip().upper(), rank) for section in ('INFANTRY', 'UNITS', 'AIRCRAFT')
+                    for record in content.get(section, {}).values() for fields in [record.split(',')]
+                    if (rank := unit_rank(section, fields)))
+    ranges = [clipped_rect(meta['size'], entry['rect']) for entry in meta.get('viewRanges', ())]
+    def range_fields(cell):
+        if not ranges:
+            return {}
+        return {'rangeUsable': any(usable(cell, meta['size'][2], rect) for rect in ranges)}
     return dict(schema=1, moveWallOverlay=True, sourceSha256=meta['sourceSha256'], version=meta['version'],
-                map=recipe(content, rules), rules=rules, objectNames=local_names, crateRadius=default_buff_radius(content, res), art=res.art, approximate=bool(meta.get('approximate')),
+                insignia=unit_insignia(res, rules, ranked_types),
+                map=recipe(content, rules), rules=rules, missingUnitTypes=sorted(meta.get('missingUnitTypes', getattr(res, 'missing_units', ()))), objectNames=local_names, crateRadius=default_buff_radius(content, res), art=res.art, approximate=bool(meta.get('approximate')),
                 allowOre={file:yes(theater['config'][section].get('ALLOWTIBERIUM','no')) for section,file,_ in theater['definitions']},
-                cells=[{**{k: c.get(k) for k in CELL_FIELDS},'tileLand':land_after(c['rawLand'],c['slope'],None,c.get('higher',[]),meta.get('cliffBackImpassability',2))} for c in report['cells']])
+                cells=[{**{k: c.get(k) for k in CELL_FIELDS},**range_fields(c),'tileLand':land_after(c['rawLand'],c['slope'],None,c.get('higher',[]),meta.get('cliffBackImpassability',2))} for c in report['cells']])

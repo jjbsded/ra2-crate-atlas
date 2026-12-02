@@ -62,7 +62,7 @@ def capture(report_path, cache):
     import realmap_render as painter
     from realmap_sprites import tile_parts, palette, sprite_spec, shp_frame
     from realmap_bridges import overlay_sprite
-    from realmap_objects import ObjectPainter
+    from realmap_objects import ObjectPainter, foundation_center
     from realmap_refresh import rebuild_overlay_art
     path, cache = Path(report_path), Path(cache)
     report = json.loads(path.read_text('utf8'))
@@ -96,7 +96,7 @@ def capture(report_path, cache):
     try:
         # Display contours are already authoritative in the precomputed report;
         # recapturing them cannot affect pixels, depth stencils or shadows.
-        painter.contours=lambda *args: []
+        painter.contours=lambda *args, **kwargs: []
         rendering=painter.render(cells,res,theater,raw_tiles,folder,metadata,lambda *args:None,save_images=False,canvas_factory=Surface)
     finally:
         painter.contours=original_contours
@@ -114,13 +114,22 @@ def capture(report_path, cache):
             ref=pixels.add(image)
             if ref: parts.append([ref[0],x+ref[1],y+ref[2]])
         tiles[name+'/'+str(sub)]=parts
-    sprites={}
+    sprites={}; sprite_foundations={}
     overlay_frames = {(name, True, frame) for c in cells.values() for name, frame in (overlay_sprite(c),) if name}
     for kind,overlay,frame in sorted({(c['terrain'],False,0) for c in cells.values() if c['terrain']} | overlay_frames):
+        image=theater['effectiveRules'].get(kind,{}).get('IMAGE',kind).upper()
+        art=res.art.get(image,{})
+        if art.get('FOUNDATION','1x1').lower()!='1x1':
+            sprite_foundations[kind]=foundation_center(art)
         raw,colors,offset,_=sprite_spec(kind,overlay,frame,res,theater)
         im=shp_frame(raw,frame,colors); ref=pixels.add(im)
         sprites[f'{int(overlay)}/{kind}/{frame}']=None if not ref else [ref[0],ref[1]-im.width//2,ref[2]-im.height//2+offset]
-    objects=[]; op=ObjectPainter(res,theater,path.parent)
+    # Shared SHP frames must remain neutral: the browser lights them at the
+    # destination cell. Voxel recipes retain their separately keyed base step.
+    class MaterialPainter(ObjectPainter):
+        def shp(self, *args, **kwargs):
+            return super().shp(*args, neutral_material=True, **kwargs)
+    objects=[]; object_foundations={}; op=MaterialPainter(res,theater,path.parent)
     try:
         events,info=op.prepare(cells,rendering['origin'])
         for rec in info['records']:
@@ -131,14 +140,19 @@ def capture(report_path, cache):
             for part in op.parts(rec):
                 ref=pixels.add(part['image'])
                 if ref: parts.append([ref[0],part['x']+ref[1],part['y']+ref[2]])
-            objects.append([rec['x'],rec['y'],cell['level']+(4 if rec['onBridgeDeck'] else 0),
+            entry = [rec['x'],rec['y'],cell['level']+(4 if rec['onBridgeDeck'] else 0),
                             rec['renderAnchor'][0]-(30*(rec['x']-rec['y'])+rendering['origin'][0]),
-                            rec['renderAnchor'][1]-(15*(rec['x']+rec['y']-cell['level']-(4 if rec['onBridgeDeck'] else 0))+rendering['origin'][1]),parts])
+                            rec['renderAnchor'][1]-(15*(rec['x']+rec['y']-cell['level']-(4 if rec['onBridgeDeck'] else 0))+rendering['origin'][1]),parts]
+            if rec['category'] == 'STRUCTURES':
+                center = foundation_center(op.art_for(rec['type'])[2])
+                if center != [.5, .5]:
+                    object_foundations[len(objects)] = center
+            objects.append(entry)
     finally:
         if op.voxels: op.voxels.close()
     # Source/build cache only. The packer replaces hashes with compact atlas IDs.
     value=dict(version=VERSION,assets=pixels.records,ground=layers[0].commands,objectsLayer=layers[-1].commands,
-               tiles=tiles,terrainVariants=variants.metadata(),sprites=sprites,objects=objects,rasterScale=rendering['rasterScale'],
+               tiles=tiles,terrainVariants=variants.metadata(),sprites=sprites,spriteFoundations=sprite_foundations,objects=objects,objectFoundations=object_foundations,rasterScale=rendering['rasterScale'],
                size=list(layers[0].size),modelSource=metadata['sourceSha256'])
     target=cache/'maps'/(path.parent.name+'.json.gz'); target.parent.mkdir(exist_ok=True)
     target.write_bytes(gzip.compress(dumps(value),compresslevel=9,mtime=0))

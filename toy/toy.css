@@ -8,7 +8,7 @@
 .toy #canvasHost.preview #mobileMapInfo,.toy #canvasHost:fullscreen #mobileMapInfo{position:absolute;left:8px;right:8px;bottom:8px;min-height:0;padding:6px 10px;background:#101c25d9;pointer-events:none}
 /* Fill the available landscape height; vh remains a fallback for older WebViews. */
 @media(orientation:landscape) and (max-height:600px) and (max-width:1200px){
- .toy #map{height:calc(100vh - 16px);height:calc(100svh - 16px);height:calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:240px;max-height:none}
+ .toy #map{height:calc(100vh - 16px);height:calc(100svh - 16px);height:calc(var(--toy-viewport-height,100dvh) - 16px - var(--toy-safe-top,env(safe-area-inset-top)) - var(--toy-safe-bottom,env(safe-area-inset-bottom)));min-height:240px;max-height:none}
 }
 /* Collapsed by default, with symbols matching the procedural map artwork. */
 .toy-art-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:4px 16px;margin:10px 0}
@@ -17,28 +17,94 @@
 #toyArtworkLegend{margin:10px 0;color:#c7dbe2}
 #toyArtworkLegend>summary{cursor:pointer}
 .toy #terrain3dDialog label[hidden]{display:none}
-.toy .toy-3d-panel{margin:0;padding:0;border:0;flex:0 0 auto;min-height:0}
-.toy .toy-3d-panel>summary{padding:9px 16px;color:#a9e4d0;cursor:pointer;border-top:1px solid #2b404c;font-size:13px}
-.toy #toy3dControls>summary{display:none}
-.toy #toy3dDetails{max-height:31%;overflow:auto}
-.toy #toy3dDetails .terrain3d-footer{max-height:none;border-top:0;padding-top:4px}
-.toy #terrain3dError{margin:0 16px 8px}
-@media(max-width:760px),(pointer:coarse),(max-height:600px){
- .toy #terrain3dDialog:not(.cliff-inline){width:100vw;height:100dvh;border:0;border-radius:0}
- .toy .terrain3d-header{padding:8px 12px;gap:8px}
- .toy .terrain3d-header h2{font-size:17px}
- .toy .terrain3d-header .eyebrow{font-size:10px;margin-bottom:2px}
- .toy #toy3dControls>summary{display:list-item}
- .toy #toy3dControls{max-height:32%;overflow:auto}
- .toy .terrain3d-controls{padding:6px 12px 10px;gap:8px}
- .toy .terrain3d-controls button,.toy .terrain3d-controls select{font-size:13px;min-height:40px;padding:6px 8px}
- .toy #terrain3dStage{min-height:80px}
- .toy #toy3dDetails{max-height:29%}
- .toy .terrain3d-gesture{font-size:10px;left:5px;right:5px;bottom:5px;padding:4px 6px}
- .toy .terrain3d-footer{padding:4px 12px 8px}
- .toy #terrain3dRelations button{font-size:12px;min-height:36px}
-}
 .toy .compact-sliders .slider-card{padding:0}
 .toy .compact-sliders .slider-value input{min-height:28px;height:28px}
 .toy .compact-sliders label{flex-wrap:nowrap;min-height:28px}
-#toyDisplaySettings{margin-top:5px;padding:9px 0 0}
+
+@media (pointer:coarse) and (max-width:760px), (pointer:coarse) and (orientation:landscape) and (max-width:1000px) and (max-height:600px) {
+ .toy main>.app-header h1 {white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+}
+
+/* Enabled by the official picker only on compact touch screens. The rows
+   keep their native touch targets, even when the keyboard reduces the viewport. */
+.toy #officialMapsDialog[data-mobile-pane] {
+ position:fixed;inset:var(--picker-top,0px) 0 auto;margin:0 auto;
+ box-sizing:border-box;width:min(100%,var(--toy-viewport-width,100%));height:100vh;height:min(var(--picker-height,100dvh),var(--toy-viewport-height,100dvh));
+ max-height:none;max-width:none;border:0;border-radius:0;
+ padding:var(--toy-safe-top,env(safe-area-inset-top)) var(--toy-safe-right,env(safe-area-inset-right)) var(--toy-safe-bottom,env(safe-area-inset-bottom)) var(--toy-safe-left,env(safe-area-inset-left));
+}
+#officialMapsDialog[data-mobile-pane] .official-maps-shell {
+ display:grid;grid-template-columns:minmax(0,1fr);
+ grid-template-rows:auto auto auto minmax(88px,1fr) auto;
+ grid-template-areas:"header" "query" "pages" "pane" "footer";
+ overflow-y:auto;overscroll-behavior:contain;
+}
+#officialMapsDialog[data-mobile-pane] .official-maps-header {
+ grid-area:header;gap:8px;margin:0;padding:4px 10px;flex-wrap:nowrap;
+}
+#officialMapsDialog[data-mobile-pane] .eyebrow {display:none}
+#officialMapsDialog[data-mobile-pane] h2 {font-size:19px;margin:0}
+#officialMapsDialog[data-mobile-pane] #officialMapClose {flex:none;white-space:nowrap;padding:2px 9px}
+#officialMapsDialog[data-mobile-pane] :is(.official-maps-search,.official-picker-body) {display:contents}
+#officialMapsDialog[data-mobile-pane] .official-maps-query {grid-area:query;gap:6px;padding:0 10px}
+#officialMapsDialog[data-mobile-pane] #officialMapSearch {padding:4px 9px}
+.official-mobile-pages {grid-area:pages;display:flex;gap:5px;margin:5px 10px}
+.official-mobile-pages button {flex:1 1 0;min-width:0;padding:3px 5px;line-height:1.15}
+.official-mobile-pages button[aria-pressed=true] {background:#213b45;border-color:#86d9b8;color:#e7f3ed}
+#officialMapsDialog[data-mobile-pane] :is(.official-maps-results,.official-maps-filters,.map-picker-side) {
+ display:none;grid-area:pane;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;
+ padding:0 10px 6px;scrollbar-gutter:auto;
+}
+#officialMapsDialog[data-mobile-pane=list] .official-maps-results,
+#officialMapsDialog[data-mobile-pane=preview] .map-picker-side {display:block}
+#officialMapsDialog[data-mobile-pane=filters] .official-maps-filters {
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;align-items:end;gap:6px 10px;
+}
+#officialMapsDialog[data-mobile-pane=filters] .official-maps-filters label {
+ display:grid;align-content:end;gap:2px;min-width:0;font-size:14px;
+}
+#officialMapsDialog[data-mobile-pane=filters] .official-maps-filters label:has(input) {
+ display:flex;align-items:center;min-height:44px;
+}
+#officialMapsDialog[data-mobile-pane=filters] select {width:100%;min-width:0}
+#officialMapsDialog[data-mobile-pane] #officialMapCount {display:block;grid-column:1/-1;margin:2px 0 6px;width:auto}
+#officialMapsDialog[data-mobile-pane] .official-map-row {
+ grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:3px 8px;
+ min-height:54px;padding:7px 9px;
+}
+#officialMapsDialog[data-mobile-pane] .official-map-badge {position:static;grid-area:1/2}
+#officialMapsDialog[data-mobile-pane] .official-map-meta {grid-column:1/-1;grid-row:2}
+#officialMapsDialog[data-mobile-pane] .picker-preview-frame {height:min(30dvh,210px)}
+#officialMapsDialog[data-mobile-pane] .picker-preview-image {width:min(100%,calc(min(30dvh,210px) * var(--preview-aspect)))}
+#officialMapsDialog[data-mobile-pane] #officialMapDetails {font-size:12px;overflow-wrap:anywhere}
+#officialMapsDialog[data-mobile-pane] .official-maps-footer {
+ grid-area:footer;grid-template-columns:minmax(0,1fr);gap:3px;padding:5px 10px;
+}
+#officialMapsDialog[data-mobile-pane] #officialMapSelected {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+#officialMapsDialog[data-mobile-pane] .official-maps-actions {display:flex;flex-wrap:nowrap;align-items:center;gap:8px}
+#officialMapsDialog[data-mobile-pane] .official-maps-actions label {display:flex;align-items:center;gap:4px;min-width:0}
+#officialMapsDialog[data-mobile-pane] .official-maps-actions select {width:auto;min-width:0;max-width:45vw;padding:2px 5px}
+#officialMapsDialog[data-mobile-pane] #officialMapAnalyze {min-width:0;flex:0 1 auto;padding:3px 10px;margin-left:auto}
+@media (orientation:landscape) and (min-width:530px) {
+ #officialMapsDialog[data-mobile-pane] .official-maps-shell {
+  grid-template-columns:minmax(170px,2fr) minmax(0,3fr);
+  grid-template-rows:auto auto minmax(88px,1fr) auto;
+  grid-template-areas:"header query" "pages pages" "pane pane" "footer footer";
+ }
+ #officialMapsDialog[data-mobile-pane] .official-maps-query {align-self:center}
+ #officialMapsDialog[data-mobile-pane] .official-maps-footer {grid-template-columns:minmax(0,1fr) auto}
+ #officialMapsDialog[data-mobile-pane=filters] .official-maps-filters {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+
+html[data-toy-container] body.toy{max-width:min(100%,var(--toy-viewport-width));padding:var(--toy-safe-top) var(--toy-safe-right) var(--toy-safe-bottom) var(--toy-safe-left)}
+html[data-toy-container] .toy #mapViews #canvasHost.preview{
+ box-sizing:border-box;width:min(100vw,var(--toy-viewport-width));height:min(100dvh,var(--toy-viewport-height));
+ padding:var(--toy-safe-top) var(--toy-safe-right) var(--toy-safe-bottom) var(--toy-safe-left);
+}
+html[data-toy-immersive=true]:is([data-toy-container=phone],[data-toy-container=tablet]) :is(.app-header,.toy #canvasHost.preview .map-header,.toy #officialMapsDialog .official-maps-header){
+ padding-inline-end:max(5.5rem,12px);
+}
+html[data-toy-container] .toy .mineral-toast{bottom:max(16px,var(--toy-safe-bottom))}
+.toy .toy-image-export{width:max-content;max-width:calc(100% - 24px);padding:14px;color:#dfebf3;background:#111f2a;border:1px solid #527185;border-radius:9px}
+.toy .toy-image-export p{margin:0 0 10px}
+.toy .toy-image-export>div{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}

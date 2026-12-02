@@ -29,7 +29,7 @@
   for(const [first,count,,,file] of Object.values(pointers))for(let frame=first;frame<first+count;frame++){ const image=new Image();image.alt='';image.hidden=true;image.style.width='55px';image.style.height='43px';image.src=file(frame);cursor.append(image);images.set(frame,image);image.decode().then(refresh).catch(()=>{});}
   function setNative(value){if(canvas.style.getPropertyValue('--map-default-cursor')!==value)canvas.style.setProperty('--map-default-cursor',value);}
   function hide(){
-   cursor.hidden=true;clearTimeout(timer);timer=null;
+   if(!cursor.hidden)cursor.hidden=true;clearTimeout(timer);timer=null;
    setNative(lastStyle?.endsWith('-resize')?(gridCursors[lastStyle]||lastStyle):lastStyle==='system'?'default':lastStyle==='crosshair'?'crosshair':'url("simulation-assets/cursor-map-arrow.png") 0 0, default');
   }
   function render(){
@@ -40,15 +40,14 @@
     overRuler?'gameSelect':canvas.dataset.moveCursor||(Object.hasOwn(styles,getStyle())?getStyle():defaultStyle);
    const now=performance.now();
    if(style!==lastStyle){lastStyle=style;started=now;}
-   const point=getPointer(),elapsed=now-started;
-   if(!focused||document.hidden||!getState().data||!point||!pointers[style]){hide();return;}
-   if(document.body.classList.contains('right-scroll-active')){hide();return;}
+   if(!focused||document.hidden||!state.data||!pointers[style]||document.body.classList.contains('right-scroll-active')){hide();return;}
+   const point=getPointer(),elapsed=now-started;if(!point){hide();return;}
    const [first,count,hotX,hotY]=pointers[style],frame=first+Math.floor(elapsed/frameMs)%count;
    const image=images.get(frame);if(!image.complete||!image.naturalWidth){hide();return;}
    setNative('none');
    if(getComputedStyle(canvas).cursor!=='none'){hide();return;}
    if(activeImage!==image){if(activeImage)activeImage.hidden=true;image.hidden=false;activeImage=image;cursor.dataset.frame=String(frame);}
-   cursor.style.width='55px';cursor.style.height='43px';cursor.style.left=point.clientX-hotX+'px';cursor.style.top=point.clientY-hotY+'px';cursor.hidden=false;
+   cursor.style.width='55px';cursor.style.height='43px';cursor.style.left=point.clientX-hotX+'px';cursor.style.top=point.clientY-hotY+'px';if(cursor.hidden)cursor.hidden=false;
    clearTimeout(timer);timer=count>1?setTimeout(refresh,Math.ceil(frameMs-elapsed%frameMs)):null;
   }
   function refresh(){if(queued===null)queued=requestAnimationFrame(render);}

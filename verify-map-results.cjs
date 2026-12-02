@@ -1,9 +1,34 @@
 'use strict';
-const assert=require('node:assert/strict'),{createReader,createLoader}=require('./map-results.js');
+const assert=require('node:assert/strict'),{createReader,createLoader,createRangePrefetch}=require('./map-results.js');
 const API=require('./local-api.js');
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};};
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
+async function verifyPrefetch(){
+ const started=[],seen=new Set(),tasks=[];
+ let free=true,slot=deferred();
+ global.requestIdleCallback=cb=>{slot.resolve(cb);return 1;};
+ global.cancelIdleCallback=()=>{};
+ const cache=createRangePrefetch({indices:()=>[1,2,3,4],available:i=>seen.has(i),
+  availableSlots:()=>3,byteLimit:10,idleWork:require('./interaction-priority.js').idle,idle:()=>free,changed:()=>{},
+  prepare:(i,signal)=>{const task=deferred();started.push(i);tasks.push({...task,signal});return task.promise;}});
+ async function tick(){cache.schedule();const cb=await slot.promise;slot=deferred();cb({timeRemaining:()=>10});}
+ try{
+  free=false;cache.schedule();await settle();assert.deepEqual(started,[]);free=true;
+  await tick();const joined=cache.take(1);cache.pause();assert(!tasks[0].signal.aborted);
+  tasks[0].resolve({bytes:4});assert.deepEqual(await joined,{bytes:4});seen.add(1);
+  await tick();tasks[1].resolve({bytes:7});await settle();
+  await tick();tasks[2].resolve({bytes:5});await settle();
+  assert.deepEqual([...cache.values()],[{bytes:7}]);assert.deepEqual(started,[1,2,3]);
+  assert.deepEqual(cache.take(2),{bytes:7});seen.add(2);
+  await tick();assert.equal(started.at(-1),4);cache.take(1);assert(tasks[3].signal.aborted);
+  tasks[3].resolve({bytes:1});await settle();assert.deepEqual([...cache.values()],[]);
+  await tick();cache.close();assert(tasks[4].signal.aborted);tasks[4].resolve({bytes:1});
+  await settle();assert.deepEqual([...cache.values()],[]);
+ }finally{cache.close();delete global.requestIdleCallback;delete global.cancelIdleCallback;}
+ console.log('PASS: idle range demand sharing, byte budget, foreground cancellation and disposal.');
+}
 async function main(){
+ await verifyPrefetch();
  const calls=[],images=[];
  class Picture{decode(){const d=deferred();images.push({...d,src:this.src});return d.promise;}}
  const data={metadata:{},cells:[],rendering:{image:'ground.png',objectImage:'objects.png',version:10}};
@@ -48,17 +73,33 @@ async function main(){
   const kept=await fallback('/old/result.json');assert.equal(kept.data.metadata.recoveryError,'source unavailable');assert(kept.data.metadata.loadIssues[0].message.includes('source unavailable'));assert(kept.im);
  }
  console.log('PASS: legacy preview/risk recovery and retaining readable artwork when recovery fails.');
+ // A range switch reads only the numerical delta, keeps geometry by reference,
+ // and addresses the new stage's origin table independently of the reference.
+ const geometry={surface:[[1,2]]};
+ const baseline={data:{metadata:{sourceSha256:'parent'},rendering:{origin:[10,20]},cells:[geometry,{...geometry,usable:false}]},im:{},objectImage:{}};
+ const packet={parent:'parent',fields:['usable'],changes:[[1,1,true]],computed:{markers:[]},metadata:{sourceSha256:'child'},cameraRect:[1,2,3,4]};
+ const requests=[];
+ const rangeReader=createReader({fetch:async url=>{requests.push(url);return {ok:true,json:async()=>packet,arrayBuffer:async()=>new ArrayBuffer(0)};},
+  Image:class{constructor(){throw Error('range decoded an image');}},createSources:(data)=>data.metadata.sourceSha256});
+ const stage=await rangeReader('/output/b/result.json',{rangeBase:baseline});
+ assert.equal(stage.im,baseline.im);assert.equal(stage.objectImage,baseline.objectImage);
+ assert.equal(stage.data.cells[0],geometry);assert.equal(stage.data.cells[1].surface,geometry.surface);
+ assert(stage.data.cells[1].usable);assert(!baseline.data.cells[1].usable);assert.equal(await stage.getSources(),'child');
+ assert.deepEqual(requests,['/output/b/range.json','/output/b/search.bin']);
+ await assert.rejects(rangeReader('/output/b/result.json',{rangeBase:{...baseline,data:{...baseline.data,metadata:{sourceSha256:'unrelated'}}}}),/source changed/);
+ console.log('PASS: range projection reuses scene geometry and reloads only the stage-dependent probability and origins.');
  const lightingUpgrades=[];
  const lightingReader=createReader({Image:class{decode(){return Promise.resolve();}},readJSON:async url=>({
-  ...data,metadata:{useMapLighting:url!=='/old-reference/result.json'},
-  rendering:{...data.rendering,version:url==='/new-reference/result.json'?38:url==='/old-reference/result.json'?34:url==='/old-walls/result.json'?36:37,
+  ...data,metadata:{scenarioVersion:1,useMapLighting:url!=='/old-reference/result.json'},
+  rendering:{...data.rendering,version:['/new-reference/result.json','/map-lighting/result.json'].includes(url)?42:url==='/old-reference/result.json'?34:url==='/old-walls/result.json'?36:37,
    objects:url==='/old-walls/result.json'?{categories:{STRUCTURES:1}}:url==='/old-sprites/result.json'?{warnings:['缺少贴图 gtrefnl4.shp/gtrefnl4.shp']}:undefined}
  }),upgrade:async(url,options)=>{lightingUpgrades.push([url,options.lightingOnly,options.useMapLighting]);return '/new-reference/result.json';}});
  assert.equal((await lightingReader('/old-reference/result.json')).url,'/new-reference/result.json');
  assert.equal((await lightingReader('/map-lighting/result.json')).url,'/map-lighting/result.json');
  assert.equal((await lightingReader('/old-walls/result.json')).url,'/new-reference/result.json');
  assert.equal((await lightingReader('/old-sprites/result.json')).url,'/new-reference/result.json');
- assert.deepEqual(lightingUpgrades,[['/old-reference/result.json',true,false],['/old-walls/result.json',true,true],['/old-sprites/result.json',true,true]]);
+ assert.equal((await lightingReader('/old-outline/result.json')).url,'/new-reference/result.json');
+ assert.deepEqual(lightingUpgrades,[['/old-reference/result.json',true,false],['/old-walls/result.json',true,true],['/old-sprites/result.json',true,true],['/old-outline/result.json',true,true]]);
  console.log('PASS: earlier artwork is refreshed with the original lighting setting.');
  for(const broken of ['objects','ground','both']){
   const fallback={width:100,height:100,draw(){}},reader=createReader({readJSON:async()=>data,Image:class{decode(){return broken==='both'||this.src.includes(broken)?Promise.reject(Error('missing '+broken)):Promise.resolve();}},fallbackArtwork:()=>fallback});

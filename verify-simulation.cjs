@@ -31,6 +31,18 @@ assert.equal(new Set(m.choices.filter(o=>o.category==='STRUCTURES').map(o=>JSON.
  const old={...model.plan,placements:[{id:'sim-legacy',type:'PLACEHOLDER',category:'STRUCTURES',x:p.x,y:p.y,facing:64,subcell:0,onBridge:false}]};
  assert(model.import(old));assert.equal(model.plan.placements[0].type,'PLACEHOLDER');
 }
+// A stage switch rebinds plans and history without relaxing interactive placement.
+{
+ const campaign=M.create(source),p=source.cells.find(c=>campaign.placement('MTNK',c.x,c.y).allowed);
+ assert(campaign.place('MTNK',p.x,p.y));
+ const projected={...source,sourceSha256:'second-stage',cells:source.cells.map(c=>c===p?{...c,usable:false,rangeUsable:true}:c)};
+ campaign.setRange(projected);
+ assert.equal(campaign.normalized(campaign.plan).placements.length,1);
+ assert(campaign.undo());assert.equal(campaign.plan.map.sha256,projected.sourceSha256);
+ assert(!campaign.placement('MTNK',p.x,p.y).allowed);
+ campaign.setRange(source);assert(campaign.redo());
+ assert.equal(campaign.normalized(campaign.plan).placements.length,1);
+}
 save('default');
 assert.equal(m.choices.find(o=>o.type==='NACNST').label,'4x4[Land] · 苏军基地');assert.equal(m.choices.find(o=>o.type==='GAYARD').label.startsWith('4x4[Water]'),true);
 const yardCell=source.cells.find(c=>m.placement('NACNST',c.x,c.y).allowed);assert(yardCell);assert(m.place('NACNST',yardCell.x,yardCell.y));assert.equal(m.count,16);save('soviet-yard');assert(M.create(source).import(m.plan));m.undo();assert.equal(m.count,0);

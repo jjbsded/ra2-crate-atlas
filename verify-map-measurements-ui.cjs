@@ -86,7 +86,7 @@ const assert=require('node:assert/strict'),path=require('node:path'),{chromium}=
   await el('regionToggle').click();await el('map').focus();
   await combo(true);await move(...C);await mouse.down();await move(...B);await mouse.up();
   await release();await move(...A);await noPicker();
-  await kb.down('Control');await wait(()=>!!CrateMapViewer.simulation.pickerMode);await kb.up('Control');await noPicker();
+  await kb.down('t');await wait(()=>!!CrateMapViewer.simulation.pickerMode);await kb.up('t');await noPicker();
   assert.equal(await mode(),'region');assert.deepEqual(await labels(),['X 3 · Y 5 = 4.47','X 4 · Y 5 = 5']);
   await el('viewMode').click();await el('map').focus();
   await click(...B);await move(...D);
@@ -118,18 +118,23 @@ const assert=require('node:assert/strict'),path=require('node:path'),{chromium}=
   await click(38,31);await release();
   const assertEnds=async coords=>{
    assert(await page.evaluate(coords=>{CrateMapViewer.draw();const s=CrateMapViewer.state;
-    return !window.measuredFootprint&&measurePaint.dots.length===coords.length&&coords.every(([x,y])=>{const c=s.lookup.get(x+','+y);return measurePaint.dots.some(([px,py])=>Math.hypot(px-s.x-c.px*s.scale,py-s.y-c.py*s.scale)<.01);});},coords),JSON.stringify(coords));
+    return measurePaint.dots.length===coords.length&&coords.every(([x,y])=>{const c=s.lookup.get(x+','+y);return measurePaint.dots.some(([px,py])=>Math.hypot(px-s.x-c.px*s.scale,py-s.y-c.py*s.scale)<.01);});},coords),JSON.stringify(coords));
   };
-  await move(35,31);await selectCursor();await mouse.down();await move(37,32);await mouse.up();
+  const hoveredRange=async expected=>{await paints();assert.equal(await page.evaluate(()=>!!window.measuredFootprint),expected);};
+  await move(...D);await hoveredRange(false);
+  await move(...A);await hoveredRange(true);
+  await move(35,31);await selectCursor();await hoveredRange(true);await mouse.down();await move(37,32);await mouse.up();
   await assertEnds([[34,32],[40,32]]);assert.deepEqual(await labels(),['X 7 · Y 1 = 6']);
   const labelClient=label=>page.evaluate(({x,y})=>{const r=document.querySelector('#map').getBoundingClientRect(),{width,height}=CrateMapViewer.viewport,k=Math.min(r.width/width,r.height/height);return [r.left+(r.width-width*k)/2+x*k,r.top+(r.height-height*k)/2+y*k];},label);
-  const handle=await labelClient((await paints()).labels[0]);await mouse.move(...handle);await selectCursor();await mouse.click(...handle);
+  const handle=await labelClient((await paints()).labels[0]);await mouse.move(...handle);await selectCursor();await hoveredRange(true);await mouse.click(...handle);
   const from=await point(37,32),to=await point(39,34);
   const destination=handle.map((c,i)=>c+to[i]-from[i]);await mouse.move(...destination);
   assert.deepEqual(await labels(),['X 7 · Y 1 = 6']);
   assert((await paints()).strokes.includes('#79d7df'),'Translating the whole line draws its footprint');
   await mouse.click(...destination,{button:'right'});await assertEnds([[34,32],[40,32]]);
   await mouse.click(...handle);await mouse.click(...destination);await assertEnds([[36,34],[42,34]]);
+  await el('editUndo').click();await assertEnds([[34,32],[40,32]]);
+  await el('editRedo').click();await assertEnds([[36,34],[42,34]]);
   await click(36,34);await kb.press('Delete');assert(await el('mapMeasurements').isHidden());
   // Tap Z, release, then draw and translate a copy without disturbing the source.
   await kb.press('z');await click(...A);await click(38,31);
@@ -138,6 +143,12 @@ const assert=require('node:assert/strict'),path=require('node:path'),{chromium}=
   await click(32,34);await assertEnds([[32,31],[38,31],[32,34],[38,34]]);
   await click(32,31);await kb.press('Control+x');await assertEnds([[32,34],[38,34]]);
   await click(32,34);await kb.press('Delete');
+  await kb.press('Control+z');await assertEnds([[32,34],[38,34]]);
+  await kb.press('Control+z');await assertEnds([[32,31],[38,31],[32,34],[38,34]]);
+  await kb.press('Control+z');await assertEnds([[32,31],[38,31]]);
+  await kb.press('Control+y');await assertEnds([[32,31],[38,31],[32,34],[38,34]]);
+  await kb.press('Control+Shift+z');await assertEnds([[32,34],[38,34]]);
+  await kb.press('Control+y');assert(await el('mapMeasurements').isHidden());
   // Cross two line bodies at their midpoints, clear of either label and endpoint.
   await combo();await click(29,28);await click(37,36);
   await click(31,34);await click(35,30);await release();

@@ -61,10 +61,12 @@
   root.setInterval(()=>{if(last)update(true);},60000);
   root.addEventListener('pagehide',event=>{if(!event.persisted&&last)send([]);});
   root.addEventListener('pageshow',()=>update(true));
-  return url=>{
+  const hold=url=>{
    const ticket={url};loading=ticket;update();
    return ()=>{if(loading===ticket)loading=null;update();};
   };
+  hold.refresh=()=>update();
+  return hold;
  }
  const api={json,waitForMapJob,retainViewer};root.CrateLocalAPI=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import incremental_probability as inc
-from map_output_cache import collect, pin, MapOutputCache
+from map_output_cache import collect, pin, MapOutputCache, PREFETCH
 
 
 class DiskCacheTests(unittest.TestCase):
@@ -44,6 +44,24 @@ class DiskCacheTests(unittest.TestCase):
         self.assertTrue((custom/'my-export.yrm').is_file())
         self.assertTrue((latest/'result.json').is_file())
         self.assertTrue((self.output/'map-my-report').is_dir())
+
+    def test_idle_range_becomes_recent_only_when_viewed(self):
+        store = MapOutputCache(self.output)
+        self.addCleanup(store.close)
+        foreground = self.job(1)
+        os.utime(foreground/'result.json', (1, 1))
+        job = '000000000012'
+        store.start_job(job, [foreground.name], speculative=True)
+        path = self.output/('map-'+job)
+        (path/'range.json.gz').write_bytes(b'abc')
+        url = '/output/'+path.name+'/result.json'
+        store.end_job(job, url)
+        self.assertTrue((path/PREFETCH).exists())
+        collect(self.output, held={path.name})
+        self.assertTrue(foreground.exists())
+        store.viewer('a'*36, [url], 1)
+        self.assertFalse((path/PREFETCH).exists())
+        self.assertTrue((path/'.last-used').is_file())
 
     def test_page_release_order_and_pending_job(self):
         store = MapOutputCache(self.output)

@@ -287,14 +287,23 @@ label.disabled-property output{color:inherit}
 .region-title-size-tuning .region-title-tuning-content{max-height:min(72dvh,calc(100dvh - 100px))}
 .region-title-tuning-group{border-top:1px solid #37535c;margin:4px 0;padding:4px 0}
 .region-title-tuning-group>summary{font-weight:700;cursor:pointer;padding:3px 0}
-.region-title-tuning-group>label{margin:3px 0;align-items:center}
+.region-title-tuning-group>.tuning-parameter{margin:3px 0}
+.tuning-parameter{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px}
+.tuning-parameter>label{min-width:0;align-items:center}
+.region-title-tuning .tuning-reset-one{display:grid;place-items:center;width:22px;height:22px;min-height:0;padding:0;border-radius:4px;font-size:16px;line-height:1}
+.anchored-prompt{position:fixed;inset:auto;margin:0;max-width:calc(100vw - 12px);box-sizing:border-box;padding:10px 12px;border:1px solid #678278;border-radius:8px;background:#14252c;color:#deebe9;box-shadow:0 4px 18px #0008;font-size:13px}
+.anchored-prompt::backdrop{background:transparent}
+.anchored-prompt p{margin:0 0 8px}
+.anchored-prompt>div{display:flex;gap:6px;justify-content:flex-end}
+.anchored-prompt button{min-height:26px;padding:3px 8px}
+.region-title-tuning-footer>button:only-child{margin-left:auto}
 .region-title-size-tuning .region-title-tuning-row>span{white-space:normal;line-height:1.25}
 .region-title-formula{display:block;line-height:1.5;margin:6px 0}
 .region-auto>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:0;list-style:none}
 .region-auto>summary span{flex:1}
 #formationSettings{
  --formation-select-height:28px;--formation-input-height:24px;
- --formation-select-width:100%;--formation-number-width:66px;--formation-radius-width:78px;--formation-total-width:65px;
+ --formation-select-width:100%;--formation-number-width:66px;--formation-radius-width:78px;
  --formation-select-padding:8px;--formation-input-padding:8px;
  --formation-row-gap:5px;--formation-label-gap:8px;
 }
@@ -305,6 +314,18 @@ label.disabled-property output{color:inherit}
 #formationSettings>.region-editor-actions{margin:var(--formation-row-gap) 0;gap:var(--formation-row-gap) 5px}
 #formationSettings .formation-dialog .region-editor-actions{margin:6px 0;gap:5px}
 #formationSettings button{margin:0}
+#formationStart{display:inline-grid;position:relative;isolation:isolate;place-items:center}
+#formationStart>span{grid-area:1/1;white-space:nowrap}
+#formationStart[data-searching=false] .formation-running-label,
+#formationStart[data-searching=true] .formation-start-label{visibility:hidden}
+.formation-search-light{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;display:none}
+#formationStart[data-searching=true] .formation-search-light{display:block;opacity:var(--search-light-opacity)}
+.formation-search-light g{fill:none;stroke-linecap:round;stroke-width:var(--search-light-width);filter:drop-shadow(0 0 var(--search-light-blur) var(--search-light-tail))}
+.formation-search-light rect{width:100%;height:100%;rx:6px;animation:formation-search-lap var(--search-light-lap) linear infinite}
+.formation-light-trail{stroke:var(--search-light-tail);stroke-dasharray:var(--search-light-trail) calc(100 - var(--search-light-trail))}
+.formation-light-head{stroke:var(--search-light-tip);stroke-dasharray:var(--search-light-head) calc(100 - var(--search-light-head))}
+@keyframes formation-search-lap{to{stroke-dashoffset:100}}
+@media(prefers-reduced-motion:reduce){.formation-search-light rect{animation:none}}
 #formationSettings select{width:var(--formation-select-width);min-width:0;height:var(--formation-select-height);padding:0 var(--formation-select-padding)}
 #formationSettings input[type=number]{width:var(--formation-number-width);min-width:0;max-width:100%;height:var(--formation-input-height);padding:0 var(--formation-input-padding);line-height:normal;text-align:right;float:none}
 #formationSettings #formationRadius{width:var(--formation-radius-width)}
@@ -312,21 +333,26 @@ label.disabled-property output{color:inherit}
 #formationSettings .formation-radius-row label{margin:0}
 #formationSettings #formationRadiusDefault{display:grid;place-items:center;width:var(--formation-input-height);height:var(--formation-input-height);min-height:0;padding:0}
 #formationRadiusDefault svg{width:15px;height:15px}
-#formationSettings #formationTotal{width:var(--formation-total-width)}
+
 .formation-rank-limit{display:grid;grid-template-columns:auto minmax(0,1fr) 3.6em;align-items:center;gap:5px;margin-top:var(--formation-row-gap)}
 #formationSettings .formation-rank-limit label{display:block;margin:0;line-height:1.2}
 .formation-rank-limit input[type=range]{width:100%;min-width:0;height:18px;margin:0;padding:0;accent-color:#70d8be}
 #formationSettings #formationRankLimit{width:100%;margin:0;padding-inline:4px}
-.formation-quantity-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--formation-row-gap) var(--formation-label-gap);margin-top:var(--formation-row-gap)}
-#formationSettings .formation-quantity-row label{display:inline-flex;align-items:center;gap:4px;margin:0}
-#formationSettings[open]>.formation-count-field,#formationSettings .formation-quantity-row label:last-child{display:grid;grid-template-columns:minmax(0,1fr) var(--formation-number-width);column-gap:var(--formation-label-gap);align-items:center;justify-items:start}
-#formationSettings .formation-quantity-row label:last-child{margin-inline-start:auto;max-width:100%}
+#formationSettings .formation-count-row{display:grid;grid-template-columns:minmax(0,1fr) auto var(--formation-number-width);align-items:center;gap:4px;margin:var(--formation-row-gap) 0}
+#formationSettings .formation-count-row label{margin:0}
+#formationSettings .formation-count-row input{width:100%}
+#formationSettings .formation-count-lock{display:grid;place-items:center;width:22px;height:var(--formation-input-height);min-height:0;padding:0;background:transparent;color:#9bb1be;border:1px solid transparent}
+#formationSettings .formation-count-lock:hover,#formationSettings .formation-count-lock:focus-visible{border-color:currentColor}
+#formationSettings .formation-count-lock[aria-pressed=true]{color:#f4cf80;background:#342e23}
+.formation-count-lock[aria-pressed=false] .shackle-closed,.formation-count-lock[aria-pressed=true] .shackle-open{display:none}
+#formationCountConflict{margin:4px 0;color:#ffd084}
+#formationSettings[open]>.formation-count-field{display:grid;grid-template-columns:minmax(0,1fr) var(--formation-number-width);gap:var(--formation-label-gap);align-items:center}
 #regionEditor #formationSettings label:has(input[type=number]:is(:read-only,:disabled)),
 #formationSettings input[type=number]:is(:read-only,:disabled){color:#778a96}
 #formationSettings .formation-radius-actions{align-items:center;column-gap:var(--formation-label-gap)}
 #formationSettings .formation-radius-actions label{display:inline-flex;align-items:center;gap:4px;margin:0}
-#formationBest:empty,#formationStatus:empty{display:none}
-#formationBest,#formationCurrent{white-space:pre-line}
+#formationStatus:empty{display:none}
+#formationCurrent{white-space:pre-line}
 .region-auto>summary span::before{content:'▸';font-size:12px;margin-inline-end:3px}
 .region-auto[open]>summary span::before{content:'▾'}
 .region-auto>summary[aria-disabled="true"]{color:#778a96;cursor:not-allowed}

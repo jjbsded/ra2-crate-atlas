@@ -77,7 +77,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||'http://127
  await p.locator('#regionTitleReturnMargin').fill('10');assert.equal(await p.evaluate(()=>titleBufferQA.settings.returnMargin),.1);
  await p.locator('#regionTitleReturnVisible').fill('90');assert.equal(await p.evaluate(()=>titleBufferQA.settings.returnVisible),.9);
  await p.locator('#regionTitleMaxShrink').fill('25');assert.equal(await p.evaluate(()=>titleBufferQA.settings.maxShrink),.25);
- await p.locator('#regionTitleMotionReset').click();assert.equal(await p.locator('#regionTitleInsetWidth').inputValue(),'25');
+ await p.locator('#regionTitleMotionReset').click();await p.locator('dialog.tuning-reset-dialog[open] button').last().click();assert.equal(await p.locator('#regionTitleInsetWidth').inputValue(),'25');
  const result=await p.evaluate(()=>titleBufferQA.run());
  assert(result.normal.changes>=6,JSON.stringify(result.normal));
  assert(result.buffered.changes<result.normal.changes/2,JSON.stringify(result));

@@ -12,7 +12,6 @@
 .cliff-inline #terrain3dStage{flex:none;height:clamp(300px,52vh,620px)}
 .cliff-inline .terrain3d-footer{flex:none;max-height:none;overflow:visible}
 .cliff-inline .terrain3d-header{padding:16px 22px 12px;margin:0}
-.cliff-inline .terrain3d-gesture{max-width:calc(100% - 32px)}
 .cliff-placeholder{visibility:hidden;pointer-events:none}
 [data-scene=single] .cliff-map-only{visibility:hidden}
 .cliff-inline #terrain3dLegend[hidden]{display:flex!important;visibility:hidden;pointer-events:none}
@@ -22,4 +21,4 @@
 .cliff-inline #terrain3dDetail{min-height:1lh}
 .cliff-inline #terrain3dRelations{min-height:28px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;align-content:flex-start}
 .cliff-layout-probe{position:fixed;left:-20000px;top:0;visibility:hidden;pointer-events:none}
-@media(max-width:600px){.cliff-controls>label{display:flex;flex-wrap:wrap;white-space:normal}.cliff-inline .terrain3d-controls,.cliff-inline .terrain3d-footer,.cliff-inline .terrain3d-header{padding-left:12px;padding-right:12px}.cliff-inline #terrain3dStage{height:380px}.cliff-inline .terrain3d-gesture{font-size:11px;left:6px;max-width:calc(100% - 12px)}}
+@media(max-width:600px){.cliff-controls>label{display:flex;flex-wrap:wrap;white-space:normal}.cliff-inline .terrain3d-controls,.cliff-inline .terrain3d-footer,.cliff-inline .terrain3d-header{padding-left:12px;padding-right:12px}.cliff-inline #terrain3dStage{height:380px}}

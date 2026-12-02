@@ -172,7 +172,9 @@
  dialog.addEventListener('close',()=>{++dialogRevision;if(folderDialog.open)folderDialog.close();else finishBrowse(picker);});
  dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
  $('version').addEventListener('change',render);
- window.CrateResourceUI={onApplied:null,get loading(){return busy||refreshing>0;},setAnalyzing(value){analyzing=value;setBusy(busy);},async resolve(choice,preferredVersion='yr'){
+ window.CrateResourceUI={onApplied:null,get mod(){return state?.mod;},pickerResources:()=>state?.ready?Promise.resolve(state):refresh(true),get loading(){return busy||refreshing>0;},
+  get idleCatalogKey(){return !busy&&!analyzing&&!refreshing&&state?.mod?.ready?JSON.stringify(selectionOf(state.mod)):null;},
+  setAnalyzing(value){analyzing=value;setBusy(busy);},async resolve(choice,preferredVersion='yr'){
   if(busy)throw Error(_t('目录正在保存，请稍候再分析。'));
   await refresh(true);const version=choice==='auto'?(state.mod?.configured?'directory':preferredVersion==='ra2'?'ra2':'yr'):choice==='shikong'?'directory':choice;
   if(version==='directory'?state.mod?.ready:state.ready?.[version])return version;

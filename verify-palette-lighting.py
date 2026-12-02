@@ -11,6 +11,20 @@ ROOT = Path(__file__).resolve().parent
 
 
 class PaletteLightingChecks(unittest.TestCase):
+    def test_fiends_gift_lamp_falloff_and_palette_selection(self):
+        from realmap_palette_lighting import LampField
+        lighting = dict(AMBIENT=.4, RED=.75, GREEN=.6, BLUE=1.3)
+        record = [29, 37, 0, '3000', '0.01', '0.78', '0.4', '0.01']
+        field = LampField([record])
+        self.assertEqual(field.at(29, 37), (.01, .78, .4, .01))
+        self.assertEqual(field.at(32, 41), (.005, .446, .229, .005))
+        self.assertEqual(field.at(41, 37), (0, 0, 0, 0))
+        self.assertEqual(LampField.sources({'useMapLighting':False,'sceneLighting':{'lamps':[record]}}), ())
+        self.assertEqual(LampField([record, record]).at(29, 37), (.02, 1.56, .8, .02))
+        local = field.at(29, 37)
+        self.assertEqual(light_step({}, lighting, 'STRUCTURES', 0, local[0]), light_step({}, lighting, 'STRUCTURES'))
+        self.assertGreater(terrain_gains(lighting, 0, local)[0], 2*terrain_gains(lighting, 0)[0])
+
     def test_known_intensity_rows_and_overrides(self):
         rules = {'AUDIOVISUAL': {'EXTRAUNITLIGHT': '.2', 'EXTRAAIRCRAFTLIGHT': '.4'}}
         self.assertEqual(light_step(rules, {}, 'UNITS'), 37)

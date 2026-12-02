@@ -30,12 +30,13 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   });
   await page.reload();await ready();await page.locator('#simulationPlaceTab').click();await page.locator('#regionToggle').click();
   await page.locator('#regionTool').selectOption('brush-game');await page.locator('#regionWidth').fill('1');await page.locator('#regionHeight').fill('1');
-  await choose('empty');assert.equal((await read()).active,'empty');assert.equal(await page.locator('#regionOptions [role=option]').count(),13);assert.equal(await page.locator('#regionRows tr').count(),12);
+  await choose('empty');assert.equal((await read()).active,'empty');assert.equal(await page.locator('#regionOptions [role=option]').count(),13);assert.equal(await page.locator('#regionRows tr').count(),3);
   assert.match(await page.locator('#regionActiveText').textContent(),locale==='en-US'?/^Empty/:/^空/);
   for(const id of ['regionName','regionColor','regionDelete','regionClear','regionFocus'])assert.ok(await page.locator('#'+id).isDisabled());
   await page.locator('#regionOperation').selectOption('add');await clickCell(sample.a);
   let erased=await read();assert.ok(erased.regions.every(r=>!r.cells.includes(sample.ka)));assert.ok(erased.regions[1].cells.includes(sample.kb));
-  await page.locator('#editUndo').click();await saved();assert.equal((await read()).regions.filter(r=>r.cells.includes(sample.ka)).length,2);
+  assert.equal(await page.locator('#regionRows tr').count(),1);
+  await page.locator('#editUndo').click();await saved();assert.equal((await read()).regions.filter(r=>r.cells.includes(sample.ka)).length,2);assert.equal(await page.locator('#regionRows tr').count(),3);
   await page.locator('#editRedo').click();await saved();assert.deepEqual((await read()).regions,erased.regions);
   await page.locator('#editUndo').click();await saved();await page.locator('#regionOperation').selectOption('remove');
   if(!mobile)await page.keyboard.down('Shift');await clickCell(sample.a);if(!mobile)await page.keyboard.up('Shift');

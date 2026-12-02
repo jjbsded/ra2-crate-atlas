@@ -10,7 +10,7 @@ import uuid
 import zlib
 
 PUBLICATION_LOCK = threading.RLock()
-COMPRESSED_DOWNLOADS = {'result.json', 'probability.json', 'object-audit.json', 'resource-audit.json', 'cells.csv', 'rock-cells.csv', 'potential-rock-cells.csv'}
+COMPRESSED_DOWNLOADS = {'result.json', 'range.json', 'probability.json', 'object-audit.json', 'resource-audit.json', 'cells.csv', 'rock-cells.csv', 'potential-rock-cells.csv'}
 
 
 def singleflight(function):
@@ -77,8 +77,42 @@ def decode_bytes(stored, data):
         raise ValueError('Compressed map data is damaged') from error
 
 
+def stored_report(path):
+    stored = storage_path(path)
+    if stored.name == 'result.json' and not stored.is_file():
+        packet = stored.parent/'range.json.gz'
+        if packet.is_file():
+            return packet
+    return stored
+
+
+def expand_range(folder, packet):
+    base = read_json(folder/'range-base.json')
+    if base['metadata']['sourceSha256'] != packet['parent']:
+        raise ValueError('Map range source changed')
+    for slot, mask, *values in packet['changes']:
+        values = iter(values)
+        cell = base['cells'][slot]
+        for bit, name in enumerate(packet['fields']):
+            if mask & (1 << bit):
+                value = next(values)
+                if value is None:
+                    cell.pop(name, None)
+                else:
+                    cell[name] = value
+    base.update(packet['computed'])
+    base['metadata'].update(packet['metadata'])
+    for key in packet.get('removedMetadata', ()):
+        base['metadata'].pop(key, None)
+    base['rendering']['cameraRect'] = packet['cameraRect']
+    return base
+
+
 def read_json(path):
-    return json.loads(read_bytes(path))
+    path = Path(path)
+    stored = stored_report(path)
+    value = json.loads(read_bytes(stored))
+    return expand_range(path.parent, value) if path.name == 'result.json' and stored.name == 'range.json.gz' else value
 
 
 def atomic_bytes(path, data):
@@ -92,12 +126,12 @@ def atomic_bytes(path, data):
         temporary.unlink(missing_ok=True)
 
 
-def write_report(path, report, *, compressed=True, on_published=None):
+def write_report(path, report, *, compressed=True, on_published=None, compression_level=6):
     path = Path(path)
     plain = path.with_suffix('') if path.suffix == '.gz' else path
     target = plain.with_name(plain.name+'.gz') if compressed else plain
     data = json.dumps(report, ensure_ascii=False, separators=(',', ':')).encode('utf8')
-    data = gzip.compress(data, 6, mtime=0) if compressed else data
+    data = gzip.compress(data, compression_level, mtime=0) if compressed else data
     with PUBLICATION_LOCK:
         atomic_bytes(target, data)
         alternate = plain if compressed else plain.with_name(plain.name+'.gz')

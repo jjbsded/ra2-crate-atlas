@@ -1,12 +1,9 @@
 """Advisory crate declarations; never changes the conditional placement model."""
-from realmap_format import ini_integer, yes
+from realmap_format import ini_integer
 
 
 def inspect(map_ini, rules):
     reasons = []
-    declared = map_ini.get('MULTIPLAYERDIALOGSETTINGS', {}).get('CRATES')
-    if declared is not None and not yes(declared):
-        reasons.append('[MultiplayerDialogSettings] Crates='+declared)
     limits = rules.get('CRATERULES', {})
     if 'CRATEMAXIMUM' in limits and ini_integer(limits['CRATEMAXIMUM']) <= 0:
         reasons.append('[CrateRules] CrateMaximum='+limits['CRATEMAXIMUM'])

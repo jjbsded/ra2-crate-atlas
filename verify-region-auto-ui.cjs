@@ -52,7 +52,7 @@ const {chromium,devices}=require('playwright');
   await page.locator('#editRedo').click();await page.waitForTimeout(450);assert.deepEqual((await read()).regions,after.regions);
   await page.locator('#mineralToggle').click();await page.waitForFunction(()=>CrateMapViewer.state.data.metadata.mineralsEnabled===false&&!CrateMapViewer.state.busy,null,{timeout:120000});assert.deepEqual((await read()).regions,after.regions,'Ore switching preserves memberships');
   await page.locator('#regionAutoSettings').evaluate(e=>e.open=false);
-  const download=page.waitForEvent('download');await page.locator('#mapImageExport').click();await(await download).saveAs(path.join(out,name+'-full.jpg'));
+  const download=page.waitForEvent('download');await page.locator('#mapImageExport').click();await(await download).saveAs(path.join(out,name+'-full.webp'));
   await page.reload();await page.waitForFunction(()=>window.CrateMapViewer?.state.data&&!CrateMapViewer.state.busy,null,{timeout:60000});await page.waitForTimeout(500);assert.deepEqual((await read()).regions,after.regions,'Saved regions are restored, not regenerated');
   if(name!=='desktop'){assert.match(await page.title(),/^Toy · /);assert.match(await page.locator('h1').textContent(),/Toy/);assert.deepEqual(apis,[]);}
   // An intentional empty selection stays empty on the next load.

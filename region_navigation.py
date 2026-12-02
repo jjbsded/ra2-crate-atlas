@@ -13,6 +13,7 @@ def build(report, rules):
     from realmap_format import number, yes, ini_integer
     from realmap_parser import LANDS, land_after, is_tree
     flags = bytearray()
+    missing_units = set(report['metadata'].get('missingUnitTypes', ()))
     for c in report['cells']:
         if c.get('terrainError') or not isinstance(c.get('slope'), int) or not 0 <= c['slope'] <= 20:
             flags.append(0)
@@ -46,7 +47,7 @@ def build(report, rules):
                 category = categories.get(kind)
                 # Mobile objects do not split geographical regions, including
                 # units placed by simulation and units on either bridge layer.
-                if category == 'unit':
+                if category == 'unit' or kind in missing_units:
                     continue
                 if category == 'terrain':
                     cfg = rules.get(kind, {})

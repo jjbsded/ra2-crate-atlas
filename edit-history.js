@@ -7,9 +7,9 @@
   const status=()=>({canUndo:!running&&allowed(past.at(-1)),canRedo:!running&&allowed(future.at(-1)),undoLabel:past.at(-1)?.label||'',redoLabel:future.at(-1)?.label||'',busy:running});
   function refresh(){const value=status(),key=JSON.stringify(value);if(key===last)return;last=key;for(const fn of listeners)fn(value);}
   function clear(channel){past=past.filter(e=>e.channel!==channel);future=future.filter(e=>e.channel!==channel);refresh();}
-  function record(channel,label,{initial=false}={}){
+  function record(channel,label,{initial=false,change=null}={}){
    const owner=channels.get(channel);if(!owner)throw Error('Unknown history channel: '+channel);
-   const entry={channel,label};
+   const entry={channel,label,change};
    // An opening partition belongs before any user edits made while it calculated.
    if(initial)past.unshift(entry);
    else{
@@ -26,7 +26,7 @@
    if(!allowed(entry))return false;
    const ticket=epoch;running=true;refresh();
    try{
-    const applied=await channels.get(entry.channel)[redo?'redo':'undo']();
+    const applied=await (entry.change||channels.get(entry.channel))[redo?'redo':'undo']();
     if(ticket!==epoch||applied===false)return false;
     // A new edit invalidates a redo branch while an async editor prepares.
     if(from!==(redo?future:past)||from.at(-1)!==entry)return false;

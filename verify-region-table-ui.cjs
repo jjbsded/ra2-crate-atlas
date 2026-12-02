@@ -37,7 +37,7 @@ const toy=process.env.SIM_EDITION==='toy',english=process.env.UI_LANG==='en',bas
  assert.deepEqual(await header.locator('tr:first-child>th').evaluateAll(nodes=>nodes.slice(0,2).map(e=>e.dataset.column)),['preview','name']);
  assert.match(await p.locator('.region-column-picker>summary').innerText(),english?/Visible columns/:/显示项目/);
  await p.waitForFunction(()=>localStorage.getItem('crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256));
- const creation=await p.evaluate(()=>JSON.parse(localStorage.getItem('crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256)).regions);
+ const creation=await p.evaluate(()=>JSON.parse(localStorage.getItem('crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256)).regions.filter(r=>r.cells.length));
  const orderButton=header.locator('[data-sort-metric="order"]');await orderButton.click();assert.equal(await p.locator('#regionSort').inputValue(),'order');assert.equal(await p.locator('#regionRankSort').inputValue(),'order');
  const rowIds=()=>p.locator('#regionRows>tr').evaluateAll(nodes=>nodes.map(n=>n.dataset.regionId));assert(await p.locator('#regionAscending').isChecked());assert.deepEqual(await rowIds(),creation.map(r=>r.id));
  await orderButton.click();assert(!(await p.locator('#regionAscending').isChecked()));assert.deepEqual(await rowIds(),creation.map(r=>r.id).reverse());await orderButton.click();assert.equal(await p.locator('#regionRows>tr').first().locator('td').count(),14,'No duplicate number column is added');

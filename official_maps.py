@@ -1,5 +1,7 @@
 """Offline official multiplayer catalog. Map bytes are selected by catalog ID."""
 from functools import lru_cache
+import ctypes
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -8,10 +10,23 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT/'official-maps'
-VERSIONS = {'ra2': '原版', 'yr': '尤里'}
+VERSIONS = {'ra2': '原版', 'yr': '尤复'}
 MODES = {'standard': '作战', 'teamgame': '小队联盟', 'navalwar': '海战', 'megawealth': '巨富',
          'duel': '抢地盘', 'meatgrind': '生死斗', 'cooperative': '合作'}
 MODE_ORDER = {mode:index for index,mode in enumerate(MODES)}
+
+
+def simplified(text):
+    if not text or os.name != 'nt':
+        return text
+    function = ctypes.windll.kernel32.LCMapStringEx
+    function.argtypes = [ctypes.c_wchar_p,ctypes.c_uint,ctypes.c_wchar_p,ctypes.c_int,
+                        ctypes.c_wchar_p,ctypes.c_int,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_longlong]
+    function.restype = ctypes.c_int
+    out = ctypes.create_unicode_buffer(len(text)*2+2)
+    if not function('zh-CN',0x02000000,text,-1,out,len(out),None,None,0):
+        raise OSError('无法将官方中文地图名转换为简体')
+    return out.value
 
 
 def menu_versions(entry):

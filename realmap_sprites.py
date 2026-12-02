@@ -1,33 +1,65 @@
 """Decode TMP tile pixels and SHP frames without importing map analysis."""
 import struct
+from itertools import chain
 import runtime_bootstrap
 from PIL import Image
 
 
-def tile_parts(raw, sub, colors):
+def tile_layout(raw, sub):
+    """Locate the diamond and optional extra image without decoding either."""
     offset, = struct.unpack_from('<I', raw, 16+sub*4)
     xx, yy, _, _, _, ex, ey, ew, eh, flags = struct.unpack_from('<10i', raw, offset)
-    tile = Image.new('RGBA', (60, 30))
-    pixels, n = raw[offset+52:offset+952], 0
-    for y in range(30):
-        width = 4*(y+1 if y < 15 else 29-y)
-        for x in range((60-width)//2, (60+width)//2):
-            tile.putpixel((x, y), colors[pixels[n]]+(255 if pixels[n] else 0,)); n += 1
-    result = [(tile, 0, 0)]
+    extra = None
     if flags & 1:
         if not 0 < ew <= 1024 or not 0 < eh <= 1024:
             raise ValueError('TMP 扩展图像尺寸无效')
         pos = offset+952+(900 if flags & 2 else 0)
-        indices = raw[pos:pos+ew*eh]
-        if len(indices) != ew*eh:
+        if pos+ew*eh > len(raw):
             raise ValueError('TMP 扩展图像不完整')
-        im = Image.new('RGBA', (ew, eh)); im.putdata([colors[v]+(255 if v else 0,) for v in indices])
-        result.append((im, ex-xx, ey-yy))
+        extra = ex-xx, ey-yy, ew, eh, pos
+    return offset, extra
+
+
+# Geometry is the same for all TMP subtiles, including the empty final row.
+_TILE_SPANS = tuple((60*y + (60-width)//2, width) for y, width in
+                    enumerate(4*(y+1 if y < 15 else 29-y) for y in range(30)))
+_TILE_OUTSIDE = Image.new('L', (60, 30), 255)
+for start, width in _TILE_SPANS:
+    if width:
+        x, y = start % 60, start // 60
+        _TILE_OUTSIDE.paste(0, (x, y, x+width, y+1))
+
+
+def indexed_rgba(size, indices, colors):
+    image = Image.frombytes('P', size, bytes(indices))
+    image.putpalette(bytes(chain.from_iterable(colors)))
+    image.info['transparency'] = 0
+    return image.convert('RGBA')
+
+
+def tile_parts(raw, sub, colors):
+    offset, extra = tile_layout(raw, sub)
+    pos = offset+52
+    if pos+900 > len(raw):
+        raise ValueError('TMP 地块图像不完整')
+    pixels = bytearray(60*30)
+    for start, width in _TILE_SPANS:
+        pixels[start:start+width] = raw[pos:pos+width]
+        pos += width
+    tile = indexed_rgba((60, 30), pixels, colors)
+    # Outside the diamond even the RGB bytes must be zero for custom palettes.
+    tile.paste((0, 0, 0, 0), mask=_TILE_OUTSIDE)
+    result = [(tile, 0, 0)]
+    if extra:
+        dx, dy, ew, eh, pos = extra
+        result.append((indexed_rgba((ew, eh), raw[pos:pos+ew*eh], colors), dx, dy))
     return result
 
 
 def shp_frame(raw, frame, colors):
     """TS SHP format 0/1/2/3, bounded per-row zero-run decoding."""
+    if not isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw)
     _, width, height, count = struct.unpack_from('<4H', raw)
     # Some custom sprites use long, narrow canvases with large transparent
     # margins. Bound the allocation by area, retaining the original maximum
@@ -44,27 +76,46 @@ def shp_frame(raw, frame, colors):
         raise ValueError('SHP compression invalid')
     if x+w > width or y+h > height:
         raise ValueError('SHP bounds invalid')
-    indices = []
-    for row in range(h):
-        if mode in (2, 3):
+    if mode in (0, 1):
+        indices = raw[pos:pos+w*h]
+        if len(indices) != w*h:
+            raise ValueError('SHP row invalid')
+    else:
+        indices = bytearray(w*h)
+        for row in range(h):
             length, = struct.unpack_from('<H', raw, pos)
             end = pos+length
             pos += 2
-        else:
-            end = pos+w
-        line = []
-        while pos < end:
-            v = raw[pos]; pos += 1
-            if mode == 3 and v == 0:
-                n = raw[pos]; pos += 1
-                line.extend([0]*n)
-            else:
-                line.append(v)
-        # Original SHPs contain zero-run padding past the cropped row width.
-        if len(line) < w or any(line[w:]) or pos != end:
-            raise ValueError('SHP row invalid')
-        indices.extend(line[:w])
-    sprite = Image.new('RGBA', (w, h)); sprite.putdata([colors[v]+(255 if v else 0,) for v in indices])
+            if end < pos or end > len(raw):
+                raise ValueError('SHP row invalid')
+            start = row*w
+            if mode == 2:
+                if end-pos < w or any(raw[pos+w:end]):
+                    raise ValueError('SHP row invalid')
+                indices[start:start+w] = raw[pos:pos+w]
+                pos = end
+                continue
+            # Copy literal spans directly. Zero runs are already zero in the
+            # output and may legitimately pad the row beyond its cropped width.
+            written = 0
+            while pos < end:
+                zero = raw.find(b'\x00', pos, end)
+                stop = end if zero < 0 else zero
+                count = stop-pos
+                if count:
+                    if written+count > w:
+                        raise ValueError('SHP row invalid')
+                    indices[start+written:start+written+count] = raw[pos:stop]
+                    written += count
+                pos = stop
+                if pos < end:
+                    if pos+1 >= end:
+                        raise ValueError('SHP row invalid')
+                    written += raw[pos+1]
+                    pos += 2
+            if written < w:
+                raise ValueError('SHP row invalid')
+    sprite = indexed_rgba((w, h), indices, colors)
     im.paste(sprite, (x, y))
     return im
 
@@ -74,6 +125,11 @@ SHADOW_ALPHA = 128  # WAE ObjectRenderer.DrawShadow: Color(255,255,255,128).
 
 def palette(raw):
     return [tuple((v << 2) | (v >> 4) for v in raw[i:i+3]) for i in range(0, 768, 3)]
+
+
+def scenery_origin(image, y_offset):
+    # The game centers the full SHP canvas at integer pixels before cropping.
+    return -(image.width // 2), y_offset - image.height // 2
 
 
 def sprite_spec(kind, overlay, frame, res, theater):

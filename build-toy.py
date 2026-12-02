@@ -23,12 +23,12 @@ from toy_codec import columns, compact_report, compact_search, dumps, expand_sea
 ROOT = Path(__file__).resolve().parent
 _artwork_lock = None
 _artwork_cache = None
-FRONTEND = '''shipyard-rules.js crate-generation.js finite-retry.js app.js crate-demo.css asset-data.js i18n-en.js i18n.js model.js timing.js scene.js
+FRONTEND = '''cache-debug.js cache-window.js cache-window.css shipyard-rules.js crate-generation.js finite-retry.js app.js crate-demo.css asset-data.js i18n-en.js i18n.js model.js timing.js scene.js
 edit-history.js display-modes.js probability-index.js probability.js probability-display.js map-legend.js threshold-scale.js opening-probability.js opening-probability-worker.js probability-policy.js occupancy-overlay.js region-formation.js region-formation-worker.js formation-rally.js
-minimap.js transfer-origins.js player-starts.js map-artwork.js map-raster-background.js interaction-priority.js raster-refinement.js raster-preview-cache.js transfer-columns.js transfer-overlay.js object-annotations.js map-renderer.js map-image-export.js
+minimap.js transfer-origins.js player-starts.js map-artwork.js map-raster-background.js interaction-priority.js raster-refinement.js raster-preview-cache.js transfer-columns.js transfer-overlay.js object-annotations.js terrain-outline.js map-renderer.js map-image-export.js
 selection-keyboard.js numeric-input.js aside-scrollbar.js map-measurements.js map-coordinates.js map-display-controls.js map-navigation.js right-scroll.js map-cursor.js navigation-controls.js official-map-names.js official-maps-ui.js region-statistics.js region-auto.js region-overlay-cache.js region-label-layout.js region-title-controls.js region-refresh-queue.js region-table-controls.js region-thumbnails.js region-statistics-ui.js buff-reference.js unit-buff.js buff-source.js buff-weight-kernel.js buff-expectation.js buff-kernel-pool.js buff-kernel-worker.js buff-field-cache.js map-label-cache.js buff-expectation-ui.js buff-expectation-worker.js
 map-results.js cell-list-order.js cell-rankings.js cell-ranking-worker.js risk-pagination.js selection-probability.js sea-land-connections.js map-details.js map-exports.js simulation-assets.js simulation-visual.js simulation-bridges.js simulation-model.js simulation-session.js simulation-publication.js simulation-placement.js simulation-ui.js simulation.css map-edit-cache.js local-api.js map-import-version.js realmap-ui.js
-realmap-ui.css page-navigation.css official-maps.css region-statistics.css terrain3d.js terrain3d.css cliff-demo.js cliff-demo.css'''.split()
+realmap-ui.css page-navigation.css official-maps.css region-statistics.css terrain3d-cache.js terrain3d.js terrain3d.css cliff-demo.js cliff-demo.css'''.split()
 
 
 def dump(path, value):
@@ -303,7 +303,7 @@ def page(source, demo=False, cliff=False):
     text = re.sub(r'<title>.*?</title>', '<title>'+title+'</title>', text)
     text = re.sub(r'<script src="language-settings\.js[^\"]*"></script>', '', text)
     text = text.replace('<script src="i18n.js', '<script src="toy-boot.js"></script><script src="i18n.js', 1)
-    text = text.replace('</head>', '<link rel="stylesheet" href="toy.css?v='+hashlib.sha256((ROOT/'toy/toy.css').read_bytes()).hexdigest()[:12]+'"></head>')
+    text = text.replace('</head>', '<script defer src="toy-host.js?v='+hashlib.sha256((ROOT/'toy/toy-host.js').read_bytes()).hexdigest()[:12]+'"></script><link rel="stylesheet" href="toy.css?v='+hashlib.sha256((ROOT/'toy/toy.css').read_bytes()).hexdigest()[:12]+'"></head>')
     text = re.sub(r'<body\b', '<body class="toy"', text, count=1)
     text = re.sub(r'href="/research[^\"]*"', 'href="about.html"', text)
     # Toy names the repository beside local documentation, without an external link.
@@ -314,7 +314,7 @@ def page(source, demo=False, cliff=False):
         text = re.sub(r'<script src="resource-ui\.js[^\"]*"></script>', '', text)
         text = re.sub(r'<script src="local-maps-ui\.js[^\"]*"></script>', '', text)
         text = re.sub(r'<button id="loadLocalMap"[^>]*>.*?</button>', '', text)
-        text = text.replace('<script src="realmap-ui.js', '<script src="terrain-symbols.js"></script><script src="terrain-artwork.js"></script><script src="terrain3d-patch.js"></script><script src="original-artwork.js"></script><script src="terrain-variants.js"></script><script src="original-terrain3d.js"></script><script src="static-codec.js"></script><script src="toy-platform.js"></script><script src="realmap-ui.js', 1)
+        text = text.replace('<script src="realmap-ui.js', '<script src="terrain-symbols.js"></script><script src="terrain-artwork.js"></script><script src="terrain3d-patch.js"></script><script src="original-artwork.js"></script><script src="terrain-variants.js"></script><script src="original-terrain3d.js?v=2"></script><script src="static-codec.js"></script><script src="toy-platform.js"></script><script src="realmap-ui.js', 1)
     else:
         text = text.replace('href="maps.html"', 'href="index.html"')
         if cliff:
@@ -355,7 +355,7 @@ def frontend(output):
         (output/name).unlink(missing_ok=True)
     for name in FRONTEND:
         shutil.copy2(ROOT/name, output/name)
-    for name in ['toy-boot.js', 'toy-platform.js', 'toy-page.js', 'toy.css', 'data-worker.js', 'static-codec.js', 'terrain-symbols.js', 'terrain-artwork.js', 'terrain3d-patch.js', 'original-artwork.js', 'original-terrain3d.js', 'terrain-variants.js', 'about.html']:
+    for name in ['toy-host.js', 'toy-boot.js', 'toy-platform.js', 'toy-page.js', 'toy.css', 'data-worker.js', 'static-codec.js', 'terrain-symbols.js', 'terrain-artwork.js', 'terrain3d-patch.js', 'original-artwork.js', 'original-terrain3d.js', 'terrain-variants.js', 'about.html']:
         shutil.copy2(ROOT/'toy'/name, output/name)
     (output/'lib').mkdir(exist_ok=True)
     for name in ['three-r160.min.js', 'three-LICENSE.txt']:

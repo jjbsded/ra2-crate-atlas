@@ -54,17 +54,18 @@
    cells.push(d);
   }
   const local=new Map(cells.map(c=>[key(c),c]));
-  for(const[x,y,level,kind,w,h,subcell]of data.rendering?.simplified?.objects||[]){
+  for(const [i,[x,y,level,kind,w,h,subcell]] of (data.rendering?.simplified?.objects||[]).entries()){
    const c=local.get(`${x},${y}`);if(!c)continue;
    const decoration=billboard(kind,Math.min(1.8,Math.max(1,(w+h)/3)));
    // Keep the same footprint center and infantry subcell as the 2D symbols;
    // level is already ground/deck-aware in the exported object descriptor.
    const offset=['civilian','soldier'].includes(kind)?[[0,0],[-.2,0],[0,-.2],[0,.2],[.2,0]][subcell]||[0,0]:[0,0];
-   decoration.anchor={u:w/2+offset[0],v:h/2+offset[1],level};c.decorations.push(decoration);
+   const [u,v]=data.rendering.visualObjects?.[i]?.foundationCenter||[w/2,h/2];
+   decoration.object=true;decoration.anchor={u:u+offset[0],v:v+offset[1],level};c.decorations.push(decoration);
   }
   signal?.throwIfAborted();
   return {version:1,simplified:true,center:[selected.x,selected.y],radius,cells,textures,
    metadata:{...meta,predictionEnabled:enabled,relationsEnabled:true,missing:[],uniqueTiles:Object.keys(textures).length}};
  }
- const api={patch};root.CrateToyTerrain3D=api;if(typeof module!=='undefined')module.exports=api;
+ const api={patch,index};root.CrateToyTerrain3D=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

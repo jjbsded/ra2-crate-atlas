@@ -4,6 +4,7 @@ The dependency envelope is the OLD search's stopping square, not a fixed 3x3
 neighborhood. This includes cells rejected during the search and preserves
 duplicate r=0 entries, order, primary filtering and the 24-candidate cap.
 """
+from cache_diagnostics import EntryLRU
 from collections import Counter, OrderedDict, defaultdict
 from contextlib import contextmanager, closing
 from functools import lru_cache
@@ -22,7 +23,7 @@ from runtime_bootstrap import ROOT
 
 SCHEMA = 3
 _local = threading.local()
-_memory = OrderedDict()
+_memory = EntryLRU('service.incremental', 4)
 _lock = threading.RLock()
 
 
@@ -104,9 +105,9 @@ class Store:
     def __init__(self, maximum, grid, statuses, records, radii=None):
         # Parsing reads force_requested() without opening a probability store.
         # Keep numerical dependencies out of that lightweight path.
-        global np, evaluate_aggregates, terminal_signature, IDS
+        global np, evaluate_aggregates, terminal_signature, distribution_result, distribution_cells
         import numpy as np
-        from realmap_exact import evaluate_aggregates, terminal_signature, IDS
+        from realmap_exact import evaluate_aggregates, terminal_signature, distribution_result, distribution_cells
         self.maximum = maximum
         origin_indices=np.arange(maximum**2)
         self.origin_x,self.origin_y=origin_indices%maximum+1,origin_indices//maximum+1
@@ -285,17 +286,13 @@ class Store:
             if after is not None:
                 value = distributions.get(after) or created.get(after)
                 if value is None:
-                    numerator = sum(count*values[pair] for pair, count in after)
-                    value = created[after] = (numerator, dict(probability=numerator/denominator,
-                        multiplier=numerator*self.maximum**2/denominator,
-                        terms=[[IDS[pair], count] for pair, count in after],
-                        oneAttemptProbability=sum(count/pair[0] for pair, count in after)/self.maximum**2))
+                    value = created[after] = distribution_result(after, values, self.maximum**2, denominator)
                 difference += value[0]
             pending.append((key, before, after))
         if difference:
             return None
         distributions.update(created)
-        used, cells = cache['usedDistributions'], cache['cellResults']
+        used = cache['usedDistributions']
         for key, before, after in pending:
             if before is not None:
                 used[before] -= 1
@@ -303,13 +300,11 @@ class Store:
                     del used[before]
             if after is None:
                 signatures.pop(key, None)
-                cells.pop(key, None)
             else:
                 if not used[after]:
                     heapq.heappush(self.maximum_heap, (-distributions[after][0], after))
                 used[after] += 1
                 signatures[key] = after
-                cells[key] = dict(distributions[after][1])
         if len(self.maximum_heap) > 2*len(used)+64:
             self.maximum_heap = [(-distributions[s][0], s) for s in used]
             heapq.heapify(self.maximum_heap)
@@ -317,10 +312,10 @@ class Store:
             heapq.heappop(self.maximum_heap)
         maximum = -self.maximum_heap[0][0] if self.maximum_heap else 0
         counts = sorted(n for n, count in self.counts.items() if n and count)
-        selected = dict(cells) if result_keys is None else {key:cells[key] for key in result_keys if key in cells}
+        selected = distribution_cells(signatures, distributions, result_keys)
         result = dict(self.aggregate_summary, exact=dict(self.aggregate_summary['exact']), cells=selected,
                       period=math.lcm(*counts), candidateCounts=counts, noCandidateOrigins=self.counts[0],
-                      positiveCellCount=len(cells), sharedDistributionCount=len(used),
+                      positiveCellCount=len(signatures), sharedDistributionCount=len(used),
                       maxMultiplier=distributions[self.maximum_heap[0][1]][1]['multiplier'] if self.maximum_heap else 0)
         cache.update(coefficientsReused=True, evaluatedDestinations=len(self.dirty), maximumNumerator=maximum,
                      aggregateMode='delta', evaluatedDistributions=len(pending))
@@ -331,14 +326,12 @@ class Store:
         result = self.local_aggregates(result_keys)
         if result is None:
             result = evaluate_aggregates(self.terms, self.ghost, self.counts, self.maximum**2,
-                self.counts[0], progress=progress, cache=self.kernel, dirty=self.dirty, terminal=self.terminal)
+                self.counts[0], progress=progress, cache=self.kernel, dirty=self.dirty, terminal=self.terminal, result_keys=result_keys)
             distributions, used = self.kernel['distributions'], self.kernel['usedDistributions']
             self.maximum_heap = [(-distributions[s][0], s) for s in used]
             heapq.heapify(self.maximum_heap)
             self.kernel.update(maximumNumerator=-self.maximum_heap[0][0] if self.maximum_heap else 0,
                                aggregateMode='full-summary', evaluatedDistributions=len(used))
-            if result_keys is not None:
-                result['cells'] = {key:result['cells'][key] for key in result_keys if key in result['cells']}
         else:
             progress('正在计算生成概率', 64)
         self.aggregate_summary = {k:v for k,v in result.items() if k != 'cells'}
@@ -471,6 +464,7 @@ def cached(grid, statuses, maximum, folder, meta, full_search, progress, *, kind
 def trim_snapshots(directory, budget=128*1024*1024, *, drop_obsolete=False):
     """Keep the most recently used exact snapshots that fit the byte budget."""
     import re
+    from cache_diagnostics import evict
     sizes = []
     if not directory.is_dir() or directory.is_symlink() or getattr(directory.lstat(), 'st_file_attributes', 0) & 0x400:
         return
@@ -484,7 +478,9 @@ def trim_snapshots(directory, budget=128*1024*1024, *, drop_obsolete=False):
                 with closing(sqlite3.connect(file.resolve().as_uri()+'?mode=ro', uri=True, timeout=0)) as db:
                     row = db.execute('SELECT identity FROM state LIMIT 1').fetchone()
                 if row and json.loads(row[0])[:2] != [SCHEMA, model_stamp()]:
+                    size = file.stat().st_size
                     file.unlink()
+                    evict("disk.snapshots", size)
                     continue
             info = file.stat()
             last_used = info.st_mtime_ns
@@ -502,7 +498,8 @@ def trim_snapshots(directory, budget=128*1024*1024, *, drop_obsolete=False):
             used += size
         else:
             try:
-                file.unlink(missing_ok=True)
+                file.unlink()
+                evict("disk.snapshots", size)
             except OSError:
                 pass
     for marker in directory.glob('*.used'):

@@ -38,7 +38,8 @@
   // explicit renames are marked so even a custom default-looking name survives.
   return !region.customName&&['区域 '+n,`Region ${n}`].includes(region.name)?_t`区域 ${n}`:region.name;
  }
- const defaults=()=>({version:1,defaultRegionCount:12,selectionBoundsVersion:1,autoOptionsVersion:2,transparency:80,overlap:false,showTotals:true,autoHandled:false,autoOptions:A.options(),appliedTeams:{},active:'r1',next:13,regions:colors.map((color,i)=>({id:`r${i+1}`,name:_t`区域 ${i+1}`,color,cells:new Set()}))});
+ const defaultTransparency=85;
+ const defaults=()=>({version:1,defaultRegionCount:12,selectionBoundsVersion:1,autoOptionsVersion:2,transparency:defaultTransparency,overlap:false,showTotals:true,autoHandled:false,autoOptions:A.options(),appliedTeams:{},active:'r1',next:13,regions:colors.map((color,i)=>({id:`r${i+1}`,name:_t`区域 ${i+1}`,color,cells:new Set()}))});
  function toJSON(doc){return {...doc,regions:doc.regions.map(r=>({...r,cells:[...r.cells].sort((a,b)=>a-b)}))};}
  function encode(doc){return JSON.stringify(toJSON(doc));}
  function decode(raw,valid,info){return fromJSON(JSON.parse(raw),valid,info);}
@@ -65,7 +66,7 @@
   });
   const largest=Math.max(...regions.map(r=>Number(r.id.slice(1))));
   const next=Number.isInteger(data.next)&&data.next>0&&data.next<=9999999?data.next:1;
-  const doc={version:1,defaultRegionCount:12,selectionBoundsVersion:1,autoOptionsVersion:2,transparency:Number.isFinite(data.transparency)?Math.max(0,Math.min(100,data.transparency)):80,overlap:data.overlap===true,showTotals:data.showTotals!==false,autoHandled:data.autoHandled===true,autoOptions,appliedTeams:A.teams(data.appliedTeams),active:data.active===EMPTY||ids.has(data.active)?data.active:regions[0].id,
+  const doc={version:1,defaultRegionCount:12,selectionBoundsVersion:1,autoOptionsVersion:2,transparency:Number.isFinite(data.transparency)?Math.max(0,Math.min(100,data.transparency)):defaultTransparency,overlap:data.overlap===true,showTotals:data.showTotals!==false,autoHandled:data.autoHandled===true,autoOptions,appliedTeams:A.teams(data.appliedTeams),active:data.active===EMPTY||ids.has(data.active)?data.active:regions[0].id,
    next:largest>=9999999?next:Math.max(largest+1,next),regions};
   // One-time migration: preserve customized names/colors/cells. Later manual
   // deletion is respected, even when fewer than twelve regions remain.

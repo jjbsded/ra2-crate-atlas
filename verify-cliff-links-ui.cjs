@@ -40,7 +40,7 @@ const out='output/cliff-links-qa';fs.mkdirSync(out,{recursive:true});
   await page.locator('#cliffRelationTuningenabled').uncheck();assert.equal(await line.count(),0);await page.locator('#cliffRelationTuningenabled').check();
   await page.locator('#cliffRough').click();await settle();assert.equal(await line.count(),1);await page.locator('#cliffHigh').click();await settle();assert.equal(await line.count(),6);
   await page.locator('#terrain3dMarkers').uncheck();assert.equal(await line.count(),0);await page.locator('#terrain3dMarkers').check();
-  await panel.locator('.region-title-tuning-footer button').click();
+  await panel.locator('.region-title-tuning-footer button').click();await panel.locator('dialog.tuning-reset-dialog[open] button').last().click();
   await page.locator('#cliffReload').click();await page.waitForFunction(()=>document.getElementById('terrain3dLoading').hidden);
   await settle();assert.equal(await page.locator('.terrain3d-relations').count(),1);assert.equal(await page.locator('.terrain3d-relations g[data-relation]').count(),6);assert(await hiddenLine.count()>0);
   await page.screenshot({path:out+'/'+(toy?'toy':'full')+(english?'-en':'-zh')+'.png'});

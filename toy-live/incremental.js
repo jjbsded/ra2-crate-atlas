@@ -4,6 +4,7 @@
 (function(root){
  'use strict';
  const S=root.CrateLiveSolver||(typeof require==='function'?require('./solver.js'):null),BLOCK=512,memory=new Map();
+ globalThis.CrateCacheDebug?.track('toy.snapshots',memory,4);
  const add=(map,key,amount)=>{const n=(map.get(key)||0)+amount;if(n)map.set(key,n);else map.delete(key);};
  const checksum=(...arrays)=>{let h=2166136261;for(const array of arrays)for(const b of new Uint8Array(array.buffer,array.byteOffset,array.byteLength))h=Math.imul(h^b,16777619);return h>>>0;};
  function searchOne(grid,x,y,maximum){const picked=[],movement=grid[y*512+x]&8?2:1;let primary=0,r=0;
@@ -51,7 +52,7 @@
   const seen=new Set();for(const block of blocks){const start=block.index*BLOCK,size=Math.min(BLOCK,N-start);if(!Number.isInteger(block.index)||start<0||size<=0||seen.has(block.index)||block.counts.length!==size||block.radii.length!==size||block.picks.length!==size*24||block.checksum!==checksum(block.counts,block.radii,block.picks))throw Error('Invalid probability cache block');seen.add(block.index);snapshot.counts.set(block.counts,start);snapshot.radii.set(block.radii,start);snapshot.picks.set(block.picks,start*24);}
   const value=new Store(header.maximum,header.grid,header.statuses,null,snapshot);value.revision=header.revision;return value;
  }
- async function save(db,key,value,changedRows){if(!db)return false;const revision=crypto.randomUUID(),tx=db.transaction(['states','blocks'],'readwrite'),done=complete(tx),states=tx.objectStore('states'),blocks=tx.objectStore('blocks');
+ async function save(db,key,value,changedRows){if(!db)return false;let evicted=0;const revision=crypto.randomUUID(),tx=db.transaction(['states','blocks'],'readwrite'),done=complete(tx),states=tx.objectStore('states'),blocks=tx.objectStore('blocks');
   // Re-read revision inside this transaction: another tab may have written a
   // different layout. In that case write every block, not an incompatible delta.
   const r=states.get(key);r.onsuccess=()=>{const all=!r.result||r.result.revision!==value.revision||!changedRows,indices=all?Array.from({length:Math.ceil(value.counts.length/BLOCK)},(_,i)=>i):[...new Set(changedRows.map(i=>Math.floor(i/BLOCK)))];
@@ -60,9 +61,13 @@
    states.put({key,revision,maximum:value.maximum,grid:value.grid,statuses:value.statuses,used:Date.now(),checksum:checksum(value.grid,value.statuses)});
    const count=states.count();count.onsuccess=()=>{
     if(count.result<=4)return;
-    const list=states.getAll();list.onsuccess=()=>{for(const old of list.result.sort((a,b)=>b.used-a.used).slice(4)){states.delete(old.key);blocks.delete(IDBKeyRange.bound(old.key+':',old.key+':\uffff'));}};
+    const list=states.getAll();list.onsuccess=()=>{for(const old of list.result.sort((a,b)=>b.used-a.used).slice(4)){evicted++;states.delete(old.key);blocks.delete(IDBKeyRange.bound(old.key+':',old.key+':\uffff'));}};
    };
-  };await done;value.revision=revision;return true;
+  };
+  await done;
+  if(evicted&&typeof WorkerGlobalScope!=='undefined'&&root instanceof WorkerGlobalScope)root.postMessage({crateStorageEviction:evicted});
+  else if(evicted)root.CrateCacheDebug?.evict('storage.idb',null,evicted);
+  value.revision=revision;return true;
  }
  async function cached(key,grid,cells,maximum,progress,{force=false,kind='current'}={}){
   const started=performance.now();key=JSON.stringify([S.MODEL,root.location?.href||'test',key,kind]);let value=force?null:memory.get(key),source=value?'memory':'built',db=null;
@@ -74,7 +79,7 @@
    else{value=new Store(maximum,grid,statuses,S.search(grid,maximum,progress));stats={changedInputCells:0,searchedOrigins:maximum**2,changedSearchRecords:maximum**2,touchedDestinations:value.terms.size,totalOrigins:maximum**2};}
    const dirty=value.dirty&&[...value.dirty],calculated=kind==='current'?value.calculate(progress):null;value.token={};let persisted=false;
    try{persisted=await save(db,key,value,changedRows);}catch{/* Quota/private mode cannot disable editing. */}
-   memory.delete(key);memory.set(key,value);while(memory.size>4)memory.delete(memory.keys().next().value);
+   memory.delete(key);memory.set(key,value);while(memory.size>4){globalThis.CrateCacheDebug?.evict('toy.snapshots');memory.delete(memory.keys().next().value);}
    Object.assign(stats,{source:force?'forced-full':source,persisted,coefficientsReused:!!value.kernel.coefficientsReused,evaluatedDestinations:value.kernel.evaluatedDestinations||0,seconds:(performance.now()-started)/1000});
    return{binary:value.export(),calculated,stats,previousToken,token:value.token,changedDestinations:value.kernel.coefficientsReused?dirty:null};
   }catch(error){memory.delete(key);throw error;}finally{db?.close();}

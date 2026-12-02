@@ -1,17 +1,11 @@
-"""Ship official multiplayer sources and their verified visual scene, without probability tables."""
+"""Ship official multiplayer source maps and picker previews for browser-local rendering."""
+import base64
 import gzip
 import hashlib
 import json
-from pathlib import Path
 
-from official_maps import select
-
-
-VISUAL_COLUMNS = ('surface', 'visibleSurface', 'surfaceVisibility', 'labelOffset', 'cameraCoverage', 'visibleBand')
-
-
-def read_gzip(path):
-    return json.loads(gzip.decompress(path.read_bytes()))
+from official_maps import menu_label, select
+from local_map_preview import picker_preview
 
 
 def compressed(directory, prefix, suffix, raw):
@@ -22,57 +16,39 @@ def compressed(directory, prefix, suffix, raw):
     return path
 
 
-def install(site, source):
+def install(site):
     catalog_file = site / 'catalog.json'
     catalog = json.loads(catalog_file.read_bytes())
     folder = site / 'live/official'
     folder.mkdir(exist_ok=True)
-    scenes = {}
+    previews = site/'live/previews'
+    previews.mkdir(exist_ok=True)
+    used_inputs, used_previews = set(), set()
     for entry in catalog['maps']:
+        entry['label'] = menu_label(entry)
         for version, variant in entry['variants'].items():
             raw, _, _ = select(entry['id'], version)
+            info = picker_preview(raw,version,'multiplayer',variant.get('players',entry['players']),image_format='WEBP')
+            encoded = info.pop('image',None)
+            if encoded:
+                image = base64.b64decode(encoded.split(',',1)[1])
+                preview_file = previews/(hashlib.sha256(image).hexdigest()[:24]+'.webp')
+                if not preview_file.exists(): preview_file.write_bytes(image)
+                used_previews.add(preview_file)
+                info['image'] = preview_file.relative_to(site).as_posix()
+            variant['preview'] = info
             path = compressed(folder, '', '.map.gz', raw)
+            used_inputs.add(path)
             variant['inputSha256'] = path.name.split('.')[0]
-            if variant.get('liveFrom'):
-                # A compatible map can have different artwork under the other engine.
-                continue
-            if variant.get('scenes') and all(item.get('rendering') and (site / item['file']).is_file() for item in variant['scenes'].values()):
-                continue
-            former = variant.get('scenes', {})
-            variant['scenes'] = {}
-            for layout, route in variant['reports'].items():
-                if route not in scenes:
-                    previous = site/former[layout]['file'] if layout in former else None
-                    if previous and previous.is_file():
-                        payload = read_gzip(previous)
-                        render = payload.pop('rendering')
-                    else:
-                        report_file = site / route
-                        if not report_file.is_file():
-                            report_file = source / route
-                        report = read_gzip(report_file)
-                        meta = report['metadata']
-                        if (meta['sourceSha256'], meta['version']) != (variant['inputSha256'], version):
-                            raise ValueError(f'Official art/source mismatch: {route}')
-                        transport = report['_static']
-                        table = read_gzip(report_file.parent / transport['base'])
-                        columns = {**table['columns'], **transport['columns']}
-                        render = report['rendering'].copy()
-                        original = render['original'].copy()
-                        art = (report_file.parent / original['index']).resolve()
-                        dest = site / 'art' / art.name
-                        if not dest.is_file():
-                            raise ValueError(f'Missing official drawing instructions: {dest}')
-                        original['index'] = '../../../art/' + art.name
-                        render['original'] = original
-                        payload = dict(count=table['count'], columns={k: columns[k] for k in VISUAL_COLUMNS if columns.get(k)})
-                    data = json.dumps(payload, separators=(',', ':'), ensure_ascii=False).encode()
-                    file = compressed(site / 'art', 'map-visual-', '.json.gz', data)
-                    scenes[route] = dict(file=file.relative_to(site).as_posix(), rendering=render)
-                variant['scenes'][layout] = scenes[route]
-    used = {item['file'] for entry in catalog['maps'] for variant in entry['variants'].values() for item in variant.get('scenes', {}).values()}
-    for file in (site/'art').glob('map-visual-*.json.gz'):
-        if file.relative_to(site).as_posix() not in used:
+            variant.pop('scenes', None)
+    for files, used in ((folder.glob('*.map.gz'), used_inputs), (previews.glob('*.webp'), used_previews)):
+        for file in files:
+            if file not in used:
+                file.unlink()
+    # Older builds stored cell visibility columns and atlas draw sequences per map.
+    # Shared atlas pages and map-picker previews are still consumed by the live renderer.
+    for pattern in ('map-visual-*.json.gz', 'map-art-*.bin.gz', 'map-art-*.json.gz'):
+        for file in (site/'art').glob(pattern):
             file.unlink()
     catalog['liveOfficial'] = 1
     catalog['precomputed'] = False

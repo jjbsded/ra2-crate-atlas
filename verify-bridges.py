@@ -32,7 +32,13 @@ with zipfile.ZipFile(ROOT/'official-maps/maps.zip') as archive:
                 patch=build_patch(report,lookup,folder/'result.json',chosen['x'],chosen['y'],4)
                 assert patch['metadata']['bridgeNote']
                 decks=[(c,d) for c in patch['cells'] for d in c['decorations'] if d.get('bridge')=='high']
-                assert decks and all(d['flat'] and d['level']==c['bridge']['deckLevel'] for c,d in decks)
+                assert decks and any(elevated(c) for c, _ in decks)
+                for c, d in decks:
+                    # Rail pixels spill beyond the movement footprint, at their source's height.
+                    assert d['flat'] and all(
+                        d['level'] == lookup[src['x'], src['y']]['level'] + 4 for src in d['sources'])
+                    if elevated(c):
+                        assert d['level'] == c['bridge']['deckLevel']
             print('PASS',version,name,expected,flush=True)
     for name in ('xkaliforn.map','austintx.map','xmp30s6.map','xeb1.map'):
         folder=out/('yr-'+name.removesuffix('.map'))

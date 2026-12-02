@@ -12,7 +12,7 @@ import subprocess
 import re
 import tempfile
 import runtime_bootstrap
-from realmap_resources import resources, THEATERS
+from realmap_resources import resources, THEATERS, THEATERS_BY_VERSION
 from realmap_parser import TRANSLATION
 import toy_live_materials
 import toy_live_objects
@@ -58,11 +58,7 @@ def stock(output):
 
 
 def refresh_catalog(out, baseline=None):
-    """Reuse baked scenes by verified equivalence, with live YR compatibility.
-
-    New engine availability is not permission to relabel an old engine report.
-    Missing engine variants are analyzed by the existing Toy worker on demand.
-    """
+    """Refresh menu entries while retaining old deep links."""
     from official_maps import catalog
     path=out/'catalog.json'
     if not path.exists():return False
@@ -82,16 +78,16 @@ def refresh_catalog(out, baseline=None):
             if old is not None:
                 variants[version]={k:v for k,v in source.items() if k not in ('path','archive','sha256','crateFingerprint')}
                 variants[version].update(file=old['file'],reports=old['reports'])
-                if old.get('scenes') and old.get('inputSha256')==source['sha256']:
-                    variants[version].update(scenes=old['scenes'],inputSha256=old['inputSha256'])
                 if old.get('liveFrom'):
                     variants[version]['liveFrom']=old['liveFrom']
         for version,source in entry['variants'].items():
             if version in variants:continue
             donor=next((v for v in variants if entry['variants'][v]['crateFingerprint']==source['crateFingerprint']),None)
-            if donor is None:raise ValueError('Toy scene needs a new bake: '+entry['label']+' / '+version)
             variants[version]={k:v for k,v in source.items() if k not in ('path','archive','sha256','crateFingerprint')}
-            variants[version].update(reports=variants[donor]['reports'],liveFrom=donor)
+            if donor is not None:
+                variants[version].update(reports=variants[donor]['reports'],liveFrom=donor)
+            else:
+                variants[version]['reports']={layout:f"data/{entry['id']}-{version}/{layout}/result.json.gz" for layout in ('ore','clear')}
         entries.append({**entry,'variants':variants})
     initial=next((e['id'] for e in entries if previous.get('default')==e['id'] or previous.get('default') in e.get('aliases',[])),entries[0]['id'])
     data={**previous,'maps':entries,'default':initial,'comparison':official['comparison'],
@@ -120,6 +116,23 @@ def refresh_catalog(out, baseline=None):
     return True
 
 
+def palette_emissive_colors():
+    from realmap_sprites import palette
+    result = {}
+    for version, climates in THEATERS_BY_VERSION.items():
+        res = resources(version)
+        for climate in sorted(climates):
+            theater = res.theater(climate)
+            tables = {}
+            for key, default in [('overlay', theater['stem']+'.pal'), ('iso','iso'+theater['ext']+'.pal'), ('unit','unit'+theater['ext']+'.pal')]:
+                colors = palette(res.get(['cachemd.mix', 'cache.mix'], theater['palettes'].get(key, default)))
+                # An RGB atlas can identify only unambiguous emissive entries.
+                emissive = set(colors[240:255]) - set(colors[1:240]) - {colors[255]}
+                tables[key] = sorted((r<<16)|(g<<8)|b for r,g,b in emissive)
+            result[version+'/'+climate] = tables
+    return result
+
+
 def data_revision(out):
     # Directory regrouping/renaming changes selection and report metadata even
     # when every baked probability and atlas byte can be reused unchanged.
@@ -136,21 +149,25 @@ def frontend(source, out, campaign_source=None):
     refresh_catalog(out, source)
     from toy_live_official import install as install_official
     from toy_campaign_materials import build as install_campaign
-    install_official(out, source)
-    install_campaign(out/'live', campaign_source or ROOT.parent.parent/'Extracted-RA2-MIX-Maps/Maps')
-    for name in ('original-terrain3d.js', 'terrain3d-patch.js', 'toy.css'):
-        shutil.copy2(ROOT/'toy'/name, out/name)
+    install_official(out)
     directory = out/'live'
     from toy_live_tank_ramps import install
     install(directory/'objects')
+    from toy_voxel_models import build as install_voxels
+    install_voxels(directory/'objects')
+    install_campaign(directory, campaign_source or ROOT.parent.parent/'Extracted-RA2-MIX-Maps/Maps')
+    from toy_scenery_shadows import build as install_scenery_shadows
+    install_scenery_shadows(directory)
+    for name in ('original-terrain3d.js', 'terrain-artwork.js', 'terrain3d-patch.js', 'toy.css', 'toy-host.js'):
+        shutil.copy2(ROOT/'toy'/name, out/name)
     for path in (ROOT/'toy-live').iterdir():
         if path.is_file():shutil.copy2(path,directory/path.name)
-    (out/'about.html').write_text((directory/'guide.html').read_text('utf8').replace('href="../','href="'),'utf8')
+    (out/'about.html').write_text((directory/'guide.html').read_text('utf8').replace('href="../','href="').replace('src="../','src="'),'utf8')
     # Adapt the shared full-edition UI for browser-local Toy analysis.
     html=builder.page(ROOT/'maps.html')
     html=html.replace('树木与可摧毁建筑按清除后通过；岩石、矿石钻井、单位及其他阻挡物保留。',
                       '忽略载具、步兵和飞行器的占用；树木与可摧毁建筑按清除后通过，岩石、矿石钻井及其他阻挡物保留。')
-    html=html.replace('<script src="realmap-ui.js', '<script src="live/mixed-painter.js"></script><script src="live/raster.js"></script><script src="live/components.js"></script><script src="live/objects.js"></script><script src="live/artwork.js"></script><script src="live/report-transfer.js"></script><script src="live/platform.js"></script><script src="realmap-ui.js',1)
+    html=html.replace('<script src="realmap-ui.js', '<script src="live/ground-surfaces.js"></script><script src="live/mixed-painter.js"></script><script src="live/raster.js"></script><script src="live/components.js"></script><script src="live/objects.js"></script><script src="live/artwork.js"></script><script src="live/report-transfer.js"></script><script src="live/platform.js"></script><script src="realmap-ui.js',1)
     html=html.replace('</body>','<script src="live/page.js"></script></body>')
     (out/'maps.html').write_text(html,'utf8')
     ui=(ROOT/'realmap-ui.js').read_text('utf8')
@@ -187,19 +204,19 @@ def frontend(source, out, campaign_source=None):
     prune(out, 'toy')
     # The shared material lookup compresses substantially better with a longer
     # Deflate search. Keep standard gzip so every existing browser can read it.
-    materials=directory/'materials.json.gz'
     sevenzip=shutil.which('7z') or Path(os.environ.get('ProgramFiles',''))/'7-Zip/7z.exe'
     if Path(sevenzip).is_file():
-        previous=materials.read_bytes()
-        raw=gzip.decompress(previous)
-        packed=subprocess.run([sevenzip,'a','-an','-tgzip','-mx=9','-mfb=258','-mpass=6','-si','-so'],
+        for materials in (directory/'materials.json.gz', directory/'objects/voxel-models.json.gz'):
+            previous=materials.read_bytes()
+            raw=gzip.decompress(previous)
+            packed=subprocess.run([sevenzip,'a','-an','-tgzip','-mx=9','-mfb=258','-mpass=6','-si','-so'],
                               input=raw,stdout=subprocess.PIPE,check=True).stdout
-        if len(packed)<len(previous):
-            if gzip.decompress(packed)!=raw:raise ValueError('Shared material index failed gzip verification')
-            materials.write_bytes(packed)
+            if len(packed)<len(previous):
+                if gzip.decompress(packed)!=raw:raise ValueError('Shared material index failed gzip verification')
+                materials.write_bytes(packed)
     boot=(source/'toy-boot.js').read_text('utf8')
     revision=data_revision(out)
-    boot+='\nObject.assign(CrateWebConfig,'+json.dumps(dict(workerVersion=version(out/'data-worker.js'),catalogVersion=revision,liveVersion=revision))+');\n'
+    boot+='\nObject.assign(CrateWebConfig,'+json.dumps(dict(theatersByVersion=THEATERS_BY_VERSION,workerVersion=version(out/'data-worker.js'),catalogVersion=revision,liveVersion=revision,paletteEmissive=palette_emissive_colors()))+');\n'
     (out/'toy-boot.js').write_text(boot,'utf8')
     def asset_version(match):
         path=out/match[2]

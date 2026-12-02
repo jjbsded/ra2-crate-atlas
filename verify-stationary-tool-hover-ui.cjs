@@ -84,8 +84,8 @@ const assert=require('node:assert/strict'),{chromium}=require('playwright');
   await page.mouse.up({button:'right'});await quiet();await regionCheck('region after right pan release');
   await page.evaluate(()=>window.scrollBy(0,32));await settle();await regionCheck('page scroll');
   await page.setViewportSize({width:1600,height:1050});await settle();await regionCheck('viewport resize');
-  await page.evaluate(()=>document.getElementById('regionColorOverlay').click());await settle();
-  assert(!await visible(),'layer switched off');await page.evaluate(()=>document.getElementById('regionColorOverlay').click());
+  await page.evaluate(()=>document.getElementById('regionColorOverlay').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})));await settle();
+  assert(!await visible(),'layer switched off');await page.evaluate(()=>document.getElementById('regionColorOverlay').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})));
   await settle();await regionCheck('layer switched on again');
 
   const clickWithoutMoving=id=>page.locator('#'+id).evaluate(el=>el.click());

@@ -1,4 +1,4 @@
-"""Fill missing wall/fence frames and verified urban trees in shared materials.
+"""Fill missing wall/fence frames, ore previews and urban trees in shared materials.
 
 Official maps do not exercise every four-way connection or damage stage.
 This supplement decodes the original SHPs instead of inventing junction art.
@@ -54,6 +54,7 @@ def build(directory):
     for version in ('ra2','yr'):
         res = resources(version)
         walls = [k.upper() for k in res.rules['OVERLAYTYPES'].values() if yes(res.rules.get(k.upper(),{}).get('WALL','no'))]
+        ores = {k.upper() for k in res.rules['OVERLAYTYPES'].values() if yes(res.rules.get(k.upper(),{}).get('TIBERIUM','no'))}
         for climate in THEATERS:
             if version == 'ra2' and climate not in ('TEMPERATE','SNOW','URBAN'):
                 continue
@@ -63,18 +64,27 @@ def build(directory):
             sprites = payload['scopes'][scope]['sprites']; theater = res.theater(climate); theater['effectiveRules'] = res.rules
             inventory[scope] = {}
             kinds = [(kind, True) for kind in walls]
+            kinds.extend((kind, True) for kind in sorted(ores))
             if climate == 'URBAN':
                 kinds += [(f'TREE{n}', False) for n in range(29, 36) if f'TREE{n}' in res.rules]
+            seen_keys = set(sprites)
             for kind, overlay in kinds:
                 cfg = res.rules[kind]; art = res.art.get(cfg.get('IMAGE',kind).upper(),{})
-                raw, colors, dy, _ = sprite_spec(kind, overlay, 0, res, theater)
-                frames = visible_frames(raw, cfg, art) if overlay else range(1)
-                inventory[scope][kind] = len(frames)
                 signature = [cfg.get(k,kind if k=='IMAGE' else '').upper() for k in SPRITE]
+                def frame_key(frame):
+                    return json.dumps([int(overlay),signature[0],frame,signature,''],separators=(',',':'))
+                # The placement picker requests the mature ore frame. Several
+                # registered overlay IDs can refer to the same original SHP.
+                if kind in ores and frame_key(11) in seen_keys:
+                    continue
+                raw, colors, dy, _ = sprite_spec(kind, overlay, 0, res, theater)
+                frames = (11,) if kind in ores else visible_frames(raw, cfg, art) if overlay else range(1)
+                inventory[scope][kind] = len(frames)
                 for frame in frames:
-                    key = json.dumps([int(overlay),signature[0],frame,signature,''],separators=(',',':'))
-                    if key in sprites:
+                    key = frame_key(frame)
+                    if key in seen_keys:
                         continue
+                    seen_keys.add(key)
                     im = shp_frame(raw,frame,colors); box = im.getbbox()
                     if box is None:
                         recipes.append((scope,key,None)); continue

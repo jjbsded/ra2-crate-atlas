@@ -15,7 +15,7 @@ const toy=process.env.SIM_EDITION==='toy',base=process.env.SIM_BASE||'http://127
  await p.locator('#regionTitleInsetWidth').fill('-1');assert.equal(await p.locator('#regionTitleInsetWidth').inputValue(),'-1');assert.equal(await p.evaluate(()=>numericQA.settings.insetWidth),1.5);await p.locator('#regionTitleInsetWidth').blur();assert.equal(await p.locator('#regionTitleInsetWidth').inputValue(),'150');
  await p.locator('#regionTitleSizeTime').fill('20000.5');assert.equal(await p.evaluate(()=>numericQA.settings.sizeTime),20000.5);assert.equal(await p.locator('#regionTitleSizeTime').inputValue(),'20000.5');
  await p.locator('#regionTitleEdgeBand').fill('125.5');assert.equal(await p.evaluate(()=>numericQA.settings.edgeBand),1.255);assert.equal(await p.locator('#regionTitleEdgeBand').inputValue(),'125.5');
- await p.locator('#regionTitleMotionReset').click();
+ await p.locator('#regionTitleMotionReset').click();await p.locator('dialog.tuning-reset-dialog[open] button').last().click();
  assert.equal(await p.locator('#regionTitleSizeTime').inputValue(),'120');
  await p.evaluate(()=>{window.numericInitialData=CrateMapViewer.state.data;CrateMapViewer.paletteTuning.element.hidden=false;CrateMapViewer.displayTuning.element.hidden=false;});
  for(const[key,value]of [['labelMinRatio','200'],['labelStrokeRatio','250'],['opacityMax','150'],['baselineFactor','200'],['labelMix','150']]){const e=p.locator('#paletteTuning'+key);assert.equal(await e.getAttribute('max'),null);await e.fill(value);assert.equal(await e.inputValue(),value);}

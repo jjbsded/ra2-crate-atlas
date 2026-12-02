@@ -46,14 +46,14 @@ const toy=process.env.SIM_EDITION==='toy',edition=toy?'toy':'full',base=process.
    s.cells.get(f.key).overlay=test.overlay?types.indexOf(test.overlay):255;
    document.activeElement?.blur();
   },test);
-  await p.keyboard.press('Escape');await p.mouse.move(fixture.x+2,fixture.y);await p.mouse.move(fixture.x,fixture.y);await p.keyboard.down('Control');
+  await p.keyboard.press('Escape');await p.mouse.move(fixture.x+2,fixture.y);await p.mouse.move(fixture.x,fixture.y);await p.keyboard.down('t');
   await p.waitForFunction(()=>!document.getElementById('simulationCursorMode').hidden);
   assert.equal(await p.locator('#simulationCursorMode').getAttribute('data-sample'),test.target?'object':'region',test.name);
   if(test.target){
    await p.waitForFunction(type=>!!document.querySelector('#simulationChoices [data-type="'+type+'"] img'),test.target);
    assert.equal(await p.locator('#simulationCursorMode img').getAttribute('src'),await p.locator('#simulationChoices [data-type="'+test.target+'"] img').getAttribute('src'),test.name+' preview');
   }
-  await p.mouse.click(fixture.x,fixture.y);await p.keyboard.up('Control');
+  await p.mouse.click(fixture.x,fixture.y);await p.keyboard.up('t');
   await p.waitForFunction(expected=>CrateMapViewer.state.editMode===expected,test.target?'place':'region');
   if(test.target)assert.equal(await p.locator('#simulationObject').inputValue(),test.target,test.name+' selected');
  }

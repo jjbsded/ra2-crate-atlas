@@ -11,12 +11,24 @@ import zipfile
 import numpy as np
 from PIL import Image
 from realmap_3d import (CLIFF, ROOT, RAMPS, corner_heights, relation_data, result_path,
-                       surface_height, top_texture, patch, overlay_pixels, build_patch, sample_filled,
-                       add_bridge_layers)
+                       surface_height, top_texture, wall_texture, patch, overlay_pixels, build_patch, sample_filled,
+                       add_bridge_layers, wall_strip)
 from terrain_depth import relief_mesh, tile_surfaces, fit_relief_surfaces
 
 
 class TerrainChecks(unittest.TestCase):
+    def test_wall_rotation_preserves_damage_and_shp_origin(self):
+        frames = {}
+        for x, frame in enumerate([18, 20, 24, 17]):
+            image = Image.new('RGBA', (12, 8))
+            image.putpixel((2 + x, 4), (frame, 40, 60, 255))
+            frames[frame] = image
+        strip, box = wall_strip(frames[18], 18, frames.__getitem__)
+        self.assertEqual(box, (2, 4, 6, 5))
+        self.assertEqual(strip.size, (16, 1))
+        self.assertEqual([strip.getpixel((5 * i, 0))[0] for i in range(4)], [18, 20, 24, 17])
+        self.assertIsNone(wall_strip(frames[18], 16, frames.__getitem__))
+
     def test_sort_depth_fits_flat_caps_without_flattening_walls(self):
         raw = bytearray(128)
         struct.pack_into('<4I',raw,0,2,1,60,30)
@@ -62,9 +74,16 @@ class TerrainChecks(unittest.TestCase):
             def put(image):images.append(image);return len(images)-1
             missing=set();add_bridge_layers(records,lookup,res,theater,put,missing)
             self.assertFalse(missing)
-            from realmap_sprites import sprite_spec,shp_frame
+            from realmap_sprites import sprite_spec, shp_frame, shadow_frame
             raw,pal,offset,_=sprite_spec(name,True,sprite_frame(source),res,theater)
             sprite=shp_frame(raw,sprite_frame(source),pal)
+            cfg=res.rules[name]
+            shadow,_=shadow_frame(raw,sprite_frame(source),cfg,res.art.get(cfg.get('IMAGE',name),{}))
+            if shadow is not None:
+                expected_sprite=Image.new('RGBA',sprite.size)
+                expected_sprite.putalpha(shadow)
+                expected_sprite.alpha_composite(sprite)
+                sprite=expected_sprite
             outside=0
             for c in records:
                 expected=overlay_pixels(sprite,offset,source,c,4,RAMPS[0])
@@ -77,6 +96,15 @@ class TerrainChecks(unittest.TestCase):
                 else:self.assertFalse(layers)
             self.assertGreater(outside,0,'Rail art must extend past the movement footprint')
             self.assertEqual(repr(lookup),before,'Art footprint must not extend gameplay bridge flags')
+
+    def test_hidden_cliff_face_samples_opaque_rock_without_stretching_tips(self):
+        rgba=np.zeros((28,40,4),dtype=np.uint8)
+        rgba[4:20,6:23]=[90,55,30,255]
+        rgba[7,24:38]=[255,0,255,255]  # a one-pixel protrusion
+        result=np.asarray(wall_texture([(Image.new('RGBA',(1,1)),0,0),
+                                       (Image.fromarray(rgba),0,0)]))
+        self.assertEqual(result.shape,(96,64,4))
+        self.assertTrue(np.all(result==[90,55,30,255]))
 
     def test_nearest_texel_matches_exhaustive_search(self):
         rng = np.random.default_rng(713)
@@ -116,16 +144,27 @@ class TerrainChecks(unittest.TestCase):
         # TMP texel; missing pixels stay missing and shared edges have one vertex.
         np.testing.assert_allclose(30+30*(u-v),tu*60,atol=1e-5)
         np.testing.assert_allclose(15*(u+v-h),(1-tv)*60-30,atol=1e-5)
-        self.assertEqual(mesh['triangles'],2*(900+899))
+        self.assertLess(mesh['triangles'],900+899)
+        # Every opaque texel is covered exactly once by the merged rectangles.
+        xy=np.rint(np.column_stack((tu*60,(1-tv)*60))).astype(int)
+        coverage=np.zeros((60,60),int)
+        for quad in indices.reshape(-1,6):
+            (left,top),(right,bottom)=xy[quad].min(axis=0),xy[quad].max(axis=0)
+            coverage[top:bottom,left:right]+=1
+        np.testing.assert_array_equal(coverage,np.asarray(image)[:,:,3]!=0)
         self.assertEqual(image.getpixel((0,0))[3],0)
         self.assertEqual(len(indices),mesh['triangles']*3)
         self.assertLess(int(indices.max()),len(vertices))
         self.assertTrue(np.isfinite(vertices).all())
         self.assertGreater(float(h.max()),2)
         # Interior flat pixels remain flat; Z is never added to Cell.Level.
-        interior=(tu>.4)&(tu<.6)&(tv>.1)&(tv<.4)
-        self.assertTrue(interior.any())
-        np.testing.assert_allclose(h[interior],0,atol=1e-6)
+        inside=[]
+        for quad in indices.reshape(-1,6):
+            a,c,b,_,_,d=quad
+            if xy[a,0]<=30<xy[d,0] and xy[a,1]<=45<xy[d,1]:
+                inside.extend(h[[a,b,c,d]])
+        self.assertTrue(inside)
+        np.testing.assert_allclose(inside,0,atol=1e-6)
         struct.pack_into('<i',raw,20+36,1)  # no Z data
         self.assertIsNone(relief_mesh(raw,0,parts))
         struct.pack_into('<i',raw,20+36,3)
@@ -231,17 +270,27 @@ def bridge_integration():
                 print('PASS',version,stem,kind,'deck, outside-patch owner, immutable report',flush=True)
 
 def integration(path,radius=10):
+    from map_results import resource_context
+    from realmap_terrain_variants import TerrainVariants
     path=path.resolve();before=path.read_bytes();report=json.loads(before);meta=report['metadata']
     selected=next((c for c in report['cells'] if c.get('marked')),report['cells'][len(report['cells'])//2])
     url='/'+path.relative_to(ROOT).as_posix()
     data=patch(url,selected['x'],selected['y']) if radius==10 else patch(url,selected['x'],selected['y'],radius)
     cells={(c['x'],c['y']):c for c in data['cells']};lookup={(c['x'],c['y']):c for c in report['cells']}
+    variants=TerrainVariants(*resource_context(report,path))
     expected={p for p in lookup if abs(p[0]-selected['x'])<=radius and abs(p[1]-selected['y'])<=radius}
     assert data['center']==[selected['x'],selected['y']] and data['radius']==radius and set(cells)==expected
     assert data['metadata']['sourceSha256']==meta['sourceSha256']
     for p,c in cells.items():
         assert c['higher']==relation_data(lookup[p],lookup,data['metadata']['predictionEnabled'])[0]
-        assert c['level']==lookup[p]['level'] and c['file']==lookup[p]['file']
+        assert c['level']==lookup[p]['level'] and c['subTile']==lookup[p]['subTile']
+        assert c['file']==variants.file(lookup[p])
+        for layer in c['decorations']:
+            if model := layer.get('voxel'):
+                assert len(base64.b64decode(model['palette']))==768 and model['light'] in data['textures']
+                for part in model['parts']:
+                    for section in part['sections']:
+                        assert len(section['matrix'])==12 and section['texture'] in data['textures']
         for field in ('marked','potentialMarked','probability','primary','clearance'):
             assert c[field]==lookup[p].get(field),f'3D must preserve main-map {field}'
         if c['texture']:

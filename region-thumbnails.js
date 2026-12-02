@@ -18,10 +18,10 @@
 
  function create({getState,getDocument,getGeometry,getSettings,paintRegion,isVisible,isDrawing,onDeferred,
   makeCanvas=()=>root.document.createElement('canvas'),now=()=>root.performance.now(),
-  defer=fn=>root.requestIdleCallback?root.requestIdleCallback(fn,{timeout:100}):root.setTimeout(fn,16),
-  cancelDeferred=id=>root.cancelIdleCallback?root.cancelIdleCallback(id):root.clearTimeout(id)}){
+  defer=fn=>root.CrateIdleWork.schedule(fn),cancelDeferred=cancel=>cancel?.()}){
   let cache=new WeakMap(),transparency=getDocument().transparency,job=null,pendingImages=0;
   const buttons=new Map(),applied=new Map();
+  globalThis.CrateCacheDebug?.watch('regions.thumbs',buttons,()=>(globalThis.CrateCacheDebug.images((getDocument()?.regions||[]).flatMap(r=>cache.get(r)?.images||[]))));
   const diagnostics={renders:0,cacheHits:0,replacements:0,unchanged:0,cancelledJobs:0};
 
   function cancel(){

@@ -3,6 +3,7 @@ from collections import OrderedDict
 from concurrent.futures import Future
 from threading import Lock
 from sys import getsizeof
+from cache_diagnostics import watch, evict
 
 
 def retained_bytes(value):
@@ -25,6 +26,11 @@ class KernelCache:
     def __init__(self, budget=64*1024*1024):
         self.budget, self.bytes = budget, 0
         self.entries, self.running, self.lock = OrderedDict(), {}, Lock()
+        watch("service.kernels", self, KernelCache.stats)
+
+    def stats(self):
+        with self.lock:
+            return dict(entries=len(self.entries), bytes=self.bytes, limit=self.budget)
 
     def get(self, key, build):
         with self.lock:
@@ -48,6 +54,7 @@ class KernelCache:
                     while self.bytes > self.budget:
                         _,(_,old_size) = self.entries.popitem(last=False)
                         self.bytes -= old_size
+                        evict("service.kernels", old_size)
                 self.running.pop(key, None)
             work.set_result(value)
             return value, False

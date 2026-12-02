@@ -41,8 +41,8 @@
  }
  const layoutObserver=new ResizeObserver(()=>{if(reservationFrame)return;reservationFrame=requestAnimationFrame(()=>{reservationFrame=0;reserveLayout();});});layoutObserver.observe(document.querySelector('main'));
  document.fonts?.ready.then(()=>reserveLayout(true));
- const viewer=CrateTerrain3D.create({embedded:true,getContext:()=>({cell:selected}),
-  loadPatch:()=>scene,onSelect:(x,y)=>{selected={x,y};$('terrain3dRelations').scrollTop=0;}});
+ const viewer=CrateTerrain3D.create({embedded:true,getContext:()=>({cell:selected||{x:scene.center[0],y:scene.center[1]},selected}),
+  loadPatch:()=>scene,onSelect:(x,y)=>{selected=x===null?null:{x,y};$('terrain3dRelations').scrollTop=0;}});
  CrateMapDisplayControls.create({host:document.body,visible:false,onChange:settings=>{Object.assign(viewer.relationSettings,settings);viewer.refreshRelations();},custom:{id:'cliffRelationTuning',caption:'高差连线 · 调试',defaults:CrateTerrain3D.relationDefaults,
   valid:(key,value)=>!['width','outlineWidth','dashLength','dashGap','occludedFactor'].includes(key)||value>=0,
   specs:[['enabled','显示连线','checkbox'],['color','连线颜色','color'],['width','连线粗细','number','px'],['opacity','连线不透明度','number','%',100],['dashed','虚线连线','checkbox'],['dashLength','虚线段长','number','px'],['dashGap','虚线间隔','number','px'],['dashOffset','虚线偏移','number','px'],['outline','启用描边','checkbox'],['outlineColor','描边颜色','color'],['outlineWidth','描边粗细','number','px'],['outlineOpacity','描边不透明度','number','%',100],['occludedFactor','被遮挡时额外不透明度系数','number','%',100],['arcHeight','弧线抬高','number','3D'],['endpointHeight','端点抬高','number','3D']]}});

@@ -13,6 +13,12 @@
  }
  const fields=['IMAGE','WALL','TIBERIUM','ISVEINS','CRATE','ISVEINHOLEMONSTER','LAND','SPAWNSTIBERIUM','YDRAWFUDGE'];
  const signature=(rules,name)=>fields.map(k=>String(rules[name]?.[k]??(k==='IMAGE'?name:'')).toUpperCase());
- const api={high,frame,key,signature};root.CrateToySpriteState=api;
+ // The game scans a decimal prefix. In particular, stock INBLULMP's "0,01" reads as 0.
+ function lightNumber(value,fallback=0){
+  if(typeof value==='number')return Number.isFinite(value)?value:fallback;
+  const token=String(value??'').split(';',1)[0],n=parseFloat(token)*(token.includes('%')?.01:1);
+  return Number.isFinite(n)?n:fallback;
+ }
+ const api={high,frame,key,signature,lightNumber};root.CrateToySpriteState=api;
  if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

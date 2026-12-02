@@ -38,6 +38,9 @@ def build(output, cache):
         components = Components(data['components'])
 
     class IndexedPainter(ObjectPainter):
+        def shp(self, *args, **kwargs):
+            return super().shp(*args, neutral_material=True, **kwargs)
+
         def colors(self, art, house, default='unit', remap=True):
             return self.indexed_colors(art, default, remap, False)
 

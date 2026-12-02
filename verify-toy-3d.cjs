@@ -15,13 +15,32 @@ async function loadOfficial(id,state){
   const bytes=zlib.gunzipSync(fs.readFileSync(path.join(folder,'live/official',variant.inputSha256+'.map.gz')));
   const stock=readGzip(path.join(folder,'live','stock-'+version+'.json.gz'));
   const {report}=await require('./toy-live/analyze.js').analyze(bytes,stock,{version,minerals:state==='ore',filename:variant.file});
-  const scene=variant.scenes[state];codec.applyVisual(report.cells,readGzip(path.join(folder,scene.file)));Object.assign(report.rendering,scene.rendering);
   return report;
  }
  const file=path.join(folder,'data',id,state,'result.json.gz');
  return codec.report(readGzip(file),n=>readGzip(path.resolve(path.dirname(file),n)));
 }
+async function checkOriginalTileProjection(){
+ const image=createCanvas(60,30),ctx=image.getContext('2d');
+ ctx.beginPath();ctx.moveTo(30,0);ctx.lineTo(60,15);ctx.lineTo(30,30);ctx.lineTo(0,15);ctx.closePath();ctx.clip();
+ ctx.fillStyle='#ff0000';ctx.fillRect(0,0,30,30);ctx.fillStyle='#0000ff';ctx.fillRect(30,0,30,30);
+ const scene={images:[image],data:{objects:[],assets:[[0,0,0,60,30]],tiles:{'test/0':[[0,0,0]]},sprites:{}}};
+ const context={
+  CrateToyOriginal:{get:()=>scene,canvas:createCanvas},CrateToyTerrain:art,
+  CrateToyTerrain3D:require('./toy/terrain3d-patch.js'),CrateTerrainVariants:{file:c=>c.file},CrateI18n:{t:s=>s}
+ };
+ require('node:vm').runInNewContext(fs.readFileSync(require.resolve('./toy/original-terrain3d.js'),'utf8'),context);
+ const cell={x:10,y:10,level:0,slope:0,file:'test',subTile:0,overlay:255};
+ const result=await context.CrateToyOriginal3D.patch({metadata:{},cells:[cell]},cell,{radius:1});
+ const tile=result.cells[0],atlas=result.textures[tile.texture],[x,y,w,h]=tile.textureRect;
+ function color(u,v){
+  return [...atlas.getContext('2d').getImageData(Math.floor((x+w*u)*atlas.width),Math.floor((y+h*v)*atlas.height),1,1).data];
+ }
+ assert.deepEqual(color(.25,.75),[255,0,0,255],'Left half of the TMP diamond');
+ assert.deepEqual(color(.75,.25),[0,0,255,255],'Right half of the TMP diamond');
+}
 async function modelChecks(){
+ await checkOriginalTileProjection();
  const cells=[];for(let x=0;x<5;x++)for(let y=0;y<5;y++)cells.push({x,y,level:x===4?4:0,slope:0,rawLand:0,land:0,postLand:0,higher:[],status:'crate',probability:.01,overlay:255,occupied:false});
  const low=cells.find(c=>c.x===3&&c.y===2);Object.assign(low,{higher:[[4,2,4]],land:7,postLand:3,marked:true});
  for(const c of cells.filter(c=>c.x===2))Object.assign(c,{bridge:{kind:'high',deckLevel:4},rawLand:2});
@@ -64,43 +83,46 @@ async function browserChecks(){
   await page.goto(base+'maps.html?result=data%2Fb66dc28891b9c3d09b86-yr%2Fore%2Fresult.json.gz');await ready();
   await page.addScriptTag({url:'lib/three-r160.min.js'});
   await page.evaluate(()=>{
-   const Original=THREE.WebGLRenderer;window.qaRenderers=[];THREE.WebGLRenderer=class extends Original{constructor(o){super(o);qaRenderers.push(this);window.qaRenderer=this;const render=this.render.bind(this);this.render=(scene,camera)=>{window.qaScene=scene;window.qaCamera=camera;render(scene,camera);};}};
+   const Original=THREE.WebGLRenderer;window.qaRenderers=[];THREE.WebGLRenderer=class extends Original{constructor(o){super(o);qaRenderers.push(this);window.qaRenderer=this;window.qaPatch=null;window.qaHasHighBridge=false;const render=this.render.bind(this);this.render=(scene,camera)=>{window.qaScene=scene;window.qaCamera=camera;render(scene,camera);};}};
    for(const provider of [window.CrateToyTerrain3D,window.CrateToyOriginal3D].filter(Boolean)){
     const original=provider.patch;
     provider.patch=(...args)=>{
-     const result=original(...args),capture=patch=>(window.qaPatch=patch);
+     const result=original(...args),capture=patch=>{window.qaPatch=patch;window.qaHasHighBridge||=patch.cells.some(c=>c.decorations.some(d=>d.bridge==='high'&&d.level>c.level));return patch;};
      return result?.then?result.then(capture):capture(result);
     };
    }
   });
+  const openingMode=await page.locator('#probabilityToggle').getAttribute('data-mode');
   await page.locator('#terrain3dOpen').click();await viewed();
-  assert.equal(await page.locator('#terrain3dProbability').getAttribute('aria-pressed'),'false');
-  assert.equal(await page.locator('#terrain3dRadius').inputValue(),'10');
+  assert.equal(await page.locator('#probabilityToggle').getAttribute('data-mode'),openingMode);
+  assert.equal(await page.locator('#terrain3dRadius, #terrain3dRecenter').count(),0);
   assert.equal(await page.locator('#terrain3dRelief').isVisible(),false);
-  const initial=await page.evaluate(()=>({x:CrateMapViewer.state.selected.x,y:CrateMapViewer.state.selected.y}));
-  assert.deepEqual(await page.evaluate(()=>qaPatch.center),[initial.x,initial.y]);
+  assert.ok(await page.evaluate(()=>{const c=CrateMapViewer.state.selected;return terrain3dDetail.textContent.includes('('+c.x+', '+c.y+')');}));
+  await page.waitForFunction(()=>+terrain3dStage.dataset.readyChunks>0);
   // Project an actual batched triangle into screen space and use the same
   // raycaster to choose the frontmost visible cell. Click must report it back.
   const pick=await page.evaluate(()=>{
-   const mesh=qaScene.children.flatMap(g=>g.children).find(m=>m.userData.faceCells?.length),g=mesh.geometry.attributes.position;
+   const pickables=[];qaScene.traverseVisible(m=>{if(m.isMesh&&(m.userData.faceCells||m.userData.cell))pickables.push(m);});
+   for(const mesh of pickables.filter(m=>m.userData.faceCells?.length)){const g=mesh.geometry.attributes.position;
    for(let i=0;i<mesh.userData.faceCells.length;i++){
     const c=mesh.userData.faceCells[i];if(c.x===CrateMapViewer.state.selected.x&&c.y===CrateMapViewer.state.selected.y)continue;
-    const p=new THREE.Vector3();for(let j=0;j<3;j++)p.add(new THREE.Vector3().fromBufferAttribute(g,i*3+j));p.multiplyScalar(1/3).project(qaCamera);
+    const p=new THREE.Vector3();for(let j=0;j<3;j++)p.add(new THREE.Vector3().fromBufferAttribute(g,mesh.geometry.index?.getX(i*3+j)??i*3+j));p.multiplyScalar(1/3).project(qaCamera);
     if(Math.abs(p.x)>.8||Math.abs(p.y)>.7)continue;
-    const ray=new THREE.Raycaster();ray.setFromCamera(p,qaCamera);const hit=ray.intersectObjects(qaScene.children.flatMap(g=>g.children).filter(m=>m.parent.visible&&(m.userData.faceCells||m.userData.cell)),false)[0];if(!hit)continue;
+    const ray=new THREE.Raycaster();ray.setFromCamera(p,qaCamera);const hit=ray.intersectObjects(pickables,false)[0];if(!hit)continue;
     const target=hit.object.userData.faceCells?.[hit.faceIndex]||hit.object.userData.cell,r=document.getElementById('terrain3dCanvas').getBoundingClientRect();return{x:r.x+(p.x+1)*r.width/2,y:r.y+(1-p.y)*r.height/2,target:[target.x,target.y]};
+   }
    }
   });assert.ok(pick);await page.mouse.click(pick.x,pick.y);
   assert.deepEqual(await page.evaluate(()=>[CrateMapViewer.state.selected.x,CrateMapViewer.state.selected.y]),pick.target,'Batched triangles retain per-cell picking');
-  if(mobile)await page.locator('#toy3dControls>summary').click();
-  await page.locator('#terrain3dProbability').click();assert.equal(await page.locator('#terrain3dProbability').getAttribute('aria-pressed'),'true');
-  await page.locator('#terrain3dRadius').selectOption('15');await viewed();
-  assert.equal(await page.evaluate(()=>qaPatch.radius),15);
-  const probability=page.locator('#terrain3dProbability');
+  await page.locator('#probabilityToggle').click();assert.equal(await page.locator('#probabilityToggle').getAttribute('aria-pressed'),'true');
+  const initialHalf=await page.evaluate(()=>qaCamera.top);
+  await page.locator('#terrain3dCanvas').dispatchEvent('wheel',{deltaY:-140});
+  await page.waitForFunction(half=>qaCamera.top<half,initialHalf);
+  assert.equal(await page.evaluate(()=>qaRenderers.length),1,'Zoom retains the renderer');
+  const probability=page.locator('#probabilityToggle');
   for(let i=0;i<4&&await probability.getAttribute('aria-pressed')==='true';i++)await probability.click();
   assert.equal(await probability.getAttribute('aria-pressed'),'false');
   await page.locator('#terrain3dReset').click();
-  if(mobile)await page.locator('#toy3dControls>summary').click();
   const selected=await page.evaluate(()=>[CrateMapViewer.state.selected.x,CrateMapViewer.state.selected.y]);
   let r=await page.locator('#terrain3dCanvas').boundingBox();await page.mouse.move(r.x+r.width*.5,r.y+r.height*.5);await page.mouse.down();await page.mouse.move(r.x+r.width*.65,r.y+r.height*.6,{steps:8});await page.mouse.up();
   assert.deepEqual(await page.evaluate(()=>[CrateMapViewer.state.selected.x,CrateMapViewer.state.selected.y]),selected,'Dragging does not select');
@@ -126,12 +148,12 @@ async function browserChecks(){
   await page.evaluate(url=>CrateMapViewer.loadResult(url),report);await ready();
   await page.evaluate(()=>CrateMapViewer.focus(CrateMapViewer.state.cells.find(c=>c.bridge?.kind==='high')));
   await page.locator('#terrain3dOpen').click();await viewed();
-  assert.ok(await page.evaluate(()=>qaPatch.cells.some(c=>c.decorations.some(d=>d.bridge==='high'&&d.level>c.level))));
-  if(mobile)await page.locator('#toy3dControls>summary').click();
+  await page.waitForFunction(()=>qaHasHighBridge,null,{timeout:60000});
   await page.locator('#terrain3dReset').click();await page.locator('#terrain3dDialog').screenshot({path:path.join(out,mobile?'mobile-bridge.png':'desktop-bridge.png')});
   await page.locator('#terrain3dClose').click();
   const clear=await page.evaluate(()=>CrateMapPlatform.minerals(CrateMapViewer.state.prepared.url,false));
   await page.evaluate(url=>CrateMapViewer.loadResult(url),clear);await ready();await page.locator('#terrain3dOpen').click();await viewed();
+  await page.waitForFunction(()=>qaPatch?.metadata.treesEnabled===false,null,{timeout:60000});
   assert.ok(await page.evaluate(()=>qaPatch.metadata.treesEnabled===false&&!qaPatch.textures['icon:tree']&&!qaPatch.textures.ore&&!qaPatch.textures.gems));
   await page.locator('#terrain3dClose').click();
   await page.evaluate(()=>{THREE.WebGLRenderer=class{constructor(){throw Error('Error creating WebGL context.');}};});

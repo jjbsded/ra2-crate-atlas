@@ -23,14 +23,15 @@
    const probe=nav.cloneNode(false);probe.classList.add('risk-pager-probe');probe.hidden=false;probe.setAttribute('aria-hidden','true');document.body.append(probe);
    const travel=document.createElement('div'),previous=document.createElement('button'),position=document.createElement('span'),next=document.createElement('button');
    travel.className='cell-list-travel';travel.hidden=true;previous.type=next.type='button';previous.textContent='◀';next.textContent='▶';
-   previous.dataset.step='-1';next.dataset.step='1';previous.title=t('上一个格子 · P / Shift+Enter');next.title=t('下一个格子 · N / Enter');
-   previous.setAttribute('aria-label',previous.title);next.setAttribute('aria-label',next.title);previous.setAttribute('aria-keyshortcuts','P Shift+Enter');next.setAttribute('aria-keyshortcuts','N Enter');
+   previous.dataset.step='-1';next.dataset.step='1';previous.title=t('上一个格子 · M / Shift+Enter');next.title=t('下一个格子 · N / Enter');
+   previous.setAttribute('aria-label',previous.title);next.setAttribute('aria-label',next.title);previous.setAttribute('aria-keyshortcuts','M P Shift+Enter');next.setAttribute('aria-keyshortcuts','N Enter');
    travel.append(previous,position,next);grid.before(travel);
    const c={...spec,nav,numbers,jump,input,totalLabel,probe,travel,position,items:[],positions:new Map(),page:1,size:1,columns:2,pages:1,all:true,pagerHeight:0,stamp:'',measurements:new Map()};
+   globalThis.CrateCacheDebug?.track('risk.pages',c.measurements,32);
    const xy=item=>c.coordinate?c.coordinate(item):item;
    c.at=index=>xy(c.items[index]);
    c.value=index=>{const [x,y]=c.at(index);return c.resolve?.(x,y)||c.lookup?.get(x+','+y);};
-   c.choose=index=>{const value=c.value(index);if(!value)return false;c.cursor=index;c.onActivate?.();onFocus(value,c);return true;};
+   c.choose=index=>{const value=c.value(index);if(!value)return false;c.cursor=index;c.onActivate?.();onFocus(value,c);const key=c.at(index).join(',');if(key!==selected)select(key);return true;};
    previous.onclick=()=>step(-1,c);next.onclick=()=>step(1,c);
    const button=(text,number,label)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.setAttribute('aria-label',label);b.className=number?'risk-page-number':'risk-page-arrow';if(number){b.dataset.page=number;if(number===c.page)b.setAttribute('aria-current','page');}else b.dataset.direction=text==='◀'?'-1':'1';return b;};
    function controls(target,page,total,all){
@@ -53,7 +54,7 @@
     // pager even though the actual labels retain their natural text widths.
     if(all)controls(row,1,total,true);else{const prev=button('◀',0,'');row.append(prev);for(let i=0;i<Math.min(total,7);i++)row.append(button(String(total),total,''));row.append(button('▶',0,''));}
     if(!all){const form=jump.cloneNode(true);form.hidden=false;probe.append(form);}
-    const result={height:Math.ceil(probe.getBoundingClientRect().height),numbers:Math.ceil(row.getBoundingClientRect().height),all};c.measurements.set(key,result);if(c.measurements.size>32)c.measurements.delete(c.measurements.keys().next().value);return result;
+    const result={height:Math.ceil(probe.getBoundingClientRect().height),numbers:Math.ceil(row.getBoundingClientRect().height),all};c.measurements.set(key,result);if(c.measurements.size>32){globalThis.CrateCacheDebug?.evict('risk.pages');c.measurements.delete(c.measurements.keys().next().value);}return result;
    };
    c.render=()=>{
     c.pages=Math.max(1,Math.ceil(c.items.length/c.size));c.page=Math.min(c.pages,Math.max(1,c.page));
@@ -123,10 +124,11 @@
   // coordinate index when only those risk arrays change.
   function set(specs,changed=false){for(let i=0;i<controllers.length;i++){const c=controllers[i],spec=specs[i];if(changed&&!spec.immutable||c.items!==spec.items){c.items=spec.items;c.positions=spec.positions||new Map();if(!spec.positions)for(let n=0;n<c.items.length;n++){const[x,y]=c.at(n);c.positions.set(y*512+x,n);}c.revision=(c.revision||0)+1;c.cursor=undefined;}c.lookup=spec.lookup;c.resolve=spec.resolve;c.empty=spec.empty;c.size=Math.max(c.columns,Math.min(c.size,c.items.length||c.columns));c.render();}schedule();}
   function select(key){selected=key;selectedCode=key===null?null:key.split(',').map(Number).reduce((x,y,i)=>i?x+y*512:y,0);for(const c of controllers){const at=c.positions.get(selectedCode);if(at!==undefined){c.cursor=at;if(Math.floor(at/c.size)!==c.page-1){c.page=Math.floor(at/c.size)+1;c.render();}}c.position.textContent=(at===undefined?'—':String(at+1))+' / '+c.items.length;for(const b of c.grid.children)b.classList.toggle('selected',b.dataset.key===key);}schedule();}
-  function step(direction,current=controllers.find(c=>c.grid.getClientRects().length)){
+  function step(direction,current=controllers.find(c=>c.grid.getClientRects().length),focusRow=false){
    if(!current)return false;const group=current.group?controllers.filter(c=>c.group===current.group):[current],at=group.indexOf(current),index=current.positions.get(selectedCode)??current.cursor;
    const target=nextPosition(group.map(c=>c.items.length),at,index,direction);if(!target)return false;
    const c=group[target.list];onStep?.();if(!c.choose(target.index))return false;
+   if(focusRow)c.grid.querySelector('button.selected')?.focus({preventScroll:true});
    if(target.boundary)onBoundary?.({label:c.label,index:target.index+1,total:c.items.length});return true;
   }
   return {set,select,step,schedule,refreshLayout(){for(const c of controllers)c.measurements.clear();schedule();},get status(){return controllers.map(c=>({page:c.page,pages:c.pages,size:c.size,total:c.items.length,allPages:c.all,nodes:c.grid.childElementCount}));},dispose(){disposed=true;if(frame!==null)cancelAnimationFrame(frame);resize.disconnect();mutation.disconnect();window.removeEventListener('resize',schedule);for(const c of controllers)c.probe.remove();}};

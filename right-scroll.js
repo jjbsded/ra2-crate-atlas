@@ -46,12 +46,12 @@
   }
   const cursor=document.createElement('img');cursor.id='rightScrollCursor';cursor.className='right-scroll-cursor';cursor.alt='';cursor.setAttribute('aria-hidden','true');cursor.hidden=true;document.body.append(cursor);
   for(let frame=385;frame<=393;frame++){const image=new Image();image.src=`simulation-assets/cursor-scroll-${frame}.png`;}
-  function hideCursor(){cursor.hidden=true;document.body.classList.remove('right-scroll-active');}
+  function hideCursor(){if(!cursor.hidden){cursor.hidden=true;document.body.classList.remove('right-scroll-active');}}
   function render(){
    if(!gesture||getState().drag!==gesture||gesture.mode!=='right-scroll'||!gesture.activated){hideCursor();return;}
    const settings=opts(),frame=cursorFrame(getState(),camera.limits,getPixelScale(),settings.rightScrollBoundaryEpsilon),scale=settings.rightScrollCursorScale;
    if(cursor.dataset.frame!==String(frame)){cursor.src=`simulation-assets/cursor-scroll-${frame}.png`;cursor.dataset.frame=String(frame);}
-   cursor.style.width=55*scale+'px';cursor.style.height=43*scale+'px';cursor.style.left=gesture.clientX-27*scale+'px';cursor.style.top=gesture.clientY-21*scale+'px';cursor.hidden=false;document.body.classList.add('right-scroll-active');
+   cursor.style.width=55*scale+'px';cursor.style.height=43*scale+'px';cursor.style.left=gesture.clientX-27*scale+'px';cursor.style.top=gesture.clientY-21*scale+'px';if(cursor.hidden){cursor.hidden=false;document.body.classList.add('right-scroll-active');}
   }
   function refresh(){
    if(pending){if(getState().busy||getState().data!==pending.data)clearPending(true);else armPending();}
@@ -131,7 +131,7 @@
   document.addEventListener('keyup',()=>flushPending(),true);
   root.addEventListener('blur',()=>finish(false));root.addEventListener('resize',()=>finish(false));document.addEventListener('visibilitychange',()=>{if(document.hidden)finish(false);});
   document.addEventListener('fullscreenchange',()=>{finish(false);(document.fullscreenElement||document.body).append(cursor);});
-  return {render,refresh,cancel:()=>finish(false),get active(){return !!gesture;},get mode(){return gesture?.mode||null;}};
+  return {render,refresh,flushPending,cancel:()=>finish(false),get active(){return !!gesture;},get mode(){return gesture?.mode||null;}};
  }
  const api={defaults,velocity,profile,cursorFrame,create};root.CrateRightScroll=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

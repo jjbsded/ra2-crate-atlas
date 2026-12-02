@@ -1,5 +1,5 @@
 'use strict';
-importScripts('opening-probability.js?v=3');
+importScripts('cache-debug.js','opening-probability.js?v=5');
 const tasks=[],channel=new MessageChannel();channel.port1.onmessage=()=>tasks.shift()?.();
 const turn=()=>new Promise(resolve=>{tasks.push(resolve);channel.port2.postMessage(0);});
 async function drain(work){let part;do{const start=performance.now();do{part=work.next();}while(!part.done&&performance.now()-start<4);if(!part.done)await turn();}while(!part.done);return part.value;}

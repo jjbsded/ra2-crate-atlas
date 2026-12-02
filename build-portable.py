@@ -18,19 +18,20 @@ import package_resources
 
 ROOT = Path(__file__).resolve().parent
 APPLICATION_MODULES = (
-    'server.py', 'server_lifecycle.py', 'map_jobs.py', 'map_results.py', 'region_navigation.py', 'simulation_art.py',
-    'realmap_format.py', 'realmap_resources.py', 'realmap_parser.py', 'realmap_sprites.py',
+    'server.py', 'cache_diagnostics.py', 'server_lifecycle.py', 'map_jobs.py', 'map_results.py', 'region_navigation.py', 'simulation_art.py',
+    'realmap_format.py', 'realmap_resources.py', 'realmap_parser.py', 'realmap_scenario.py', 'map_range.py', 'realmap_sprites.py',
     'realmap.py', 'realmap_bridges.py', 'realmap_simulation.py', 'realmap_exact.py', 'probability_kernel_cache.py', 'probability_kernel_worker.py', 'incremental_probability.py', 'probability_delta.py', 'realmap_render.py', 'realmap_refresh.py',
-    'realmap_3d.py', 'terrain_depth.py', 'realmap_objects.py', 'realmap_voxel.py',
+    'realmap_3d.py', 'terrain3d_resources.py', 'map_memory.py', 'terrain_depth.py', 'realmap_objects.py', 'realmap_voxel.py',
     'realmap_voxel_lighting.py', 'realmap_voxel_normals.py', 'realmap_voxel_light_tables.py', 'realmap_palette_lighting.py',
-    'realmap_voxel_shadow.py', 'realmap_terrain_variants.py',
+    'realmap_voxel_model.py', 'realmap_voxel_shadow.py', 'realmap_terrain_variants.py',
     'realmap_mod.py', 'mod_resource_profile.py', 'realmap_approx.py', 'original_resources.py',
-    'crate_generation.py', 'shipyard_rules.py', 'official_maps.py', 'local_game_maps.py', 'directory_picker.py', 'runtime_bootstrap.py', 'i18n_settings.py',
+    'crate_generation.py', 'shipyard_rules.py', 'official_maps.py', 'local_game_maps.py', 'campaign_menu.py', 'local_map_preview.py', 'directory_picker.py', 'runtime_bootstrap.py', 'i18n_settings.py',
     'official_precomputed.py', 'official_render_cache.py', 'toy_codec.py',
     'map_output_cache.py', 'map_storage.py', 'map_images.py', 'map_preview.py', 'simulation_visual.py', 'simulation_live.py',
 )
 EXTRA_FILES = ('exact-kernel-worker.cjs', 'voxel-worker.cs', 'realmap-search.c', 'requirements.txt', 'export.cjs')
 DATA_FILES = (
+    'assets/campaign-material-sources.json',
     'assets/urban-trees/sprites.zip', 'assets/urban-trees/provenance.json',
     'docs/rendering-porting-guide.md',
     'docs/mod-directory-compatibility.md',

@@ -1,6 +1,7 @@
 /* Aggregate exact crate landing terms for simulated units' square coverage. */
 (function(root){
  'use strict';
+ const probability=root.CrateProbability||(typeof require==='function'?require('./probability.js'):null);
  const groups={MTNK:'tank',E2:'infantry',HYD:'scorpion',YHVR:'hover'};
  const reference=root.CrateBuffReference||(typeof require==='function'?require('./buff-reference.js'):null);
  const format=new Intl.NumberFormat(root.CrateI18n?.language||'zh-CN',{maximumFractionDigits:2});
@@ -39,7 +40,7 @@
    const settings=fingerprint(JSON.stringify([meta.sourceSha256,meta.version,meta.resourceFingerprint,meta.rulesSha256,meta.theaterSha256,
     meta.mineralsEnabled!==false,meta.treesEnabled!==false,t.data.probability?.attemptLimit,t.display.metadata?.probabilityPolicy||'regular',t.display.metadata?.multiplierBasis||'relative',
     t.radius,sortedEdits(plan.objects),sortedEdits(plan.overlays)]));
-   const placements=(plan.placements||[]).map(u=>({group:groups[u.type],key:root.CrateRegionStatistics.key(u),
+   const placements=(plan.placements||[]).map(u=>({group:u.template||u.named?undefined:groups[u.type],key:root.CrateRegionStatistics.key(u),
     token:JSON.stringify([u.type,u.x,u.y,u.subcell??0,!!u.onBridge])})).sort((a,b)=>a.token<b.token?-1:a.token>b.token?1:0);
    for(const [id,region] of regions){
     const result={},stats=sums.get(id);totals.set(id,result);
@@ -95,7 +96,7 @@
     return {entries:previous,sums:totals,regions,index:unitEntries};
    }
    let position=0;
-   for(const unit of data?.metadata.simulationPlan?.placements||[]){if(groups[unit.type])units.push({unit,id:unit.id||'@'+position});position++;if(++work%128===0)yield;}
+   for(const unit of data?.metadata.simulationPlan?.placements||[]){if(!unit.named&&!unit.template&&groups[unit.type])units.push({unit,id:unit.id||'@'+position});position++;if(++work%128===0)yield;}
    const patch=t.delta,local=!!(committed&&patch?.fromData===committed.data&&patch.toData===data&&patch.fromDisplay===committed.display&&patch.toDisplay===d&&committed.crossTerrain===t.crossTerrain&&committed.radius===r&&committed.display.baselineNumerator===d.baselineNumerator);
    const changes=local?[...patch.cells.values()].map(({before,after})=>({x:after.x,y:after.y,n:d.get(after).numerator,old:before?committed.display.get(before).numerator:0n,water:after.land===2,wasWater:before?.land===2})):[];
    let reused=0,updated=0;
@@ -230,13 +231,13 @@
   function paint(ctx,view,area,units=values(),options={}){
    const showLabels=options.values!==false&&view.scale*30>=26,showHeat=!!options.heatmap;
    if(!showLabels&&!showHeat)return {colored:0,labels:0};
-   const seen=new Set(),colors=new Map(),heatColors=new Map(),maximumValue=options.maximum??maximum,size=reference.labelSize(view.scale,options.labelSize||12,options.paletteColors),opacityAt=showHeat?(root.CrateProbability||(typeof require==='function'?require('./probability.js'):null)).opacityCurve(maximumValue,options.paletteColors):null;
+   const seen=new Set(),colors=new Map(),heatColors=new Map(),maximumValue=options.maximum??maximum,size=reference.labelSize(view.scale,options.labelSize||12,options.paletteColors),opacityAt=showHeat?probability.opacityCurve(maximumValue,options.paletteColors):null;
    let colored=0,labels=0;
    ctx.save();ctx.beginPath();ctx.rect(area.x,area.y,area.w,area.h);ctx.clip();
    ctx.textAlign='center';ctx.textBaseline='alphabetic';ctx.lineJoin='round';
    ctx.font='700 '+size+'px "Microsoft YaHei",sans-serif';
    for(const {unit,cell,value} of units){
-    if(value===0&&!options.zeroLayer&&!options.zeroValues||reference.displayed(value,options.roundedMultipliers)<(options.threshold||0)||options.filter&&options.filter!=='all'&&(options.filter==='water'?cell.land!==2:cell.land===2))continue;
+    if(value===0&&(!reference.inCamera(cell,view.data?.rendering?.cameraRect)||!options.zeroLayer&&!options.zeroValues)||reference.displayed(value,options.roundedMultipliers)<(options.threshold||0)||!probability.matchesSurface(cell.land,options.filter))continue;
     const baseline=!options.difference&&reference.isBaseline(value,options.rawBaseMultiplier,options.roundedMultipliers),selected=view.selected?.x===unit.x&&view.selected?.y===unit.y;
     const x=view.x+(cell.px+(cell.labelOffset?.[0]||0))*view.scale;
     const y=view.y+(cell.py+(cell.labelOffset?.[1]||0)-(unit.onBridge?60:0))*view.scale+size/3;

@@ -5,10 +5,11 @@
  function create(makeCanvas=()=>document.createElement('canvas'),schedule=null){
   let cached=null,overview=null,latest=null,refined=false;
   const refiner=root.CrateRasterRefinement?.create({makeCanvas,schedule});
-  const overviewRefiner=root.CrateRasterRefinement?.create({makeCanvas,schedule});
+  const overviewRefiner=root.CrateRasterRefinement?.create({makeCanvas,schedule,background:true});
   const patchRefiner=root.CrateRasterRefinement?.create({makeCanvas,schedule});let patchRevision=0;
   const previews=root.CrateRasterPreviewCache?.create({makeCanvas,schedule,maxPixels:7000000});
   const budget=8000000;
+  globalThis.CrateCacheDebug?.watch('raster.regions',invalidate,()=>(globalThis.CrateCacheDebug.images([cached?.image,overview?.image])));
   function invalidate(rectangles){
    previews?.invalidate(rectangles);
    refiner?.cancel();overviewRefiner?.cancel();patchRefiner?.cancel();patchRevision++;

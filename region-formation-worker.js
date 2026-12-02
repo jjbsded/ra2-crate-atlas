@@ -1,6 +1,6 @@
 /* A private layout: trial placements never enter the editor or its history. */
 'use strict';
-if(typeof importScripts==='function')importScripts('finite-retry.js','buff-reference.js?v=8','buff-weight-kernel.js?v=4','buff-expectation.js?v=10','opening-probability.js?v=4');
+if(typeof importScripts==='function')importScripts('cache-debug.js','finite-retry.js','buff-reference.js?v=8','buff-weight-kernel.js?v=4','buff-expectation.js?v=10','opening-probability.js?v=4');
 const B=globalThis.CrateBuffExpectation||require('./buff-expectation.js');
 const O=globalThis.CrateOpeningProbability||require('./opening-probability.js');
 const SIDE=512,AREA=SIDE*SIDE;
@@ -267,6 +267,7 @@ function createScorer(input){
  // A trial therefore depends on the chosen prefix, the next surface/blocker
  // and the total headcount, even when the rest of the proposed layout changes.
  const guardTrials=new Map();
+ globalThis.CrateCacheDebug?.track('formation.trials',guardTrials,512);
  let trialEntries=0;
  function guardTrialRow(prefix){
   let row=guardTrials.get(prefix);
@@ -275,7 +276,7 @@ function createScorer(input){
   guardTrials.set(prefix,row);
   while(guardTrials.size>512||(trialEntries>=32768&&guardTrials.size>1)){
    const oldest=guardTrials.keys().next().value;
-   trialEntries-=guardTrials.get(oldest).size;guardTrials.delete(oldest);
+   globalThis.CrateCacheDebug?.evict('formation.trials');trialEntries-=guardTrials.get(oldest).size;guardTrials.delete(oldest);
   }
   return row;
  }
@@ -1052,6 +1053,97 @@ function byMerit(ids,merit){
  const used=new Set(ids);
  return ids.map(id=>({id,value:merit(id,used)})).sort((a,b)=>b.value-a.value||a.id-b.id).map(v=>v.id);
 }
+// Project positions onto this search's legal cells, stack allowances and quotas.
+// Only positions and roles cross searches. Scores always come from the new scorer.
+function warmLayouts(input,scorer){
+ const current=input.initial||[],copies=countsOf(current),legal=new Set(scorer.ordered);
+ const fixedGuards=input.fixedRoles?input.fixedRoles.filter(v=>!v).length:(input.fixed?.length||0);
+ const total=input.autoAllocate?input.rally.quotas.reduce((a,b)=>a+b,0):null;
+ const capacity=input.autoAllocate?Math.min(input.limit,total-(input.fixed?.length||0)):input.limit;
+ const history=(input.history||[]).map(h=>Array.isArray(h)?{ids:h}:h);
+ const nearest=history[0],fillPosts=history.find(h=>h.ids.length)?.ids||[];
+ const marks=countsOf(input.initialGuards||[]);
+ const currentPlan={ids:current,roles:current.map(id=>{if(!marks.has(id))return 1;bump(marks,id,-1);return 0;})};
+ function project(plan,preferred,limit=capacity,fill=!input.autoAllocate){
+  if(!limit)return {ids:[],guards:fixedGuards};
+  const used=new Map(),ids=[],guardCopies=new Map();
+  for(let i=0;i<plan.ids.length;i++){
+   const id=plan.ids[i];
+   if(!legal.has(id)||(used.get(id)||0)>=(copies.get(id)||1))continue;
+   ids.push(id);bump(used,id,1);if(!plan.roles?.[i])bump(guardCopies,id,1);
+  }
+  if(ids.length>limit){
+   const held=[],moving=[];
+   const ranked=byMerit(ids,scorer.merit);
+   if(preferred)ranked.sort((a,b)=>Number(preferred.has(b))-Number(preferred.has(a)));
+   for(const id of ranked){
+    if(guardCopies.has(id)){held.push(id);bump(guardCopies,id,-1);}else moving.push(id);
+   }
+   const desired=input.autoAllocate?held.length:Math.max(0,(input.rally?.quotas[0]??limit)-fixedGuards);
+   const keepMoving=preferred?Math.min(limit,moving.filter(id=>preferred.has(id)).length):0;
+   const keepHeld=preferred?held.filter(id=>preferred.has(id)).length:0;
+   const keep=Math.min(held.length,limit-keepMoving,Math.max(desired,keepHeld,limit-moving.length));
+   return {ids:held.slice(0,keep).concat(moving.slice(0,limit-keep)),guards:keep+fixedGuards};
+  }
+  let guards=fixedGuards;
+  for(const n of guardCopies.values())guards+=n;
+  if(fill&&ids.length<limit){
+   for(const source of [current,fillPosts,scorer.seedOrder]){
+    for(const id of source){
+     if(ids.length===limit)break;
+     if(!legal.has(id)||(used.get(id)||0)>=(copies.get(id)||1))continue;
+     ids.push(id);bump(used,id,1);
+    }
+    if(ids.length===limit)break;
+   }
+  }
+  return {ids,guards};
+ }
+ function mergePosts(old,actual){
+  // Union of occurrences, so an overlapping post (including a stack) is not
+  // counted twice. When over capacity, first try retaining the added posts.
+  const oldCopies=countsOf(old.ids),added=[],roles=[];
+  actual.ids.forEach((id,i)=>{
+   if(oldCopies.has(id))bump(oldCopies,id,-1);
+   else{added.push(id);roles.push(actual.roles?.[i]||0);}
+  });
+  if(!added.length||!oldCopies.size)return null;
+  return project({ids:added.concat(old.ids),roles:roles.concat(old.roles?.slice(0,old.ids.length)||old.ids.map(()=>0))},new Set(added));
+ }
+ function* suggestions(){
+  const old=nearest&&project(nearest),historyFirst=input.seedMaximum||input.autoAllocate;
+  if(old&&historyFirst)yield old;
+  if(current.length)yield project(currentPlan);
+  if(nearest){
+   if(!historyFirst)yield old;
+   const merged=mergePosts(nearest,currentPlan);
+   if(merged)yield merged;
+   // The unchanged posts used the difference as reserves. Also try keeping
+   // the old reserve count, changing just the number of deployed posts.
+   if(input.autoAllocate&&Number.isSafeInteger(nearest.total)&&nearest.total!==total){
+    const oldReserve=Math.max(0,nearest.total-nearest.ids.length);
+    const n=Math.min(capacity,Math.max(0,total-oldReserve-(input.fixed?.length||0)));
+    if(n!==old.ids.length){
+     const changed=project(nearest,null,n,true);yield changed;
+     if(changed.ids.length>old.ids.length)yield {ids:changed.ids,guards:changed.guards+changed.ids.length-old.ids.length};
+    }
+   }
+  }
+  for(const h of history)if(h!==nearest)yield project(h);
+ }
+ function* unique(plans){
+  const seen=new Set();
+  for(const p of plans){
+   if(!p)continue;
+   const key=(input.autoAllocate?p.guards+';':'')+p.ids.slice().sort((a,b)=>a-b).join(',');
+   if(!seen.has(key)){seen.add(key);yield p;}
+  }
+ }
+ function edits(actual,previous){
+  return unique([project(actual),mergePosts(previous,actual)]);
+ }
+ return {starts:unique(suggestions()),edits};
+}
 // Edits are counted against the original multiset, even after many rounds.
 // Protect original units. Unused slots can be filled independently of the
 // number of original units that may be moved or removed.
@@ -1226,7 +1318,7 @@ function* growByMarginal({seed,k,r,cells,evaluate,canAdd,cache,onCache}){
 }
 
 // Search complete starting layouts. The guard quota takes the first placement numbers.
-function rallyOptimizer(input,scorer,random){
+function rallyOptimizer(input,scorer,random,warmStart){
  const {ordered,heat,mass,seedOrder,score}=scorer,k=input.limit,fixed=input.fixed||[],[guards,mobile]=input.rally.quotas;
  const mixed=guards>0&&mobile>0;
  const origins=Array.from(input.initial||[]);
@@ -1252,7 +1344,7 @@ function rallyOptimizer(input,scorer,random){
  let profile;
  const seed=()=>profile??=scorer.rallySeed();
  const history=input.history||[],cold=!exhaustive&&!originals.length&&!history.length&&k>0;
- const initial=repair(originals.length?originals:history[0]?.ids||seedOrder);
+ const initial=warmStart?.ids||repair(originals.length?originals:history[0]?.ids||seedOrder);
  let tested=0;
  function measure(plan){
   tested++;
@@ -1291,7 +1383,7 @@ function rallyOptimizer(input,scorer,random){
  // as a candidate before trying independent arrangements of the same size.
  const starts=[];
  if(saturated&&input.initialGuards?.length&&origins.length>k)starts.push(input.initialGuards.concat(originals));
- if(!exhaustive&&(cold||saturated)){
+ if(!warmStart&&!exhaustive&&(cold||saturated)){
   const profile=seed();starts.push(profile.ids);if(saturated&&profile.edge)starts.push(profile.edge);
  }
  for(const start of starts){
@@ -1316,7 +1408,7 @@ function rallyOptimizer(input,scorer,random){
    }
    return;
   }
-  for(const old of history)yield {ids:repair(old.ids)};
+  if(!warmStart)for(const old of history)yield {ids:repair(old.ids)};
   const bands=boundaryBandSeeds(ordered,legal,mass,k,input.radius);
   if(largeRallyPool&&mobile){
    const firstBand=bands.next();
@@ -1325,7 +1417,8 @@ function rallyOptimizer(input,scorer,random){
   }
   if(k){
    const profile=seed(),ids=repair(profile.ids);
-   if(!cold&&!saturated)yield {ids};
+   if(warmStart||!cold&&!saturated)yield {ids};
+   if(warmStart&&saturated&&profile.edge)yield {ids:repair(profile.edge)};
   }
   const parking=ordered.slice().sort((a,b)=>mass[a]-mass[b]||heat[b]-heat[a]||a-b);
   if(k>=8&&guards>mobile+input.rally.quotas[2]&&ordered.length){
@@ -1427,7 +1520,7 @@ function rallyOptimizer(input,scorer,random){
   assessLocal(ids){return consider({ids});},
   result:()=>({...best,tested}),cache:()=>null};
 }
-function guardOptimizer(input,scorer,random){
+function guardOptimizer(input,scorer,random,warmStart){
  const {score,ordered,seedOrder,denseSeedFirst,heat,merit,liveOrder,mass,baseFlags,statuses}=scorer;
  const copies=new Map();
  for(const id of input.initial||[])bump(copies,id,1);
@@ -1441,7 +1534,9 @@ function guardOptimizer(input,scorer,random){
  const edits=input.local?Math.max(1,Math.ceil(initial.length/10)):0;
  let ids=initial,value=score(initial),tested=initial.length||input.fixed?.length?1:0;
  const initialValue=value;
- if((input.guardHome||input.rearrange)&&ids.length<k){
+ if(warmStart){
+  ids=warmStart.ids;value=score(ids);tested++;
+ }else if((input.guardHome||input.rearrange)&&ids.length<k){
   ids=initial.slice();const used=countsOf(ids);
   for(const id of seedOrder){
    while(ids.length<k&&(used.get(id)||0)<(copies.get(id)||1)){ids.push(id);bump(used,id,1);}
@@ -1619,6 +1714,8 @@ function guardOptimizer(input,scorer,random){
   }
  }
  const iterator=interleaved(),primaryRecent=new Map(),countRecent=new Map();let feedback=null;
+ globalThis.CrateCacheDebug?.track('formation.recent',countRecent,512);
+ globalThis.CrateCacheDebug?.track('formation.recent',primaryRecent,512);
  let quick=!exhaustive&&k>0&&!initial.length&&!input.history?.length;
  function preferred(next,trial,old,previous){
   if(Math.abs(next-old)>1e-10)return next>old;
@@ -1649,7 +1746,7 @@ function guardOptimizer(input,scorer,random){
    for(const [id,count] of countsOf(trial))needed-=Math.min(count,originals.get(id)||0);
    if(needed>input.capacity)return false;
   }
-  if(recent.size>=512)recent.delete(recent.keys().next().value);
+  if(recent.size>=512){globalThis.CrateCacheDebug?.evict('formation.recent');recent.delete(recent.keys().next().value);}
   const next=evaluate(trial);
   recent.set(key,next);feedback={ids:trial,value:next};
   if((!input.guardHome||trial.length===k)&&preferred(next,trial,value,ids)){value=next;ids=trial;}
@@ -1681,17 +1778,33 @@ function allocationSearch(input,random){
  const fixed=input.fixed||[],original=input.initial||[],requested=input.rally.quotas;
  const total=requested.reduce((n,v)=>n+v,0),copies=countsOf(original),legal=new Set(input.candidates);
  let places=legal.size;for(const [id,n] of copies)if(legal.has(id))places+=n-1;
- const cap=Math.min(total-fixed.length,input.limit,places);
- const deployed=Math.max(fixed.length,Math.min(cap+fixed.length,total-requested[2]));
- const guards=Math.min(deployed,requested[0]),quotas=[guards,deployed-guards,total-deployed];
+ const locks=input.quotaLocks||0,lockedGuards=!!(locks&1),lockedMobile=!!(locks&2),lockedReserve=!!(locks&4);
+ const exactPosts=lockedReserve?total-requested[2]:lockedGuards&&lockedMobile?requested[0]+requested[1]:null;
+ const minPosts=Math.max(0,(exactPosts??((lockedGuards?requested[0]:0)+(lockedMobile?requested[1]:0)))-fixed.length);
+ const cap=Math.min((exactPosts??total)-fixed.length,input.limit,places);
+ if(cap<minPosts)throw Error('区域内可布阵的格子不足以满足锁定数量。');
+ function guardCount(n,preferred){return lockedGuards?requested[0]:lockedMobile?n-requested[1]:Math.min(n,Math.max(0,preferred));}
+ const deployed=fixed.length+Math.max(minPosts,Math.min(cap,total-requested[2]-fixed.length));
+ const guards=guardCount(deployed,requested[0]),quotas=[guards,deployed-guards,total-deployed];
  const setup={...input,limit:deployed-fixed.length,rally:{...input.rally,quotas}};
  const scorer=createScorer(setup);
- if(quotas[2]>=scorer.maxSlots){quotas[0]=deployed;quotas[1]=0;}
- const baseline=rallyOptimizer(setup,scorer,random);
+ if(!lockedGuards&&!lockedMobile&&quotas[2]>=scorer.maxSlots){quotas[0]=deployed;quotas[1]=0;}
+ const warm=warmLayouts(input,scorer),first=warm.starts.next().value;
+ let baseline;
  const {ordered}=scorer;
  let frontier=[],peak,best,tested=0,tolerance=input.tolerance,baseDone=false,prior,turn=0;
  // Fewer deployed vehicles ranks first, then fewer mobile vehicles. At the
  // same allocation, maximise score before considering the old positions.
+ const take=(order,n)=>{
+  const result=[],used=new Map();
+  for(const id of order){
+   if(result.length>=n)break;
+   if(!legal.has(id)||(used.get(id)||0)>=(copies.get(id)||1))continue;
+   result.push(id);used.set(id,(used.get(id)||0)+1);
+  }
+  return result;
+ };
+ const pool=ordered.flatMap(id=>Array(copies.get(id)||1).fill(id));
  const priority=(a,b)=>a.ids.length-b.ids.length||a.moving-b.moving;
  function choose(){
   const floor=peak.value*(1-tolerance/100);
@@ -1710,12 +1823,17 @@ function allocationSearch(input,random){
   frontier=frontier.filter(old=>!dominates(plan,old));
   frontier.push(plan);frontier.sort(priority);choose();
  }
- function evaluate(ids,guards){
+ function evaluate(ids,guards,repair=false){
+  if(ids.length<minPosts||ids.length>cap){
+   if(!repair)return;
+   ids=ids.length>cap?ids.slice(0,cap):take([...ids,...original,...scorer.seedOrder,...pool],minPosts);
+  }
   tested++;
   const n=ids.length+fixed.length,reserve=total-n;
+  guards=guardCount(n,guards);
   // Reserves alone cover all free spaces. Holding every deployed post can
   // also preserve extra recipients on shared or otherwise stranded posts.
-  if(reserve>=scorer.maxSlots)guards=n;
+  if(!lockedGuards&&!lockedMobile&&reserve>=scorer.maxSlots)guards=n;
   let moving=n-guards;
   if(moving){
    const needed=Math.max(0,scorer.maxSlots-reserve);
@@ -1724,7 +1842,7 @@ function allocationSearch(input,random){
     if(Number.isFinite(bound)){
      // Unique reachable posts: this many movers attain the same upper
      // bound at every drop. Prefer the equivalent plan with more guards.
-     moving=needed;guards=n-moving;
+     if(!lockedGuards&&!lockedMobile){moving=needed;guards=n-moving;}
      if(!frontier.some(old=>dominates(old,{ids,moving,value:bound})))
       offer(ids,scorer.rankedRoles(ids,guards,reserve),bound);
      return;
@@ -1745,25 +1863,11 @@ function allocationSearch(input,random){
   if(mobile>needed&&scorer.fillsWindow(needed,reserve))evaluate(p.ids,n-mobile);
   else offer(p.ids,p.roles,p.value);
  }
- baselineBest();
- evaluate([],fixed.length);
- const take=(order,n)=>{
-  const result=[],used=new Map();
-  for(const id of order){
-   if(result.length>=n)break;
-   if(!legal.has(id)||(used.get(id)||0)>=(copies.get(id)||1))continue;
-   result.push(id);used.set(id,(used.get(id)||0)+1);
-  }
-  return result;
- };
- // Recheck the matching background winner against the live board before the
- // first publication, including on boards small enough to enumerate exactly.
- const seed=input.seedMaximum&&!fixed.length&&input.history?.[0];
- if(seed&&Array.isArray(seed.roles)&&seed.roles.length===seed.ids.length){
-  const ids=take(seed.ids,cap);
-  if(ids.length===seed.ids.length)evaluate(ids,seed.roles.filter(role=>!role).length);
+ function startBaseline(){
+  if(!baseline){baseline=rallyOptimizer(setup,scorer,random);baselineBest();}
  }
- const pool=ordered.flatMap(id=>Array(copies.get(id)||1).fill(id));
+ if(first)evaluate(first.ids,first.guards,true);
+ else{startBaseline();evaluate([],fixed.length,true);}
  const rand=n=>Math.floor(random()*n);
  function* examine(ids){
   const count=ids.length+fixed.length;
@@ -1803,16 +1907,9 @@ function allocationSearch(input,random){
   }
  }
  function* proposals(){
+  if(first)yield [[],fixed.length];
   if(exact){yield* enumerate([],0);return;}
-  // Try the imported headcounts on the current map before comparing other quotas.
-  const current=take(original,cap),marked=countsOf(input.initialGuards||[]);
-  const roles=current.map(id=>{if(!marked.has(id))return 1;bump(marked,id,-1);return 0;}).concat(input.fixedRoles||fixed.map(()=>0));
-  yield [current,roles.filter(v=>!v).length];yield* examine(current);
-  for(const h of input.history||[]){
-   const ids=take(h.ids,cap);
-   if(h.roles?.length===ids.length+fixed.length&&ids.every((id,i)=>id===h.ids[i]))yield [ids,h.roles.filter(v=>!v).length];
-   yield* examine(ids);
-  }
+  if(first)yield* examine(first.ids);
   const rimCount=Math.min(cap,Math.max(0,total-scorer.maxSlots-fixed.length));
   const rim=rimCount?scorer.rallySeed([rimCount+fixed.length,0,total-rimCount-fixed.length]):null;
   const order=rim?.edge||rim?.priority||scorer.seedOrder;
@@ -1820,7 +1917,7 @@ function allocationSearch(input,random){
   for(const n of new Set([rimCount,cap,Math.ceil(cap/2),Math.ceil(cap/4)]))if(n){
    yield* examine(take(order,n));if(rim?.priority)yield* examine(take(rim.priority,n));
   }
-  if(rimCount>=32){
+  if(!locks&&rimCount>=32){
    boundaryOrders=[...new Set([order,rim?.priority].filter(Boolean))].map(path=>{
     const ids=take(path,rimCount);return {order:ids,cap:ids.length,scores:new Map()};
    }).filter(lane=>lane.cap);
@@ -1853,16 +1950,23 @@ function allocationSearch(input,random){
     }
    }
    // A poor local arrangement may require changing several positions together.
-   const size=rand(cap+1),start=rand(Math.max(1,ordered.length));
+   const size=minPosts+rand(cap-minPosts+1),start=rand(Math.max(1,ordered.length));
    const trial=take(ordered.slice(start).concat(ordered.slice(0,start)),size);
    yield* examine(trial);
   }
  }
  const generator=proposals();
+ let warmTurn=0,warming=!!first;
  return {cache:()=>null,
-  result:()=>({...best,tolerance,peakValue:peak.value,peakPlan:best===peak?null:{ids:peak.ids,roles:peak.roles},tested:tested+baseline.result().tested}),
+  result:()=>({...best,tolerance,peakValue:peak.value,peakPlan:best===peak?null:{ids:peak.ids,roles:peak.roles},tested:tested+(baseline?.result().tested||0)}),
+  checkLayout(plan){for(const p of warm.edits(plan,peak))evaluate(p.ids,p.guards,true);},
   setTolerance(percent){tolerance=percent;choose();boundaryFloor=-1;},
   step(){
+   if(warming&&(warmTurn++<3||warmTurn%4===0)){
+    const next=warm.starts.next();
+    if(!next.done){evaluate(next.value.ids,next.value.guards,true);return false;}
+    warming=false;
+   }
    if(boundaryOrders.length){
     const floor=peak.value*(1-tolerance/100);
     if(boundaryFloor<0||floor>boundaryFloor*1.01){
@@ -1873,7 +1977,7 @@ function allocationSearch(input,random){
      boundaryPass=null;
     }
    }
-   if(!exact&&!baseDone&&turn++%4===3){baseDone=baseline.step();baselineBest();return false;}
+   if(!exact&&!baseDone&&turn++%4===3){startBaseline();baseDone=baseline.step();baselineBest();return false;}
    const next=generator.next();if(next.done)return true;
    evaluate(...next.value);return false;
   }};
@@ -1881,9 +1985,25 @@ function allocationSearch(input,random){
 
 function optimizer(input,random=Math.random){
  if(input.autoAllocate)return allocationSearch(input,random);
- const scorer=createScorer(input),broad=input.rally?rallyOptimizer(input,scorer,random):guardOptimizer(input,scorer,random);
+ const scorer=createScorer(input),warm=!input.local&&(input.rally||input.guardHome)?warmLayouts(input,scorer):null;
+ const first=warm?.starts.next().value;
+ const broad=input.rally?rallyOptimizer(input,scorer,random,first):guardOptimizer(input,scorer,random,first);
+ const search=rearrangement(input,scorer,random,broad);
+ if(!warm)return search;
+ let turn=0,warming=!!first;
+ return {...search,checkLayout(plan){for(const p of warm.edits(plan,broad.result()))broad.assessLocal(p.ids);},step(){
+  if(warming&&(turn++<3||turn%4===0)){
+   const next=warm.starts.next();
+   if(!next.done){broad.assessLocal(next.value.ids);return false;}
+   warming=false;
+  }
+  return search.step();
+ }};
+}
+function rearrangement(input,scorer,random,broad){
  if(!input.rearrange||!input.initial?.length||!input.limit||broad.exhaustive)return broad;
- const k=input.limit,originalCounts=countsOf(input.initial),start=broad.result(),anchor=start.ids.filter(id=>originalCounts.has(id)).slice(0,k);
+ const k=input.limit,originalCounts=countsOf(input.initial),start=broad.result();
+ const anchor=input.initial.length>k?byMerit(input.initial,scorer.merit).slice(0,k):input.initial;
  const edits=Math.max(1,Math.ceil(anchor.length/10)),legal=new Set(scorer.ordered);
  let local=start,turn=0,localTurns=4,localGain=0,broadGain=0;
  function candidate(){
@@ -1912,9 +2032,9 @@ function optimizer(input,random=Math.random){
   const done=broad.step();broadGain+=Math.max(0,broad.result().value-was);return done;
  }};
 }
-if(typeof module!=='undefined')module.exports={createScorer,optimizer,ridgeSeeds,boundaryBandSeeds,cornerSeeds,cornerCourts,annealingPool,repairedSeeds,nearOriginal,repairCount,growByMarginal};
+if(typeof module!=='undefined')module.exports={createScorer,optimizer,warmLayouts,ridgeSeeds,boundaryBandSeeds,cornerSeeds,cornerCourts,annealingPool,repairedSeeds,nearOriginal,repairCount,growByMarginal};
 else{
- let engine,timer,paused=false,sent=null,sentCache=null,last=0,started=0,nextApply=0,shared=false,deadline=Infinity;
+ let engine,timer,paused=false,sent=null,sentCache=null,last=0,started=0,nextApply=0,shared=false,deadline=Infinity,idlePause=null,pendingLayout=null;
  function publish(done=false,force=false,checkpoint=false,expired=false){
   const current=engine.result(),improved=!sent||current.ids!==sent.ids||current.roles!==sent.roles||current.peakValue!==sent.peakValue;
   const update=force||improved||done;
@@ -1926,6 +2046,10 @@ else{
  function run(charged=0){
   try{
    const from=performance.now(),until=from+(shared?6:25);
+   if(pendingLayout){
+    const {plan,ticket}=pendingLayout;pendingLayout=null;
+    engine.checkLayout(plan);publish();postMessage({checkedLayout:ticket});
+   }
    if(from>=deadline){publish(false,true,false,true);return;}
    do{if(engine.step()){publish(true);return;}}while(performance.now()<until);
    const now=performance.now();
@@ -1942,9 +2066,21 @@ else{
   try{
    if(data.action==='scoreBoard')postMessage({value:scoreBoard(data)});
    else if(data.action==='rankPlacement')postMessage({order:createScorer(data.input).placementOrder(prefix=>postMessage({prefix}))});
-   else if(data.action==='start'){started=performance.now();shared=!!data.shared;deadline=data.finiteMs?started+data.finiteMs:Infinity;engine=optimizer(data.input);nextApply=started+2000;if(engine.result().tested)publish(false,true);run(performance.now()-started);}
+   else if(data.action==='start'){
+    started=performance.now();shared=!!data.shared;deadline=data.finiteMs?started+data.finiteMs:Infinity;
+    if(data.checkOnly){
+     engine=optimizer(data.input);engine.checkLayout(data.checkOnly);publish(false,true,false,true);return;
+    }
+    engine=optimizer(data.input);nextApply=started+2000;if(engine.result().tested)publish(false,true);run(performance.now()-started);
+   }
+   else if(data.action==='checkLayout')pendingLayout=data;
    else if(data.action==='share'){shared=!!data.shared;}
-   else if(data.action==='duration'){deadline=data.finiteMs?performance.now()+data.finiteMs:Infinity;}
+   else if(data.action==='idle'){
+    const now=performance.now();
+    if(data.blocked&&idlePause===null){idlePause=now;clearTimeout(timer);}
+    if(!data.blocked&&idlePause!==null){deadline+=now-idlePause;idlePause=null;run();}
+   }
+   else if(data.action==='duration'){deadline=data.finiteMs?(idlePause??performance.now())+data.finiteMs:Infinity;}
    else if(data.action==='tolerance'){engine.setTolerance(data.value);publish(false,true,true);}
    else if(data.action==='pause'){paused=true;clearTimeout(timer);publish(false,true);}
    else if(data.action==='resume'&&paused){paused=false;nextApply=performance.now()+2000;run();}

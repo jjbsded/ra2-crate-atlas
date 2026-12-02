@@ -14,19 +14,19 @@
 
 ## 直接使用
 
-**v0.6.0 Windows 64 位完整版：[ZIP 包](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.6.0/CrateAtlas-v0.6.0-Windows-x64.zip) · [7z 包（下载更小）](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.6.0/CrateAtlas-v0.6.0-Windows-x64.7z)**。两种包内容完全相同；7z 需要支持该格式的解压工具。完整解压后双击 **启动工具.cmd** 或 **Start Crate Atlas.cmd**。无需安装 Python、Node.js 或游戏；自带运行环境、官方地图和校验过的原版资源。游戏目录为可选项，发布包不携带具体 Mod 配置或素材。
+**v0.7.0 Windows 64 位完整版：[ZIP 包](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Windows-x64.zip) · [7z 包（下载更小）](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Windows-x64.7z)**。两种包内容完全相同；7z 需要支持该格式的解压工具。完整解压后双击 **启动工具.cmd** 或 **Start Crate Atlas.cmd**。无需安装 Python、Node.js 或游戏；自带运行环境、官方地图和校验过的原版资源。游戏目录为可选项，发布包不携带具体 Mod 配置或素材。
 
-**v0.6.0 Toy：[ZIP 包](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.6.0/CrateAtlas-v0.6.0-Toy-Web.zip)**。只维护这一个 Toy，合并官方地图预计算查看和自定义地图浏览器本地计算，保留原生无损图集。ZIP 不超过 50,000,000 字节；完整解压后双击 **Start Toy.cmd**，使用 Windows 自带 PowerShell/.NET，无需 Python、Node.js 或游戏。也可部署到 HTTPS 静态站点。
+**v0.7.0 Toy：[ZIP 包](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Toy-Web.zip)**。只维护这一个 Toy，在浏览器中分析内置官方地图和自定义地图，保留原生无损图集。ZIP 不超过 50,000,000 字节；完整解压后双击 **Start Toy.cmd**，使用 Windows 自带 PowerShell/.NET，无需 Python、Node.js 或游戏。也可部署到 HTTPS 静态站点。
 
-[发布说明与附件](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.6.0) · SHA-256：[完整版 ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.6.0/CrateAtlas-v0.6.0-Windows-x64.zip.sha256) / [完整版 7z](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.6.0/CrateAtlas-v0.6.0-Windows-x64.7z.sha256) / [Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.6.0/CrateAtlas-v0.6.0-Toy-Web.zip.sha256)。升级请解压到新目录，区域划分迁移见 [使用与迁移](PORTABLE.md)。
+[发布说明与附件](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.7.0) · SHA-256：[完整版 ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Windows-x64.zip.sha256) / [完整版 7z](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Windows-x64.7z.sha256) / [Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Toy-Web.zip.sha256)。升级请解压到新目录，区域划分迁移见 [使用与迁移](PORTABLE.md)。
 
-v0.6.0 使用绘图版本 19：加入地图纹理变体、原生 VPL 光照、载具阴影与四种单位部署外观，修正所属色、DPI 显示、图层控制和启动缓存。Toy 使用与完整版相同的显示规则；概率算法及无损数据保持原样。自动区域划分增加严格的“总倍率 > 50×”或条件。使用与构建见 [Toy 说明](TOY.md)，跨工具移植见 [统一渲染接入文档](docs/rendering-porting-guide.md)。
+v0.7.0 支持同步切换 2D 和 3D 视野、从游戏目录选择战役地图，以及按锁定数量搜索布阵。详见 [Toy 说明](TOY.md)和[渲染文档](docs/rendering-porting-guide.md)。
 
 “Code → Download ZIP”仅提供源码和小型组件，直接使用请选择上面的便携包。源码运行方式见下文；index.html 的概率演示可直接打开。
 
 ## 功能
 
-- 内置官方地图：248 份原始文件按地图布局、玩家起点和刷箱设置去重为 213 项；不因建造、科技、战斗属性或奖励权重不同而重复列出。支持拼音、英文名、人数、面积和气候排序，默认复刻游戏菜单的登记顺序。原版地图同时支持尤复规则，标记为“原版+尤里”；检测到禁用或限制自然刷箱时给出提示，仍保留概率计算。
+- 内置官方地图：248 份原始文件按地图布局、玩家起点和刷箱设置去重为 199 项；不因建造、科技、战斗属性或奖励权重不同而重复列出。支持拼音、英文名、人数、面积和气候排序，默认复刻游戏菜单的登记顺序。原版地图也可使用尤复规则分析。两个版本的官方菜单都收录的地图标记为“原版+尤复”；检测到禁用或限制自然刷箱时给出提示，仍保留概率计算。
 - 解码原始地形、高度、覆盖物和地图初始建筑／单位，占用判定独立于图像。
 - 按原版静态模型计算下一次放箱的精确概率，最终概率显示两位有效数字，普通格以 1× 为基准。
 - 完整版与 Toy 版均支持区域自动划分，玩家可设为 A–D 小队、中立（默认，各自独立）或空。同队共享区域且互不阻挡；统计模式用区域色方块、队伍字母及空位红叉标记玩家。中心标签显示名称与总概率，名字字号为概率的 70%、垂直居中，统一外白内黑双层描边；设置自动保存，支持撤销／重做与同步导出。

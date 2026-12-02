@@ -21,10 +21,13 @@ const catalog=require('./official-maps/catalog.json'),english=process.env.SIM_LA
   assert(await page.locator('#shipyardStatus').evaluate(e=>e.parentElement.firstElementChild===e),'Shipyard declaration is the first line of the coast tab');
   assert((await page.locator('#shipyardStatus').getAttribute('title')).includes('TechLevel'));
   let signature=null;
-  for(const [file,match]of [['shipyard-none.yrm',english?/no ban detected/:/未检测到禁用代码/],['shipyard-partial.yrm',english?/disabled by map: Allied shipyard/:/地图已禁用 盟军船厂/],['shipyard-all.yrm',english?/all disabled/:/禁用全部船厂/]]){
+  for(const [file,match]of [['shipyard-none.yrm',null],['shipyard-partial.yrm',english?/disabled by map: Allied shipyard/:/地图已禁用 盟军船厂/],['shipyard-all.yrm',english?/all disabled/:/禁用全部船厂/]]){
    await page.locator('#version').selectOption('yr');await page.locator('#mapFile').setInputFiles(path.resolve('output/official-same-name-qa/'+file));
    await page.waitForFunction(file=>CrateMapViewer.state.data.metadata.filename===file&&!CrateMapViewer.state.busy,file,{timeout:180000});await page.locator('#seaLandCellsTab').click();
-   await page.waitForFunction(()=>!document.getElementById('shipyardStatus').textContent.includes('检查中')&&!document.getElementById('shipyardStatus').textContent.includes('checking'),null,{timeout:120000});assert.match(await page.locator('#shipyardStatus').textContent(),match);
+   await page.waitForFunction(()=>!!CrateMapViewer.state.data.metadata.shipyards,null,{timeout:120000});
+   const notice=page.locator('#shipyardStatus');
+   if(match){assert(await notice.isVisible());assert.match(await notice.textContent(),match);}
+   else{assert(await notice.isHidden());assert.equal(await notice.textContent(),'');}
    const actual=await page.evaluate(async()=>{const d=CrateMapViewer.state.data,bytes=new TextEncoder().encode(JSON.stringify([d.cells.map(c=>[c.x,c.y,c.terms]),d.probability.exact]));return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].join(',');});
    if(signature)assert.equal(actual,signature,'Shipyard declaration is advisory and must not change crate calculation');else signature=actual;
   }

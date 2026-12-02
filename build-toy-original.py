@@ -47,6 +47,7 @@ def pack_pair(ore,clear,rects,atlases):
         commands=columns,layers=layers,tiles={k:parts(v) for k,v in ore['tiles'].items()},
         terrainVariants=ore.get('terrainVariants',{}),
         sprites={k:None if v is None else [ids[v[0]],*v[1:]] for k,v in ore['sprites'].items()},
+        **{k:ore[k] for k in ('objectFoundations','spriteFoundations') if k in ore},
         objects=[[*v[:-1],parts(v[-1])] for v in ore['objects']])
 
 def pixel_digest(image):
@@ -161,7 +162,7 @@ def build(args):
             path=out/url;value=json.loads(gzip.decompress(path.read_bytes()))
             value['rendering'].pop('simplified',None)
             value['rendering']['version']=RENDER_VERSION
-            value['rendering']['original']=dict(version=1,index='../../../art/'+built[tuple(pair)],layout=state)
+            value['rendering']['original']=dict(version=1,index='../../../art/'+built[tuple(pair)],layout=state,terrainLighting=1)
             path.write_bytes(gzip.compress(dumps(value),compresslevel=9,mtime=0))
     catalog['artwork']=dict(style='original',compact=True,lossless=True,sharedAtlases=True)
     keep={v['file'] for v in atlases}|set(built.values())

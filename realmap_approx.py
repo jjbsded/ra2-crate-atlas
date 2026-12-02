@@ -3,6 +3,8 @@
 Search ordering and finite retries use the existing integer solver. Precision
 of that arithmetic does not establish accuracy of the assumed game state.
 """
+from functools import cache
+
 from realmap_parser import CLIFF, LANDS, land_after, project_match
 from realmap_bridges import elevated
 from realmap_format import number, yes
@@ -37,6 +39,37 @@ def prepare(cells, res, theater, meta, reason=None):
     meta['cliffBackImpassability'] = int(cliff)
     unknown_points = prepared.setdefault('approxUnknown', set()) if interactive else None
     risk_unknown = prepared.setdefault('riskUnknown', set()) if interactive else None
+    # Scope these lookups to this effective ruleset, including map overrides.
+    @cache
+    def movement(land):
+        return tuple(numeric(land, key, number(stock[land].get(key, '0'))) != 0
+                     for key in ('TRACK', 'FOOT', 'FLOAT'))
+
+    @cache
+    def known_movement(land):
+        try:
+            for key in ('TRACK', 'FOOT', 'FLOAT'):
+                number(rules.get(land, {}).get(key, '0'))
+            return True
+        except (ValueError, TypeError):
+            return False
+
+    @cache
+    def post_blocked(land):
+        try:
+            costs = rules.get(land, {})
+            return number(costs.get('TRACK', '0')) == 0 and number(costs.get('FOOT', '0')) == 0
+        except (ValueError, TypeError):
+            return None
+
+    @cache
+    def crate_definition(water):
+        name = rules.get('CRATERULES', {}).get('WATERCRATEIMG' if water else 'CRATEIMG', 'WCRATE' if water else 'CRATE')
+        cfg = rules.get(name.upper())
+        if cfg and yes(cfg.get('CRATE', 'no')) and not yes(cfg.get('WALL', 'no')):
+            return cfg
+        return None
+
     for p in dirty:
         c = cells[p]
         causes = []
@@ -63,9 +96,7 @@ def prepare(cells, res, theater, meta, reason=None):
         if c['bridge'] and c['slope'] > 4:
             causes.append('复杂坡面桥梁的加载规则未验证')
         land = LANDS[c['land']].upper()
-        for name in ('TRACK', 'FOOT', 'FLOAT'):
-            default = number(stock[land].get(name, '0'))
-            c[name.lower()] = numeric(land, name, default) != 0
+        c['track'], c['foot'], c['float'] = movement(land)
         if elevated(c):
             c['track'] = c['foot'] = c['float'] = True
         c['wall'] = bool(cfg and yes(cfg.get('WALL', 'no')))
@@ -85,19 +116,17 @@ def prepare(cells, res, theater, meta, reason=None):
         # Artwork and unrelated rule errors do not erase readable terrain
         # predictions. Unknown terrain/overlays remain explicitly unknown.
         if c['rawLand'] is not None and not c.get('terrainError') and not c.get('overlayUnknown') and (c['overlay'] == 255 or cfg):
-            crate_rules = rules.get('CRATERULES', {})
-            name = crate_rules.get('WATERCRATEIMG' if c['land'] == 2 else 'CRATEIMG', 'WCRATE' if c['land'] == 2 else 'CRATE').upper()
-            crate_cfg = rules.get(name)
-            if crate_cfg and yes(crate_cfg.get('CRATE', 'no')) and not yes(crate_cfg.get('WALL', 'no')):
+            crate_cfg = crate_definition(c['land'] == 2)
+            if crate_cfg and known_movement(land):
                 try:
                     post = land_after(c['rawLand'], c['slope'], crate_cfg, c['higher'], int(cliff))
                     cost = LANDS[post].upper()
                     # A malformed cost can still use a probability fallback,
                     # but must not be advertised as a known terrain prediction.
-                    for key in ('TRACK', 'FOOT', 'FLOAT'): number(rules.get(land, {}).get(key, '0'))
-                    blocked = number(rules.get(cost, {}).get('TRACK', '0')) == 0 and number(rules.get(cost, {}).get('FOOT', '0')) == 0
-                    c.update(postLand=post, riskKnown=True,
-                        rockTransition=bool(not elevated(c) and c['land'] != 3 and post == 3 and c['status'] == 'crate' and (c['track'] or c['foot']) and blocked))
+                    blocked = post_blocked(cost)
+                    if blocked is not None:
+                        c.update(postLand=post, riskKnown=True,
+                            rockTransition=bool(not elevated(c) and c['land'] != 3 and post == 3 and c['status'] == 'crate' and (c['track'] or c['foot']) and blocked))
                 except (ValueError, IndexError, TypeError):
                     pass
         if risk_unknown is not None:

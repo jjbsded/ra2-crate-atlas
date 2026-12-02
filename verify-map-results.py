@@ -71,8 +71,65 @@ class ResultChecks(unittest.TestCase):
                     context = ModResources(root, other/'source.map')
                     other_meta = {**meta, 'sourceSha256':sha(changed), 'rulesSha256':sha(context.rules_bytes)}
                     map_results.resource_context(dict(metadata=other_meta), other/'result.json')
-                self.assertEqual(len(map_results._contexts), 2)
+                self.assertEqual(len(map_results._contexts), 4)
+                calls = constructor.call_count
+                map_results.resource_context(report, path)
+                self.assertEqual(constructor.call_count, calls)
             map_results._contexts.clear()
+
+    def test_shared_memory_pressure(self):
+        from map_memory import MemoryCache, MemoryBudget
+        pool = MemoryBudget()
+        pool.limit, pool.next_sample = 100, float('inf')
+        reports = MemoryCache(pool, 'test.memory.reports', 4)
+        disposable = MemoryCache(pool, 'test.memory.low-priority', 1)
+        for i in range(4):
+            reports.put(i, i, 10)
+        disposable.put('old', 1, 35)
+        disposable.put('new', 2, 25)
+        self.assertEqual(len(disposable), 2)
+        reports.put(4, 4, 10)
+        self.assertIsNone(disposable.get('old'))
+        self.assertEqual(disposable.get('new'), 2)
+        self.assertEqual(len(reports), 5)
+        self.assertEqual(disposable.put('oversized', 'usable-now', 101), 'usable-now')
+        self.assertIsNone(disposable.get('oversized'))
+        self.assertEqual(len(reports), 5)
+        pool.limit = 16
+        with pool.lock:
+            pool.trim()
+        self.assertLessEqual(reports.bytes + disposable.bytes, 16)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory change notifications')
+    def test_terrain_resource_invalidation(self):
+        from realmap_3d import TerrainRevision
+        from terrain3d_resources import SourceWatch
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); game = root/'game'; game.mkdir(); analysis = root/'map'; analysis.mkdir()
+            path = analysis/'result.json'; source = analysis/'source.map'
+            source.write_bytes(b'old')
+            loose = game/'test.tem'; loose.write_bytes(b'old')
+            state = TerrainRevision.__new__(TerrainRevision)
+            state.watch = SourceWatch([game]); state.map_watch = SourceWatch([analysis])
+            state.has_source=True; state.external_includes=False
+            report = dict(metadata=dict(sourceSha256=hashlib.sha256(b'old').hexdigest()))
+            # The watcher must survive the HTTP thread that created it.
+            import threading
+            def replace_watches():
+                state.watch = SourceWatch([game])
+                state.map_watch = SourceWatch([analysis])
+            worker = threading.Thread(target=replace_watches)
+            worker.start(); worker.join()
+            self.assertTrue(state.unchanged(report,path))
+            (analysis/'.in-use').write_text('heartbeat')
+            self.assertTrue(state.unchanged(report,path))
+            stat = loose.stat(); loose.write_bytes(b'new')
+            os.utime(loose, ns=(stat.st_atime_ns,stat.st_mtime_ns))
+            self.assertFalse(state.unchanged(report,path))
+            state.watch = SourceWatch([game]); source.write_bytes(b'new')
+            with self.assertRaises(ValueError):
+                state.unchanged(report,path)
+            del state
 
     def test_import_has_no_renderer_or_game_asset_side_effect(self):
         subprocess.run([sys.executable, '-B', '-c',

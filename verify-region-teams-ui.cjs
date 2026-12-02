@@ -42,7 +42,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   await page.locator('#regionColor').dispatchEvent('change');await page.waitForTimeout(400);
   await page.locator('#regionAutoSettings').screenshot({path:path.join(out,name+'-teams.png')});
   await page.locator('#regionAutoSettings').evaluate(e=>e.open=false);await page.locator('#canvasHost').screenshot({path:path.join(out,name+'-map.png')});
-  await page.evaluate(()=>{qaPlayers=[];});const download=page.waitForEvent('download');await page.locator('#mapImageExport').click();await(await download).saveAs(path.join(out,name+'-map.jpg'));
+  await page.evaluate(()=>{qaPlayers=[];});const download=page.waitForEvent('download');await page.locator('#mapImageExport').click();await(await download).saveAs(path.join(out,name+'-map.webp'));
   assert.ok(await page.evaluate(()=>qaPlayers.some(p=>p.canvas==='thumbnail'&&p.styles&&Object.values(p.styles).some(p=>p.empty))),'Export retains the inactive start marker');
   const saved=await read();await page.locator('#mineralToggle').click();await page.waitForFunction(()=>!CrateMapViewer.state.busy&&CrateMapViewer.state.data.metadata.treesEnabled===false,null,{timeout:120000});assert.deepEqual((await read()).appliedTeams,saved.appliedTeams);assert.deepEqual((await read()).regions,saved.regions);
   await page.locator('#viewMode').click();assert.ok(await page.evaluate(()=>{qaPlayers=[];CrateMapViewer.draw();return qaPlayers.filter(p=>p.canvas==='map').every(p=>p.styles===null);}),'Normal view keeps original player marks');

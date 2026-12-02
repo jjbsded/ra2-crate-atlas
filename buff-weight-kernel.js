@@ -50,7 +50,7 @@
      for(let r=0;r<g.group.p;r++){const weight=polynomial(coeff,offsets[r]+fixedOffset)/center/BASE/g.group.p;for(const pair of g.group.pairs[r])if(requested&(1<<(pair>>>5)))out[pair]+=weight;}
     }
    }
-   if(!(baseline>0))return null;const scale=absolute?N:1/baseline;for(let i=0;i<out.length;i++)out[i]*=scale;return out;
+   if(!(baseline>0))return null;out.absoluteScale=absolute?1:N*baseline;const scale=absolute?N:1/baseline;for(let i=0;i<out.length;i++)out[i]*=scale;return out;
   }};
  }
  const calculate=(terminal,N,limit,absolute=false)=>prepare(terminal,N,limit)?.calculate(new Map(),undefined,absolute)||null;

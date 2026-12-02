@@ -30,5 +30,57 @@
   function end(){if(!inputActive)return;inputActive=false;until=Math.min(until,now()+60);armTimer();}
   return {leave,resume,input,move,end,configure(options){if(options.warm)warm=options.warm;if(options.canWarm)canWarm=options.canWarm;},get blocked(){return blocked();},wait(){return blocked()?new Promise(resolve=>waiters.add(resolve)):Promise.resolve();},subscribe(fn){listeners.add(fn);fn(blocked());return()=>listeners.delete(fn);},get status(){return {...stats,blocked:blocked(),waiting:waiters.size,warming:!!iterator,remainingMs:Math.max(0,until-now())};}};
  }
- const api={create};root.CrateInteractionPriority=api;root.CrateMapPriority=create();if(typeof module!=='undefined')module.exports=api;
+ // Speculative work gets one admission per browser idle turn. Task-specific guards
+ // (e.g. cache headroom) park entries until their owner or a state change wakes them.
+ function createIdleWork({
+  request=fn=>root.requestIdleCallback?root.requestIdleCallback(fn):root.setTimeout(fn,0),
+  cancel=id=>root.requestIdleCallback?root.cancelIdleCallback(id):root.clearTimeout(id),
+  inputPending=()=>root.navigator?.scheduling?.isInputPending?.({includeContinuous:true})
+ }={}){
+  const queue=new Set(),busy=new Set(),listeners=new Set();
+  let turn=null,dispatched=0;
+  const next=()=>{for(const entry of queue)if(entry.ready())return entry;};
+  function wake(){
+   if(turn===null&&!busy.size&&queue.size&&next())turn=request(run);
+  }
+  function run(deadline){
+   turn=null;
+   if(busy.size)return;
+   if(inputPending()||(deadline&&deadline.timeRemaining()<2)){wake();return;}
+   const entry=next();if(!entry)return;
+   queue.delete(entry);dispatched++;
+   try{entry.fn(deadline);}finally{wake();}
+  }
+  function schedule(fn,ready=()=>true){
+   const entry={fn,ready};queue.add(entry);wake();
+   return ()=>{queue.delete(entry);if(!queue.size&&turn!==null){cancel(turn);turn=null;}};
+  }
+  function setBusy(key,value){
+   const before=busy.size>0;
+   if(value)busy.add(key);else busy.delete(key);
+   if(before===(busy.size>0))return;
+   if(busy.size&&turn!==null){cancel(turn);turn=null;}
+   for(const fn of listeners)fn(!!busy.size);
+   wake();
+  }
+  function subscribe(fn){listeners.add(fn);fn(!!busy.size);return ()=>listeners.delete(fn);}
+  function turnWhenIdle(signal){
+   signal.throwIfAborted();
+   return new Promise((resolve,reject)=>{
+    const cancel=schedule(()=>{signal.removeEventListener('abort',abort);resolve();});
+    const abort=()=>{cancel();reject(signal.reason);};
+    signal.addEventListener('abort',abort,{once:true});
+   });
+  }
+  function wait(signal){signal.throwIfAborted();return busy.size?turnWhenIdle(signal):Promise.resolve();}
+  function hold(){const key=Symbol();setBusy(key,true);return ()=>setBusy(key,false);}
+  return {schedule,wake,setBusy,hold,subscribe,wait,turnWhenIdle,get blocked(){return !!busy.size;},
+   get status(){return {pending:queue.size,blocked:!!busy.size,dispatched};}};
+ }
+ const idle=createIdleWork();root.CrateIdleWork=idle;
+ const visibility=()=>idle.setBusy('hidden',!!root.document?.hidden);
+ root.document?.addEventListener?.('visibilitychange',visibility);visibility();
+ const api={create,createIdleWork,idle};root.CrateInteractionPriority=api;
+ root.CrateMapPriority=create({frame:fn=>idle.schedule(fn),cancelFrame:cancel=>cancel()});
+ if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

@@ -6,7 +6,7 @@ const canvas=$('scene'),ctx=canvas.getContext('2d');
 const preview=$('outputPreview'),previewCanvas=$('previewScene'),previewCtx=previewCanvas.getContext('2d');
 let trace,time=0,playing=false,last=0,playbackFrame=0,lastRecord=-1,forceComplete=true,minMultiplier=0,transparency=45;
 const secondsDirty=new Set(),rasterSizes=new WeakMap();let resizeFrame=0;
-let assetsReady=false,snapshotBusy=false,videoBusy=false;
+let assetsReady=false,videoBusy=false;
 M.SCENES.forEach(scene=>{
  const option=document.createElement('option');
  option.value=scene.id;option.textContent=scene.name;$('preset').append(option);
@@ -99,11 +99,10 @@ function hasOrigin(){return Array.isArray(trace?.initial);}
 function updateAvailability(){
  const selected=hasOrigin();
  for(const id of ['play','prev','next','seek','densityDownload','timingDownload','trace'])$(id).disabled=!selected;
- $('snapshot').disabled=!selected||!assetsReady||snapshotBusy;
  $('exportCurrent').disabled=!selected||videoBusy;
  $('exportAll').disabled=!selected||videoBusy;
  $('densitySummary').hidden=activeTiming.phases.heatmap?.enabled===false;
- for(const id of ['play','prev','next','seek','densityDownload','timingDownload','trace','snapshot','exportCurrent','exportAll']){
+ for(const id of ['play','prev','next','seek','densityDownload','timingDownload','trace','exportCurrent','exportAll']){
   const control=$(id);
   if(!selected){
    control.dataset.originRequired='';control.title=_t('需要选择起点坐标');
@@ -143,7 +142,7 @@ function build(){
   }else next=M.buildTrace(draft);
   trace=T.apply(H.decorate(next),activeTiming);
   syncThreshold();time=0;playing=false;forceComplete=true;lastRecord=-1;
-  $('seek').max=trace.duration;$('error').textContent='';$('snapshotStatus').textContent='';
+  $('seek').max=trace.duration;$('error').textContent='';
   $('exportLink').style.display='none';syncTiming();updateAvailability();draw();
  }catch(e){$('error').textContent=e.message;}
 }
@@ -248,22 +247,6 @@ window.onkeydown=e=>{
  if(e.code==='Space'){e.preventDefault();toggle();}if(e.code==='ArrowRight'){e.preventDefault();jump(1);}if(e.code==='ArrowLeft'){e.preventDefault();jump(-1);}
 };
 function download(data,name,type){const a=document.createElement('a'),u=URL.createObjectURL(new Blob([data],{type}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),2000);}
-$('snapshot').onclick=()=>{
- if(!hasOrigin()||!assetsReady||snapshotBusy)return;
- const status=$('snapshotStatus'),step=M.atTime(trace,time).step;
- const name=`crate-${trace.preset.id}-${step.phase}-step${step.i+1}-${Math.round(time*1000)}ms.png`;
- snapshotBusy=true;updateAvailability();status.textContent=_t('正在生成 PNG…');
- try{
-  // Copy the displayed frame immediately so playback cannot change the export.
-  const still=document.createElement('canvas');still.width=canvas.width;still.height=canvas.height;
-  still.getContext('2d').drawImage(canvas,0,0);
-  still.toBlob(blob=>{
-   snapshotBusy=false;updateAvailability();
-   if(!blob){status.textContent=_t('截图未生成，请重试。');return;}
-   download(blob,name,'image/png');status.textContent=_t`PNG 已生成并开始下载 · ${still.width} × ${still.height}`;
-  },'image/png');
- }catch(e){snapshotBusy=false;updateAvailability();status.textContent=_t`截图未完成：${e.message}`;}
-};
 $('trace').onclick=()=>download(JSON.stringify(trace,null,2),'crate-trace.json','application/json');
 function exportConfig(all){return {all,language:_i18n?.language||'zh-CN',options:{scene:trace.world.id,start:trace.initial,frame:trace.frame,retryOrigin:trace.retryOrigin},timing:activeTiming,heatmap:heatmapOptions(),coords:$('coords').checked,heatmapValues:$('heatmapValues').checked};}
 async function exportVideo(all){

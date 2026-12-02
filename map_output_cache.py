@@ -10,6 +10,7 @@ import threading
 import time
 from contextlib import ExitStack
 
+from cache_diagnostics import evict
 from map_storage import PUBLICATION_LOCK
 
 JOB = re.compile(r'map-[0-9a-f]{12}')
@@ -17,29 +18,39 @@ RESULT = re.compile(r'/output/(map-[0-9a-f]{12})/result\.json')
 IMAGE = re.compile(r'(?:ground|objects)-v\d+\.(?:webp|png)')
 SCRATCH = ('IsoMapPack5.bin', 'OverlayPack.bin', 'OverlayDataPack.bin',
            'clearance-grid.bin', 'clearance-search.bin', 'render-audit.json')
-FILES = {'.in-use', '.last-used', 'source.map', 'search-grid.bin', 'search.bin', 'mineral-variants.json',
+PREFETCH = '.range-prefetch'
+FILES = {'.in-use', '.last-used', PREFETCH, 'source.map', 'search-grid.bin', 'search.bin', 'mineral-variants.json',
          'images-optimized.json', 'loading-preview.jpg', 'search-precomputed.tmp', 'mineral-variants.tmp', *SCRATCH}
-FILES.update(name + ext for name in ('result.json', 'probability.json', 'cells.csv', 'rock-cells.csv',
+FILES.update(name + ext for name in ('result.json', 'probability.json', 'range.json', 'range-surfaces.json', 'range-inputs.json', 'range-base.json', 'cells.csv', 'rock-cells.csv',
              'potential-rock-cells.csv', 'resource-audit.json', 'object-audit.json') for ext in ('', '.gz'))
 LOG = logging.getLogger(__name__)
 
 
 def ordinary(path):
+    return ordinary_info(path) is not None
+
+
+def ordinary_info(path):
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return False
-    return not (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400)
+        return None
+    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+        return None
+    return info
 
 
-def generated_tree(folder):
+def generated_tree(folder, file_sizes=None):
     def failed(error):
         raise error
     for base, dirs, files in os.walk(folder, onerror=failed):
         relative = Path(base).relative_to(folder)
         for name in [*dirs, *files]:
-            if not ordinary(Path(base)/name):
+            info = ordinary_info(Path(base)/name)
+            if info is None:
                 return False
+            if file_sizes is not None and stat.S_ISREG(info.st_mode):
+                file_sizes.append(info.st_size)
         if not relative.parts:
             if any(name != 'voxel-cache' for name in dirs):
                 return False
@@ -71,7 +82,7 @@ def pin(folder, exclusive=False):
 
 
 def completed(folder):
-    for name in ('result.json.gz', 'result.json'):
+    for name in ('result.json.gz', 'result.json', 'range.json.gz'):
         try:
             stamp = (folder/name).stat().st_mtime_ns
             try:
@@ -90,7 +101,7 @@ def collect(output, *, partial_age=120, held=()):
     for path in output.iterdir():
         if JOB.fullmatch(path.name) and ordinary(path) and path.is_dir():
             entries.append((completed(path), path))
-    latest = max((item for item in entries if item[0]), default=(0, None))[1]
+    latest = max((item for item in entries if item[0] and not (item[1]/PREFETCH).exists()), default=(0, None))[1]
     removed = 0
     for stamp, path in entries:
         if path == latest or path.name in held:
@@ -112,9 +123,14 @@ def collect(output, *, partial_age=120, held=()):
         except (PermissionError, FileNotFoundError, FileExistsError):
             continue
     for path in output.glob('.discard-map-*'):
-        if JOB.fullmatch(path.name.removeprefix('.discard-')) and ordinary(path) and path.resolve().parent == output and generated_tree(path):
+        if JOB.fullmatch(path.name.removeprefix('.discard-')) and ordinary(path) and path.resolve().parent == output:
             try:
+                sizes = []
+                if not generated_tree(path, sizes):
+                    continue
+                size = sum(sizes)
                 shutil.rmtree(path)
+                evict("disk.maps", size)
             except (PermissionError, FileNotFoundError):
                 pass
     with PUBLICATION_LOCK:
@@ -127,7 +143,9 @@ def collect(output, *, partial_age=120, held=()):
                     entry = json.loads(file.read_bytes())
                     match = RESULT.fullmatch(entry['url'])
                     if match and not (output/match[1]).is_dir():
-                        file.unlink(missing_ok=True)
+                        size = file.stat().st_size
+                        file.unlink()
+                        evict("disk.index", size)
                 except (OSError, ValueError, TypeError, KeyError):
                     continue
     return removed
@@ -171,16 +189,18 @@ class MapOutputCache:
             if previous.keys()-handles.keys():
                 self.wake.set()
 
-    def start_job(self, job, sources):
+    def start_job(self, job, sources, *, speculative=False):
         name = 'map-'+job
         (self.output/name).mkdir()
+        if speculative:
+            (self.output/name/PREFETCH).touch()
         self.hold(job, [name, *sources], float('inf'))
 
     def end_job(self, job, url):
         # Allow the polling client to claim the new result even if another tab finishes first.
         match = RESULT.fullmatch(url) if url else None
         self.hold(job, [match[1]] if match else [], 60)
-        if match:
+        if match and not (self.output/match[1]/PREFETCH).exists():
             self.used(url)
         self.wake.set()
 
@@ -191,12 +211,13 @@ class MapOutputCache:
             marker = folder/'.last-used'
             try:
                 if ordinary(folder) and (not marker.exists() or ordinary(marker)) and not marker.is_symlink():
+                    (folder/PREFETCH).unlink(missing_ok=True)
                     marker.touch()
             except OSError:
                 pass
 
     def viewer(self, client, urls, sequence):
-        if not isinstance(client, str) or not re.fullmatch(r'[a-f0-9-]{36}', client) or not isinstance(urls, list) or len(urls)>5 or type(sequence) is not int or sequence<1:
+        if not isinstance(client, str) or not re.fullmatch(r'[a-f0-9-]{36}', client) or not isinstance(urls, list) or len(urls)>8 or type(sequence) is not int or sequence<1:
             raise ValueError('Invalid map viewer lease')
         names = [m[1] for url in urls if isinstance(url, str) and (m := RESULT.fullmatch(url))]
         with self.lock:

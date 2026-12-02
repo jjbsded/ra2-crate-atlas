@@ -23,7 +23,8 @@ for(const limit of [3,1000]){
    }
    const size=BigInt((2*r-1)**2),absolute=F.ratio(49n*numerator,BigInt(e.denominator)*size);
    assert(Math.abs(B.value(step.value,x,y,r,terrain)-absolute)<1e-10);
-   const expected=F.ratio(numerator,base*size),actual=B.value(model,x,y,r,terrain);
+   const scale={},expected=F.ratio(numerator,base*size),actual=B.value(model,x,y,r,terrain,scale);
+   assert(Math.abs(actual*scale.scale-absolute)<1e-10,'Ranking cutoff uses this placement’s counterfactual absolute expectation');
    assert(Math.abs(actual-expected)<1e-10,JSON.stringify({limit,x,y,r,terrain,actual,expected}));
   }
  }

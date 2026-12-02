@@ -4,11 +4,19 @@ for(const [p,expected]of [[0,'0%'],[.0000969255,'0.0097%'],[.001,'0.10%'],[.0996
 assert.notEqual(D.percent(1e-12),'0%');
 const area={x:24,y:70,w:1552,h:820},r={width:6000,height:4500};
 const m=M.layout(r,area),center={x:m.image.x+m.image.w/2,y:m.image.y+m.image.h/2};
+for(const compact of [false,true]){
+ const n=M.layout(r,{...area,w:compact?320:area.w},{compact});
+ assert.equal(n.image.w/n.image.h,r.width/r.height);
+ assert.equal(n.tab.x+n.tab.w,n.image.x+n.image.w);
+ assert.equal(n.tab.y+n.tab.h,n.image.y);
+ assert(M.hits(n,{x:n.tab.x+4,y:n.tab.y+4}));
+ assert(!M.hits(n,{x:n.x+1,y:n.y+1}));
+}
 for(const scale of [.1,.5,2.5,6]){
  const p=M.pan(m,center,area,scale,r),v=M.viewport(m,area,{...p,scale},r);
  assert.ok(Math.abs(p.x+r.width/2*scale-area.x-area.w/2)<1e-9);
  assert.ok(Math.abs(p.y+r.height/2*scale-area.y-area.h/2)<1e-9);
- assert.ok(v.w>0&&v.h>0&&v.w<=m.image.w&&v.h<=m.image.h);
+ assert.ok(v.w>0&&v.h>0&&v.w<=m.image.w+1e-9&&v.h<=m.image.h+1e-9);
  assert.ok(Math.abs((v.x+v.w/2)-center.x)<1e-9);
 }
 assert.equal(M.viewport(m,area,{x:-1e6,y:-1e6,scale:1},r),null);
@@ -25,8 +33,7 @@ assert.equal(compact.image,null);assert.equal(compact.x,moved.x);assert.equal(co
 for(const minimized of [false,true])for(const position of [{x:-1000,y:-1000},{x:1e6,y:1e6}]){
  const edge=M.layout(r,area,{position,minimized});
  assert.ok(edge.x>=area.x&&edge.y>=area.y&&edge.x+edge.w<=area.x+area.w&&edge.y+edge.h<=area.y+area.h);
- for(const b of Object.values(edge.buttons))assert.ok(b.x>=edge.x&&b.y>=edge.y&&b.x+b.w<=edge.x+edge.w&&b.y+b.h<=edge.y+edge.h);
- for(const {box:b}of edge.navigation||[])assert.ok(b.x>=edge.x&&b.y>=edge.y&&b.x+b.w<=edge.x+edge.w&&b.y+b.h<=edge.y+edge.h);
+ for(const b of [edge.tab,edge.image].filter(Boolean))assert.ok(b.x>=edge.x&&b.y>=edge.y&&b.x+b.w<=edge.x+edge.w+1e-6&&b.y+b.h<=edge.y+edge.h+1e-6);
 }
 const origin={x:50,y:50},neighbors=new Map();for(let x=49;x<=51;x++)for(let y=49;y<=51;y++)neighbors.set(`${x},${y}`,{x,y});
 assert.equal(new Set(M.directions.map(d=>{const c=M.neighbor(neighbors,origin,d);return`${c.x},${c.y}`;})).size,8);
@@ -35,4 +42,4 @@ for(const d of M.directions){const c=M.neighbor(neighbors,origin,d),sx=c.x-c.y,s
 assert.equal(M.neighbor(neighbors,null,M.directions[0]),null);
 assert.equal(M.neighbor(neighbors,{x:49,y:49},M.directions.find(d=>d.id==='N')),null);
 console.log('PASS: two significant digits, small nonzero probabilities, minimap pan/viewport alignment at four zoom scales, bounds and off-map view');
-console.log('PASS: eight isometric neighbors, navigation controls inside panel and boundary/no-selection disabling.');
+console.log('PASS: eight isometric neighbors, map aspect ratio, raised tab and click-through space.');

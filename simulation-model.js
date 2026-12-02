@@ -6,12 +6,13 @@
  const bridgesAPI=root.CrateSimulationBridges||(typeof require==='function'?require('./simulation-bridges.js'):null);
  const maxPlacements=20000;
  const sections=['STRUCTURES','UNITS','INFANTRY','AIRCRAFT'];
- const selectable=o=>!!o&&(sections.includes(o.category)||o.category==='OVERLAY'||o.tree||isRubble(o));
+ const selectable=o=>!!o&&(sections.includes(o.category)||o.category==='OVERLAY'||o.category==='TERRAIN'||isRubble(o));
  const moved=edit=>!!edit&&typeof edit==='object'&&!Array.isArray(edit);
  const effect=edit=>moved(edit)?edit.effect:edit;
  const sameEdit=(a,b)=>a===b||moved(a)&&moved(b)&&['x','y','onBridge','subcell','effect','ignoreObstacles'].every(k=>a[k]===b[k]);
  function movedEntry(o,edit){
   if(!moved(edit))return o;
+  if(o.category==='TERRAIN')return {...o,x:edit.x,y:edit.y,onBridge:false,...(edit.ignoreObstacles?{ignoreObstacles:true}:{})};
   const fields=o.fields.slice();fields[3]=String(edit.x);fields[4]=String(edit.y);
   if(o.category==='INFANTRY')fields[5]=String(edit.subcell);
   const bridge=o.category==='UNITS'?11:o.category==='INFANTRY'?12:-1;
@@ -22,25 +23,41 @@
   const edit=next.objects[id];next.objects[id]=moved(edit)?{...edit,effect:mode}:mode;
  }
  const isUnit=o=>['UNITS','INFANTRY','AIRCRAFT'].includes(o.category),isRubble=o=>!!(o&&(o.isRubble||o.initialRubble||o.category==='RUBBLE'));
- const infantrySlots=[3,4,2],infantryOffsets=[[-15,0],[0,7],[15,0]];
- function infantryHitDistance(o,dx,dy,onDeck=o.onBridge){
-  const slot=o.placed?o.subcell:infantrySlots.indexOf(num(o.fields?.[5]));
+ const infantrySlots=[3,4,2,0],infantryOffsets=[[-15,0],[0,7],[15,0],[0,0]];
+ function quarterDistance(slot,dx,dy){
   const [cx,cy]=infantryOffsets[slot]||[0,0];
-  // Each pick area is a half-width, half-height isometric diamond. The
-  // central diamond deliberately overlaps the three offset subcells.
-  dy+=onDeck?60:0;
   const distance=Math.abs(dx-cx)/15+Math.abs(dy-(cy===7?7.5:cy))/7.5;
   return distance<=1+1e-8?distance:Infinity;
  }
+ function infantryAimSlot(aim,forced){
+  let hit=-1,best=Infinity;
+  for(const slot of forced?[0,1,2,3]:[0,1,2]){
+   const distance=quarterDistance(slot,aim.x,aim.y);
+   if(distance<best){best=distance;hit=slot;}
+  }
+  return hit;
+ }
+ function infantrySlot(o){
+  const slot=o.placed?o.subcell:infantrySlots.indexOf(num(o.fields?.[5]));
+  return slot>=0?slot:3;
+ }
+ function infantryPlacementSlots(occupants,onBridge,aim,forced){
+  const sameDeck=occupants.filter(o=>o.category==='INFANTRY'&&!o.missingUnit&&!!o.onBridge===onBridge);
+  const used=infantrySlotsUsed(sameDeck,onBridge),free=[0,1,2].filter(slot=>!used.has(slot));
+  if(!aim)return [free[0]??0];
+  const hit=infantryAimSlot(aim,forced);
+  if(hit!==-1)return forced||!used.has(hit)?[hit]:[];
+  return forced?free:free.slice(0,Math.max(0,3-sameDeck.length));
+ }
+ function infantryHitDistance(o,dx,dy,onDeck=o.onBridge){
+  return quarterDistance(infantrySlot(o),dx,dy+(onDeck?60:0));
+ }
  function infantrySlotsUsed(occupants,onBridge){
   const used=new Set();
-  let center=0;
   for(const o of occupants){
-   if(o.category!=='INFANTRY'||!!o.onBridge!==onBridge)continue;
-   const slot=o.placed?o.subcell:infantrySlots.indexOf(num(o.fields?.[5]));
-   if(slot<0)center++;else used.add(slot);
+   if(o.category!=='INFANTRY'||o.missingUnit||!!o.onBridge!==onBridge)continue;
+   used.add(infantrySlot(o));
   }
-  for(let i=0;i<3&&center;i++)if(!used.has(i)){used.add(i);center--;}
   return used;
  }
  const landNames=['CLEAR','ROAD','WATER','ROCK','WALL','TIBERIUM','BEACH','ROUGH','ICE','RAILROAD','TUNNEL'];
@@ -56,11 +73,20 @@
   const footprint=category==='STRUCTURES'?(foundation(art)||foundation({FOUNDATION:art['FOUNDATION.X']+'x'+art['FOUNDATION.Y']})):[[0,0]];
   const target=category==='STRUCTURES'&&yes(cfg.WALL)&&art.TOOVERLAY?.trim().toUpperCase();
   const wallOverlay=overlays.has(target)?target:null;
-  result.push({wallOverlay,id:category+'/'+id,category,type,x,y,fields:f,footprint:footprint||[[0,0]],unknownFoundation:!footprint,immune:yes(cfg.IMMUNE)||num(cfg.STRENGTH,1)<=0,rubble:yes(cfg.LEAVERUBBLE),initialRubble:category==='STRUCTURES'&&num(f[2],256)<=0,onBridge:(category==='INFANTRY'||category==='UNITS')&&num(f[category==='INFANTRY'?12:11])!==0});
+  result.push({wallOverlay,...(source.missingUnitTypes?.includes(type)?{missingUnit:true}:{}),id:category+'/'+id,category,type,x,y,fields:f,footprint:footprint||[[0,0]],unknownFoundation:!footprint,immune:yes(cfg.IMMUNE)||num(cfg.STRENGTH,1)<=0,rubble:yes(cfg.LEAVERUBBLE),initialRubble:category==='STRUCTURES'&&num(f[2],256)<=0,onBridge:(category==='INFANTRY'||category==='UNITS')&&num(f[category==='INFANTRY'?12:11])!==0});
  }for(const[position,typeValue]of Object.entries(source.map.TERRAIN||{})){const n=Number(position),type=typeValue.toUpperCase(),cfg=source.rules[type]||{};if(!Number.isInteger(n))continue;result.push({id:'TERRAIN/'+position,category:'TERRAIN',type,x:n%1000,y:Math.floor(n/1000),footprint:[[0,0]],immune:yes(cfg.IMMUNE)||num(cfg.STRENGTH,1)<=0,tree:tree(type,cfg),mine:yes(cfg.SPAWNSTIBERIUM)});}return result;}
  // Raw plan placements and materialized map objects share the same stable ID.
  const isFormationUnit=(o,type)=>o?.category==='UNITS'&&o.type===type&&!o.template&&!o.named&&o.id.startsWith('sim-');
- function catalog(source,previousBuildings){const list=[['MTNK','灰熊坦克'],['HYD','海蝎'],['YHVR','尤里气垫船']].map(([type,label])=>({type,category:'UNITS',label,footprint:[[0,0]]})).filter(o=>source.rules[o.type]);const seen=new Map();
+ // Frozen YR brush profiles. Named placements and copied map records resolve through the active game.
+ const dryLand=['CLEAR','ROAD','TIBERIUM','ROUGH','ICE','RAILROAD','TUNNEL'];
+ const presetUnits={
+  MTNK:{label:'灰熊坦克',en:'Grizzly Battle Tank',rules:{IMAGE:'GTNK',TURRET:'yes',SPEEDTYPE:'Track',COST:700,STRENGTH:300},land:dryLand},
+  HYD:{label:'海蝎',en:'Sea Scorpion',rules:{IMAGE:'HYD',SPEEDTYPE:'Float',COST:600,STRENGTH:400},land:['WATER']},
+  YHVR:{label:'装甲运兵船',en:'Amphibious Transport',rules:{IMAGE:'YHVR',TURRET:'no',SPEEDTYPE:'Hover',COST:900,STRENGTH:300},land:[...dryLand,'WATER','BEACH']}
+ };
+ function presetUnit(o){return o?.category==='UNITS'&&!o.named&&!o.template&&(o.presetUnit||typeof o.id==='string'&&o.id.startsWith('sim-'))?presetUnits[o.type]:undefined;}
+ function presetLabel(o,language){const preset=presetUnit(o);return preset&&(language==='en'?'[Simulated] '+preset.en:'[模拟] '+preset.label);}
+ function catalog(source,previousBuildings){const list=Object.entries(presetUnits).map(([type,{label}])=>({type,category:'UNITS',label,presetUnit:true,footprint:[[0,0]]}));const seen=new Map();
   for(const type of Object.values(source.rules.BUILDINGTYPES||{})){const name=type.toUpperCase(),cfg=source.rules[name]||{},art=source.art[(cfg.IMAGE||name).toUpperCase()]||{},fp=foundation(art),yard=name==='NACNST';
    // Construction yards deploy from MCVs: stock TechLevel=-1 / no BuildCat.
    // Include the requested Soviet yard, retaining terrain and footprint checks.
@@ -92,6 +118,7 @@
     const wallOverlay=category==='STRUCTURES'&&yes(cfg.WALL)&&overlayTypes.includes(art.TOOVERLAY?.toUpperCase())?art.TOOVERLAY.toUpperCase():null;
     const target={type,category,footprint,wallOverlay,named:true,placed:true,x:0,y:0,facing:64,
      label:cfg.NAME||type,water:yes(cfg.WATERBOUND),tree:category==='TERRAIN'&&tree(type,cfg),mine:category==='TERRAIN'&&yes(cfg.SPAWNSTIBERIUM),ore:category==='OVERLAY'&&yes(cfg.TIBERIUM)};
+    if(category==='OVERLAY')Object.assign(target,bridgesAPI.stamp(overlayTypes.indexOf(type)));
     registered.set(category+'/'+type,target);
     if(category==='STRUCTURES'&&!wallOverlay&&yes(cfg.LEAVERUBBLE)){
      registered.set('RUBBLE/'+type,{...target,category:'RUBBLE',rubble:true});
@@ -103,10 +130,24 @@
    if(o.tree&&!choiceMap.has(o.type))choiceMap.set(o.type,{type:o.type,category:'TERRAIN',footprint:o.footprint,tree:true,unplaceable:true});
    if(o.category==='STRUCTURES'&&(o.rubble||o.initialRubble))rubbleChoices.set(o.type,{type:o.type,category:'RUBBLE',footprint:o.footprint,rubble:true});
   }
-  function movable(o){
-   if(!selectable(o))return false;
+  const movable=selectable;
+  function canSample(o){
+   return Boolean(o&&(o.category!=='OVERLAY'||o.bridgeParts||o.ore||o.wall||o.type==='RUBBLE_OVERLAY'||filterCategory(o)==='rocks'));
+  }
+  function filterCategory(o){
    const cfg=source.rules[o.type]||{};
-   return !yes(cfg.ISAROCK)&&(!['STRUCTURES','TERRAIN','OVERLAY'].includes(o.category)||num(cfg.LIGHTINTENSITY)===0);
+   if(presetUnit(o))return 'simUnits';
+   if(o.bridgeParts||o.category==='OVERLAY'&&bridgesAPI.isBridge(o.index??overlayTypes.indexOf(o.type)))return 'bridges';
+   if(isRubble(o)||yes(cfg.ISRUBBLE))return 'rubble';
+   if(o.wallOverlay||o.wall||wallType(o.type,cfg))return 'walls';
+   if(o.ore||yes(cfg.TIBERIUM))return 'ore';
+   if(o.mine||yes(cfg.SPAWNSTIBERIUM)||yes(cfg.ISVEINHOLE))return 'mines';
+   if(yes(cfg.ISAROCK)||o.category==='TERRAIN'&&/^ROCK\d+$/i.test(o.type))return 'rocks';
+   if(o.category==='STRUCTURES'&&num(cfg.LIGHTVISIBILITY,5000)>0&&num(cfg.LIGHTINTENSITY)!==0)return 'lights';
+   if(o.tree)return 'trees';
+   if(isUnit(o))return 'units';
+   if(o.category==='STRUCTURES')return o.placed&&!o.named&&!o.template?'simBuildings':'buildings';
+   return o.category==='OVERLAY'?'overlays':'terrain';
   }
   // Preserve the object IDs of plans exported with the former representatives.
   for(const building of previousBuildings.values())if(!choiceMap.has(building.type))choiceMap.set(building.type,{...building,unplaceable:true});
@@ -149,6 +190,7 @@
   const sameFormationMobility=(a,b)=>a===b||!!source.rules[a]&&!!source.rules[b]&&mobileType(a)===mobileType(b)&&mobilityProfile(a)===mobilityProfile(b);
   function sampleObject(o){
    if(!o)return null;
+   if(presetUnit(o))return {type:o.type,priority:5+Object.keys(presetUnits).indexOf(o.type)};
    if(o.isRubble||o.initialRubble||o.category==='RUBBLE')return rubble?{type:rubble,priority:0}:null;
    let type,priority;
    if(o.category==='UNITS'||o.category==='INFANTRY'||o.category==='AIRCRAFT'){
@@ -195,23 +237,28 @@
    const p=key(o.x,o.y);
    o.onBridge=baseline.get(p)?.bridge?.kind==='high'||!!bridgeAt.get(p)?.some(b=>b.kind==='high');
   }
-  let bridgePlan,bridgeLayout;
+  // Index the evaluated state, including baseline-only eyedropper views and
+  // successive overlay edits within a single placement stroke.
+  const bridgeLayouts=new WeakMap();
   function activeBridges(state){
-   if(bridgePlan!==plan.overlays){
-    bridgePlan=plan.overlays;
-    const added=Object.entries(bridgePlan).some(([p,[index]])=>bridgesAPI.isBridge(index)&&!bridgesAPI.isBridge(baseline.get(p).overlay));
-    bridgeLayout=added?bridgeIndex(bridgesAPI.segments(source,state.cells)):originalBridges;
-   }
-   return bridgeLayout;
+   let layout=bridgeLayouts.get(state);
+   if(!layout){layout=bridgeIndex(bridgesAPI.segments(source,state.cells));bridgeLayouts.set(state,layout);}
+   return layout;
+  }
+  function bridgeSegmentsAt(x,y,restoring=false,state=current()){
+   const p=key(x,y),spans=activeBridges(state).at.get(p)||[];
+   return restoring&&bridgeAt.has(p)?[...new Set([...spans,...bridgeAt.get(p)])]:spans;
   }
   function definition(o){if(o.named)return registered.get(o.category+'/'+o.type);if(o.category==='RUBBLE')return rubbleChoices.get(o.type);return o.template?byId.get(o.template):choiceMap.get(o.type);}
   function placedEntry(o){
    if(o.category==='RUBBLE')return {...definition(o),...o,placed:true,isRubble:true};
    if(o.template){
-    const src=definition(o),fields=movedEntry(src,{...o,subcell:infantrySlots[o.subcell]}).fields;
+    const src=definition(o);
+    if(o.category==='TERRAIN')return {...src,...o,placed:true};
+    const fields=movedEntry(src,{...o,subcell:infantrySlots[o.subcell]}).fields;
     return {...src,...o,fields,placed:true};
    }
-   const choice=definition(o);return {...choice,...o,placed:true,isRubble:!!choice.rubble,immune:!choice.rubble&&(yes(source.rules[o.type]?.IMMUNE)||num(source.rules[o.type]?.STRENGTH,1)<=0)};}
+   const choice=definition(o);return {...choice,...o,placed:true,isRubble:!!choice.rubble,immune:!choice.presetUnit&&!choice.rubble&&(yes(source.rules[o.type]?.IMMUNE)||num(source.rules[o.type]?.STRENGTH,1)<=0)};}
   function walls(cells,value){
    const wallPoints=new Set(Object.keys(value.overlays));for(const o of value.placements)if(o.category==='OVERLAY')wallPoints.add(key(o.x,o.y));for(const p of [...wallPoints]){const c=cells.get(p);if(c)for(const[dx,dy]of [[0,-1],[1,0],[0,1],[-1,0]])wallPoints.add(key(c.x+dx,c.y+dy));}for(const p of wallPoints){const c=cells.get(p);if(c&&yes(cfgFor(c).WALL)){let mask=0;for(const[dx,dy,bit]of [[0,-1,1],[1,0,2],[0,1,4],[-1,0,8]])if(cells.get(key(c.x+dx,c.y+dy))?.overlay===c.overlay)mask|=bit;c.overlayData=(c.overlayData&~15)|mask;}}
    // Packed walls can store a link to a building-record wall in their original frame.
@@ -232,7 +279,7 @@
     const o=byId.get(id),mode=effect(edit);
     if(!o)throw Error('方案包含无效或不可摧毁的对象');
     if(moved(edit)){
-     if(!sections.includes(o.category)||o.initialRubble||![edit.x,edit.y].every(Number.isInteger)||typeof edit.onBridge!=='boolean'||o.category==='INFANTRY'&&![0,1,2,3,4].includes(edit.subcell)||!points({...o,x:edit.x,y:edit.y}).every(p=>edit.ignoreObstacles===true?baseline.has(p):baseline.get(p)?.usable))throw Error('移动目标无效');
+     if((!sections.includes(o.category)&&o.category!=='TERRAIN')||!movable(o)||o.category==='TERRAIN'&&edit.onBridge||o.initialRubble||![edit.x,edit.y].every(Number.isInteger)||typeof edit.onBridge!=='boolean'||o.category==='INFANTRY'&&![0,1,2,3,4].includes(edit.subcell)||!points({...o,x:edit.x,y:edit.y}).every(p=>edit.ignoreObstacles===true?baseline.has(p):baseline.get(p)?.usable||baseline.get(p)?.rangeUsable))throw Error('移动目标无效');
      out.objects[id]={x:edit.x,y:edit.y,onBridge:edit.onBridge,...(o.category==='INFANTRY'?{subcell:edit.subcell}:{}),...(edit.ignoreObstacles===true?{ignoreObstacles:true}:{})};
      if(mode===undefined)continue;
     }
@@ -245,10 +292,10 @@
     const c=definition(o),src=byId.get(o.template);
     if(o.named!==undefined&&(o.named!==true||o.template||o.category==='OVERLAY'))throw Error('方案包含无效放置对象');
     if(!c||c.category!==o.category)throw Error('方案包含无效放置对象');
-    if(o.template!==undefined&&(!src||src.type!==o.type||!sections.includes(src.category)))throw Error('复制来源无效');
+    if(o.template!==undefined&&(!src||src.type!==o.type||(!sections.includes(src.category)&&src.category!=='TERRAIN')))throw Error('复制来源无效');
     if(o.category==='RUBBLE'&&!o.named&&(src?src.category!=='STRUCTURES'||!src.rubble&&!src.initialRubble:o.type!==rubble))throw Error('复制来源无效');
     if(typeof o.id!=='string'||!/^sim-[a-z0-9-]{1,64}$/.test(o.id)||ids.has(o.id)||
-       ![o.x,o.y,o.facing,o.subcell].every(Number.isInteger)||o.facing<0||o.facing>255||o.subcell<0||o.subcell>2||
+       ![o.x,o.y,o.facing,o.subcell].every(Number.isInteger)||o.facing<0||o.facing>255||o.subcell<0||o.subcell>(o.category==='INFANTRY'?3:2)||
        typeof o.onBridge!=='boolean'||!points({...o,footprint:c.footprint}).every(p=>baseline.has(p)))throw Error('方案包含无效放置对象');
     ids.add(o.id);
     out.placements.push({...(o.named?{named:true}:{}),...(src?{template:src.id}:{}),id:o.id,type:o.type,category:o.category,x:o.x,y:o.y,
@@ -256,14 +303,14 @@
    }
    const state=current({...out,placements:[]}),entries=[];
    for(const [id,edit] of Object.entries(out.objects))if(moved(edit)&&!edit.effect){
-    const o=movedEntry(byId.get(id),edit),check=placement(o.type,o.x,o.y,{existing:true,state,moving:o,validating:true,ignoreObstacles:o.ignoreObstacles});
+    const o=movedEntry(byId.get(id),edit),check=placement(o.type,o.x,o.y,{existing:true,state,moving:o,otherRanges:true,validating:true,ignoreObstacles:o.ignoreObstacles});
     if(!matchesPlacement(check,o))throw Error('移动目标无效');
     if(o.category==='INFANTRY'&&!o.ignoreObstacles){
      const others=state.occupants.get(key(o.x,o.y)).filter(v=>v.id!==id&&!v.ignoreObstacles&&v.category==='INFANTRY'&&!!v.onBridge===o.onBridge);
      if(others.some(v=>num(v.fields?.[5])===edit.subcell))throw Error('方案中的步兵位置重复');
     }
    }
-   for(const o of out.placements){const check=placement(o.type,o.x,o.y,{ignoreLand:true,existing:true,state,moving:o.named||o.template||o.category==='RUBBLE'?placedEntry(o):null,validating:true,ignoreObstacles:o.ignoreObstacles});if(!matchesPlacement(check,o))throw Error('方案中的放置位置被占用或地形不允许');const entry=placedEntry(o);if(prepareState)entries.push(entry);if(entry.isRubble){coverRubble(state.cells,entry);continue;}for(const p of points(entry)){const occupants=state.occupants.get(p)||[];if(o.category==='INFANTRY'&&!o.ignoreObstacles&&infantrySlotsUsed(occupants.filter(v=>!v.ignoreObstacles),o.onBridge).has(o.subcell))throw Error('方案中的步兵位置重复');if(o.category==='OVERLAY'){const c=state.cells.get(p);c.overlay=overlayTypes.indexOf(o.type);c.overlayName=o.type;c.overlayData=entry.ore?11:0;c.simulationOverlay=o.id;c.forcedOverlay=!!o.ignoreObstacles;}else{occupants.push(entry);state.occupants.set(p,occupants);}}}
+   for(const o of out.placements){const check=placement(o.type,o.x,o.y,{ignoreLand:true,existing:true,state,moving:o.named||o.template||o.category==='RUBBLE'?placedEntry(o):null,slot:o.category==='INFANTRY'?o.subcell:null,otherRanges:true,validating:true,ignoreObstacles:o.ignoreObstacles});if(!matchesPlacement(check,o))throw Error('方案中的放置位置被占用或地形不允许');const entry=placedEntry(o);if(prepareState)entries.push(entry);if(entry.isRubble){coverRubble(state.cells,entry);continue;}for(const p of points(entry)){const occupants=state.occupants.get(p)||[];if(o.category==='INFANTRY'&&!o.ignoreObstacles&&infantrySlotsUsed(occupants.filter(v=>!v.ignoreObstacles),o.onBridge).has(o.subcell))throw Error('方案中的步兵位置重复');if(o.category==='OVERLAY'){const c=state.cells.get(p);c.overlay=overlayTypes.indexOf(o.type);c.overlayName=o.type;c.overlayData=entry.ore?11:0;c.simulationOverlay=o.id;c.forcedOverlay=!!o.ignoreObstacles;}else{occupants.push(entry);state.occupants.set(p,occupants);}}}
    if(prepareState){
     // Validation already built the final cells and occupants. Added catalogue
     // objects cannot create high bridges; retain the validated bridge projection
@@ -282,26 +329,29 @@
    const occupants=new Map();for(const o of active)if(!o.isRubble&&o.category!=='OVERLAY')for(const p of points(o)){if(!occupants.has(p))occupants.set(p,[]);occupants.get(p).push(o);}
    for(const c of cells.values()){c.bridge=/^LOBRD[GB]/.test(c.overlayName||'')?{kind:'low'}:null;c.bridgeProjection=false;}
    for(const c of cells.values())if([24,25,237,238].includes(c.overlay)){const [dx,dy]=[24,237].includes(c.overlay)?[0,-1]:[-1,0];for(const n of [-1,0,1,2,3]){const t=cells.get(key(c.x+n*dx,c.y+n*dy));if(t){t.bridgeProjection=n!==-1;if(n!==3)t.bridge={kind:'high',owner:[c.x,c.y],deckLevel:t.level+4};}}}
-   const state={cells,objects:active,occupants,movedRubble};if(value===plan){cachedPlan=value;cachedState=state;}return state;
+   const state={cells,objects:active,occupants,movedRubble};
+   if(!Object.entries(value.overlays).some(([p,[index]])=>bridgesAPI.isBridge(index)||bridgesAPI.isBridge(baseline.get(p).overlay)))bridgeLayouts.set(state,originalBridges);
+   if(value===plan){cachedPlan=value;cachedState=state;}return state;
   }
-  function blocksOre(o){return o.category==='STRUCTURES'&&!yes(source.rules[o.type]?.INVISIBLE)&&!yes(source.rules[o.type]?.INVISIBLEINGAME)||o.mine||yes(source.rules[o.type]?.SPAWNSTIBERIUM);}
-  function oreAllowed(c,occupants){return c&&c.usable&&c.overlay===255&&!c.bridge&&c.slope===0&&yes(source.rules[landNames[c.tileLand??c.rawLand]]?.BUILDABLE)&&source.simulationAssets?.allowOre?.[c.file]!==false&&!occupants.some(blocksOre);}
-  function placement(type,x,y,{ignoreLand=false,ignoreObstacles=false,ignoreMobileUnits=false,validating=false,existing=false,state=current(),moving=null,belowBridge=false,blockers=null}={}){
-   const rules=source.rules[type]||{},choice=moving?{...moving,water:yes(rules.WATERBOUND),rubble:isRubble(moving)}:choiceMap.get(type);
+  function blocksOre(o){if(presetUnit(o))return false;return o.category==='STRUCTURES'&&!yes(source.rules[o.type]?.INVISIBLE)&&!yes(source.rules[o.type]?.INVISIBLEINGAME)||o.mine||yes(source.rules[o.type]?.SPAWNSTIBERIUM);}
+  function oreAllowed(c,occupants,otherRanges=false){return c&&(c.usable||otherRanges&&c.rangeUsable)&&c.overlay===255&&!c.bridge&&c.slope===0&&yes(source.rules[landNames[c.tileLand??c.rawLand]]?.BUILDABLE)&&source.simulationAssets?.allowOre?.[c.file]!==false&&!occupants.some(blocksOre);}
+  function placement(type,x,y,{ignoreLand=false,ignoreObstacles=false,ignoreMobileUnits=false,otherRanges=false,validating=false,existing=false,state=current(),moving=null,belowBridge=false,blockers=null,infantryAim=null,slot=null}={}){
+   const preset=presetUnit(moving||choiceMap.get(type)),rules=preset?.rules||source.rules[type]||{},choice=moving?{...moving,water:yes(rules.WATERBOUND),rubble:isRubble(moving)}:choiceMap.get(type);
    if(!choice||choice.unplaceable&&!existing)return {allowed:false,cells:[],reason:'未支持的对象'};
    const zone=String(rules.MOVEMENTZONE||'').toUpperCase(),infantry=choice.category==='INFANTRY';
    const flying=!!moving&&(choice.category==='AIRCRAFT'||zone==='FLY'||yes(rules.JUMPJET));
    const speed=String(rules.SPEEDTYPE||(moving&&zone.startsWith('AMPHIBIOUS')?'Amphibious':moving&&zone==='WATER'?'Float':infantry?'Foot':'Track')).toUpperCase();
    const base=state.cells.get(key(x,y)),foundation=choice.category==='STRUCTURES'||choice.rubble||choice.wall||choice.tree;
-   const deckAt=c=>!belowBridge&&(infantry||choice.category==='UNITS'&&speed!=='FLOAT')&&c?.bridge?.kind==='high';
+   const deckAt=c=>!belowBridge&&(infantry||choice.category==='UNITS')&&!['FLOAT','FLOATBEACH'].includes(speed)&&c?.bridge?.kind==='high';
    function reasonAt(p){
     let c=state.cells.get(p);
-    if(!c||!c.usable&&!ignoreObstacles)return '地图可用范围之外';
+    if(!c||!c.usable&&!ignoreObstacles&&!(otherRanges&&c.rangeUsable))return '地图可用范围之外';
     if(moving&&isRubble(moving)&&c.overlayName==='RUBBLE_OVERLAY'&&state===current()){
      const owners=rubbleAt(c.x,c.y,state);
      if(owners.length&&owners.every(o=>o.id===moving.id))c={...c,overlay:255,overlayName:null};
     }
     let occupants=state.occupants.get(p)||[];
+    if(occupants.some(o=>o.missingUnit))occupants=occupants.filter(o=>!o.missingUnit);
     if(choice.category==='TERRAIN'){
      const terrain=occupants.filter(o=>o.category==='TERRAIN'&&o.id!==moving?.id);
      if(terrain.length){
@@ -309,7 +359,17 @@
       return '已有对象占用';
      }
     }
-    if((moving||validating)&&(choice.category==='OVERLAY'||choice.wallOverlay)){
+    if(choice.bridgeParts){
+     const owns=p=>moving?.packed&&moving.bridgeOwners.includes(p);
+     const part=choice.bridgeParts.find(part=>key(x+part.dx,y+part.dy)===p);
+     if(part&&c.slope>4)return '地形不能建造';
+     const owner=c.bridge?.owner;
+     if(c.bridge&&!owns(owner?key(...owner):p))return '目标格已有 Overlay';
+     if(part&&c.overlay!==255&&!owns(p))return '目标格已有 Overlay';
+     if(!ignoreObstacles&&occupants.some(o=>!o.missingUnit))return '已有对象占用';
+     return '';
+    }
+    if((moving||validating||ignoreObstacles)&&(choice.category==='OVERLAY'||choice.wallOverlay)){
      const ownPacked=moving?.packed&&p===key(moving.x,moving.y);
      const packed=c.overlay!==255&&!ownPacked&&(!moving?.placed||c.simulationOverlay!==moving.id);
      const walls=occupants.filter(o=>o.wallOverlay&&o.id!==moving?.id);
@@ -323,7 +383,7 @@
      }
     }
     if(ignoreObstacles)return '';
-    if(ignoreMobileUnits)occupants=occupants.filter(o=>!isUnit(o)||!mobileType(o.type));
+    if(ignoreMobileUnits)occupants=occupants.filter(o=>!isUnit(o)||!presetUnit(o)&&!mobileType(o.type));
     // An earlier legal placement may subsequently have a forced move on top.
     if(validating){
      occupants=occupants.filter(o=>!o.ignoreObstacles);
@@ -332,15 +392,17 @@
     if(c.terrainError||c.rawLand==null)return '地形未知，无法验证放置条件';
     if(c.overlayError&&c.overlay!==255)return '覆盖物未知，无法验证放置条件';
     if(choice.ore){
-     if(oreAllowed(c,occupants))return '';
+     if(oreAllowed(c,occupants,otherRanges))return '';
      if(blockers)for(const o of occupants)if(blocksOre(o))blockers.add(o);
      return '矿石不能在此生成';
     }
     const deck=deckAt(c),blocking=occupants.filter(o=>o.id!==moving?.id&&!!o.onBridge===deck&&(!choice.rubble||!isUnit(o)));
-    const crowded=infantry?blocking.some(o=>o.category!=='INFANTRY')||blocking.length>=3:blocking.length;
-    if(crowded){
+    // A pasted infantry group can occupy the centre as well as the three regular slots.
+    const exactSlot=infantry?(slot??(validating&&moving?infantrySlot(moving):null)):null;
+    const obstructions=infantry?blocking.filter(o=>o.category!=='INFANTRY'||(exactSlot!==null?infantrySlot(o)===exactSlot:blocking.length>=3)):blocking;
+    if(obstructions.length){
      if(blockers){
-      for(const o of blocking)if(!infantry||o.category!=='INFANTRY'||blocking.length>=3)blockers.add(o);
+      for(const o of obstructions)blockers.add(o);
       if(c.overlay!==255&&(foundation||yes(cfgFor(c).WALL)||yes(cfgFor(c).ISVEINS)))blockers.add(overlayAt(c.x,c.y));
      }
      return '已有对象占用';
@@ -357,20 +419,27 @@
     if(deck)return '';
     const overlayLand=landNames.indexOf((cfg.LAND||'Clear').toUpperCase());
     const useOverlay=!(belowBridge&&[24,25,237,238].includes(c.overlay))&&c.overlay!==255&&(yes(cfg.NOUSETILELANDTYPE??'yes')||[4,9].includes(overlayLand));
+    const passable=name=>preset?preset.land.includes(name):num(source.rules[name]?.[speed])!==0;
     const land=landNames[useOverlay?overlayLand:c.rawLand],cost=source.rules[land]||{},water=land==='WATER';
     if(foundation){
      const allowLand=ignoreLand&&choice.category==='STRUCTURES';
      if(!allowLand&&water!==!!choice.water)return choice.water?'需要水面':'需要陆地';
      if(!water&&!yes(cost.BUILDABLE)&&!(allowLand&&land==='BEACH'))return '地形不能建造';
-    }else if(choice.category!=='OVERLAY'&&!flying&&num(cost[speed])===0){
-     if(blockers&&useOverlay&&num(source.rules[landNames[c.rawLand]]?.[speed])!==0)blockers.add(overlayAt(c.x,c.y));
+    }else if(choice.category!=='OVERLAY'&&!choice.missingUnit&&!flying&&!passable(land)){
+     if(blockers&&useOverlay&&passable(landNames[c.rawLand]))blockers.add(overlayAt(c.x,c.y));
      return '单位不能通过该地形';
     }
     return '';
    }
    const results=choice.footprint.map(([dx,dy])=>{const reason=reasonAt(key(x+dx,y+dy));return {x:x+dx,y:y+dy,allowed:!reason,reason};});
-   const occ=(state.occupants.get(key(x,y))||[]).filter(o=>o.id!==moving?.id),subcells=infantrySlotsUsed(occ,base?.bridge?.kind==='high');
-   return {allowed:results.every(c=>c.allowed),cells:results,reason:results.find(c=>c.reason)?.reason||'',onBridge:deckAt(base),subcell:[0,1,2].find(n=>!subcells.has(n))??0};
+   const onBridge=!!deckAt(base);
+   let subcells;
+   if(infantry){
+    const occupants=(state.occupants.get(key(x,y))||[]).filter(o=>o.id!==moving?.id);
+    subcells=slot===null?infantryPlacementSlots(occupants,onBridge,infantryAim,ignoreObstacles):[slot];
+    if(!subcells.length&&results[0].allowed)Object.assign(results[0],{allowed:false,reason:'已有对象占用'});
+   }
+   return {allowed:results.every(c=>c.allowed),cells:results,reason:results.find(c=>c.reason)?.reason||'',onBridge,subcell:subcells?.[0]??0,subcells};
   }
   function matchesPlacement(check,o){
    if(!check.allowed||o.onBridge&&!['UNITS','INFANTRY'].includes(o.category))return false;
@@ -388,31 +457,57 @@
    }
    return lookup.cells.get(key(x,y))||[];
   }
+  function bridgeObjectAt(x,y,state){
+   const segment=activeBridges(state).at.get(key(x,y))?.[0];
+   if(!segment)return null;
+   const c=state.cells.get(segment.id),index=c.overlay,shape=bridgesAPI.stamp(index);
+   if(!shape||!source.rules[overlayTypes[index]])return null;
+   // Copy the facing and damage art. A partial legacy low span is repaired
+   // to three correctly framed cells when placed at its new location.
+   if(segment.kind==='high')shape.bridgeParts[0].frame=c.overlayData;
+   else if(segment.owners.length===3){
+    for(const part of shape.bridgeParts){
+     const member=state.cells.get(key(segment.x+part.dx,segment.y+part.dy));
+     part.index=member.overlay;part.frame=member.overlayData;part.type=overlayTypes[member.overlay];
+    }
+   }
+   return {...shape,category:'OVERLAY',type:overlayTypes[index],packed:true,index,frame:shape.bridgeParts.find(p=>!p.dx&&!p.dy).frame,
+    x:segment.x,y:segment.y,bridgeOwners:segment.owners};
+  }
   function overlayAt(x,y,state=current()){
+   const c=state.cells.get(key(x,y));
+   if(c?.bridge||bridgesAPI.isBridge(c?.overlay)){
+    const span=bridgeObjectAt(x,y,state);if(span)return span;
+   }
+   return rawOverlayAt(x,y,state);
+  }
+  function rawOverlayAt(x,y,state){
    const p=key(x,y),c=state.cells.get(p);
    if(!c||c.overlay===255||c.overlayError||c.overlayName==='RUBBLE_OVERLAY'&&rubbleAt(x,y,state).length)return null;
    if(c.simulationOverlay){
     let lookup=objectLookups.get(state);if(!lookup){lookup=new Map(state.objects.map(o=>[o.id,o]));objectLookups.set(state,lookup);}
     return lookup.get(c.simulationOverlay);
    }
-   const base=baseline.get(p),edit=state===cachedState?plan.overlays[p]:null;
-   const [index,frame]=edit||[base.overlay,base.overlayData];
-   if(index!==c.overlay||!source.rules[overlayTypes[index]])return null;
+   const index=c.overlay,frame=c.overlayData;
+   if(!source.rules[overlayTypes[index]])return null;
    return {category:'OVERLAY',type:overlayTypes[index],packed:true,index,frame,x,y,footprint:[[0,0]],wall:yes(cfgFor(c).WALL),ore:yes(cfgFor(c).TIBERIUM)};
   }
   function inOperationRegion(o,scope,x=o.x,y=o.y){
-   return !scope||o.footprint.some(([dx,dy])=>scope.allows(key(x+dx,y+dy)));
+   if(!scope)return true;
+   const allowed=([dx,dy])=>scope.allows(key(x+dx,y+dy));
+   return o.bridgeParts?o.footprint.every(allowed):o.footprint.some(allowed);
   }
-  function directMoveCheck(o,x,y,scope,ignoreObstacles,state,blockers=null){
-   const check=placement(o.type,x,y,{existing:true,moving:o,ignoreObstacles,state,blockers});
-   if(x===o.x&&y===o.y){check.allowed=true;check.reason='';check.onBridge=o.onBridge;for(const cell of check.cells){cell.allowed=true;cell.reason='';}}
+  function directMoveCheck(o,x,y,scope,ignoreObstacles,state,blockers=null,slot=null){
+   const check=placement(o.type,x,y,{existing:true,moving:o,ignoreObstacles,state,blockers,slot});
+   if(x===o.x&&y===o.y&&(slot===null||slot===infantrySlot(o))){check.allowed=true;check.reason='';check.onBridge=o.onBridge;for(const cell of check.cells){cell.allowed=true;cell.reason='';}}
    if(o.category==='INFANTRY'){
-    const others=(state.occupants.get(key(x,y))||[]).filter(v=>v.id!==o.id&&v.category==='INFANTRY'&&!!v.onBridge===!!check.onBridge);
-    const previous=o.placed?o.subcell:infantrySlots.indexOf(num(o.fields[5]));
-    if(previous>=0&&!infantrySlotsUsed(others,!!check.onBridge).has(previous))check.subcell=previous;
-    const original=byId.get(o.id),back=original&&x===original.x&&y===original.y;
-    const mapSlot=num((back?original:o).fields?.[5]);
-    check.mapSubcell=others.length?infantrySlots[check.subcell]:[0,1,2,3,4].includes(mapSlot)?mapSlot:0;
+    if(slot===null){
+     const others=(state.occupants.get(key(x,y))||[]).filter(v=>v.id!==o.id&&v.category==='INFANTRY'&&!!v.onBridge===!!check.onBridge);
+     const previous=infantrySlot(o);
+     if(!infantrySlotsUsed(others,!!check.onBridge).has(previous)&&(previous<3||ignoreObstacles||!others.length))check.subcell=previous;
+    }
+    check.mapSubcell=infantrySlots[check.subcell];
+    if(!o.placed&&check.subcell===infantrySlot(o))check.mapSubcell=num(o.fields[5]);
    }
    if(scope&&(!inOperationRegion(o,scope)||!inOperationRegion(o,scope,x,y))){
     for(const cell of check.cells)if(!scope.allows(key(cell.x,cell.y))){cell.allowed=false;cell.reason='超出操作区域';}
@@ -420,51 +515,33 @@
    }
    return check;
   }
-  function checkExchange(sourceObject,x,y,targets,scope){
+  function checkExchange(sourceObject,x,y,targets,scope,slot){
    const moves=[{object:sourceObject,x,y},...targets.map(object=>({object,x:object.x+sourceObject.x-x,y:object.y+sourceObject.y-y}))];
    const base=current(),ids=new Set(moves.map(m=>m.object.id).filter(Boolean)),affected=new Set();
    const overlays=moves.filter(m=>m.object.category==='OVERLAY');
-   const hasBridge=overlays.some(({object:o})=>bridgesAPI.isBridge(o.index??overlayTypes.indexOf(o.type)));
+   if(overlays.some(({object:o})=>o.bridgeParts||bridgesAPI.isBridge(o.index??overlayTypes.indexOf(o.type))))return null;
    for(const m of moves){
     for(const p of points(m.object))affected.add(p);
     for(const p of points({...m.object,x:m.x,y:m.y}))affected.add(p);
    }
-   // Test against the vacated footprints. Ordinary swaps copy only the touched
-   // cells. Packed bridges also project a deck several cells beyond their tile.
-   let bridgePlan,state;
-   if(hasBridge){
-    bridgePlan=copyPlan();
-    bridgePlan.placements=bridgePlan.placements.filter(o=>!ids.has(o.id));
-    for(const {object:o} of moves){
-     if(o.packed)removeOverlay(bridgePlan,key(o.x,o.y));
-     else if(!o.placed)bridgePlan.objects[o.id]='remove';
-    }
-    state=current(bridgePlan);
-   }else{
-    state={cells:new Map(),occupants:new Map()};
-    for(const p of affected){
-     const c=base.cells.get(p);if(c)state.cells.set(p,{...c});
-     state.occupants.set(p,(base.occupants.get(p)||[]).filter(o=>!ids.has(o.id)));
-    }
-    for(const {object:o} of overlays){
-     const p=key(o.x,o.y),c=state.cells.get(p),under=baseline.get(p);
-     const [index,frame,forced]=o.packed?[255,0]:plan.overlays[p]||[under.overlay,under.overlayData];
-     Object.assign(c,{overlay:index,overlayName:overlayTypes[index]||null,overlayData:frame,simulationOverlay:null,forcedOverlay:!!forced});
-    }
+   const state={cells:new Map(),occupants:new Map()};
+   for(const p of affected){
+    const c=base.cells.get(p);if(c)state.cells.set(p,{...c});
+    state.occupants.set(p,(base.occupants.get(p)||[]).filter(o=>!ids.has(o.id)));
+   }
+   for(const {object:o} of overlays){
+    const p=key(o.x,o.y),c=state.cells.get(p),under=baseline.get(p);
+    const [index,frame,forced]=o.packed?[255,0]:plan.overlays[p]||[under.overlay,under.overlayData];
+    Object.assign(c,{overlay:index,overlayName:overlayTypes[index]||null,overlayData:frame,simulationOverlay:null,forcedOverlay:!!forced});
    }
    for(const m of [...overlays,...moves.filter(m=>m.object.category!=='OVERLAY')]){
     const {object:o,x,y}=m;
-    m.check=directMoveCheck(o,x,y,scope,false,state);
+    const exchangeSlot=o===sourceObject?slot:slot!==null&&sourceObject.category==='INFANTRY'&&o.category==='INFANTRY'?infantrySlot(sourceObject):null;
+    m.check=directMoveCheck(o,x,y,scope,false,state,null,exchangeSlot);
     if(!m.check.allowed)return m.check.filtered?{filtered:true}:null;
     if(o.category==='OVERLAY'){
-     if(hasBridge){
-      if(o.packed)removeOverlay(bridgePlan,key(x,y),[o.index,o.frame]);
-      else bridgePlan.placements.push({...plan.placements.find(v=>v.id===o.id),x,y,ignoreObstacles:false});
-      state=current(bridgePlan);
-     }else{
-      const c=state.cells.get(key(x,y));
-      Object.assign(c,{overlay:o.index??overlayTypes.indexOf(o.type),overlayName:o.type,overlayData:o.frame??0,simulationOverlay:o.id,forcedOverlay:false});
-     }
+     const c=state.cells.get(key(x,y));
+     Object.assign(c,{overlay:o.index??overlayTypes.indexOf(o.type),overlayName:o.type,overlayData:o.frame??0,simulationOverlay:o.id,forcedOverlay:false});
     }else{
      const entry={...o,x,y,onBridge:!!m.check.onBridge,subcell:m.check.subcell};
      if(!o.placed&&o.category==='INFANTRY'){entry.fields=o.fields.slice();entry.fields[5]=String(m.check.mapSubcell);}
@@ -477,7 +554,7 @@
    if(overlays.length){
     // A stationary unit may depend on a moved overlay for land or a bridge deck.
     const readThrough=(local,all)=>({get:p=>local.get(p)??all.get(p)});
-    const final=hasBridge?state:{cells:readThrough(state.cells,base.cells),occupants:readThrough(state.occupants,base.occupants)};
+    const final={cells:readThrough(state.cells,base.cells),occupants:readThrough(state.occupants,base.occupants)};
     const neighbors=new Set();
     for(const [p,c] of state.cells){
      const old=base.cells.get(p);
@@ -491,44 +568,60 @@
    }
    return {...moves[0].check,exchange:moves.slice(1)};
   }
-  function moveCheck(o,x,y,scope=null,ignoreObstacles=false,preferredId){
+  function moveCheck(o,x,y,scope=null,ignoreObstacles=false,preferredId,aimSlot=null){
    if(!movable(o))return {allowed:false,reason:'此对象不可移动',cells:[]};
-   if(!o.placed&&(o.tree||isRubble(o))&&plan.placements.length>=maxPlacements)return {allowed:false,reason:'超过模拟单位数量上限',cells:[]};
-   const blockers=new Set(),direct=directMoveCheck(o,x,y,scope,ignoreObstacles,current(),ignoreObstacles?null:blockers);
-   if(direct.allowed||ignoreObstacles||direct.filtered||!blockers.size)return direct;
+   if(!o.placed&&isRubble(o)&&plan.placements.length>=maxPlacements)return {allowed:false,reason:'超过模拟单位数量上限',cells:[]};
+   const state=current();
+   let slot=aimSlot;
+   if(slot===-1){
+    // Outside a station, a move still relocates just the held infantryman.
+    const deck=state.cells.get(key(x,y))?.bridge?.kind==='high';
+    const used=infantrySlotsUsed((state.occupants.get(key(x,y))||[]).filter(v=>v.id!==o.id),deck);
+    const previous=infantrySlot(o);
+    slot=previous<3&&!used.has(previous)?previous:[0,1,2].find(v=>!used.has(v))??null;
+   }
+   const blockers=new Set(),direct=directMoveCheck(o,x,y,scope,ignoreObstacles,state,ignoreObstacles?null:blockers,slot);
+   if(direct.allowed||ignoreObstacles||direct.filtered||!blockers.size||o.bridgeParts)return direct;
    const group=o.category==='STRUCTURES'&&o.footprint.length>1;
-   if([...blockers].some(v=>v&&!movable(v)))return direct;
+   if([...blockers].some(v=>v&&(!movable(v)||v.bridgeParts)))return direct;
    let targets=[...blockers].filter(movable);
-   if(!group&&preferredId!==undefined)targets=targets.filter(t=>t.category!=='INFANTRY'||t.id===preferredId);
+   if(!group&&slot===null&&preferredId!==undefined)targets=targets.filter(t=>t.category!=='INFANTRY'||t.id===preferredId);
    for(const candidates of group?[targets]:targets.map(t=>[t])){
-    const check=checkExchange(o,x,y,candidates,scope);
+    const check=checkExchange(o,x,y,candidates,scope,slot);
     if(check?.allowed){
-     const additions=[o,...candidates].filter(v=>!v.placed&&(v.tree||isRubble(v))).length;
+     const additions=[o,...candidates].filter(v=>!v.placed&&isRubble(v)).length;
      if(plan.placements.length+additions<=maxPlacements)return check;
     }
     if(check?.filtered){direct.filtered=true;direct.reason='超出操作区域';}
    }
    return direct;
   }
-  function copySelection(first,last,scope=null){
+  function copySelection(first,last,scope=null,categories=null){
    const x=Math.min(first.x,last.x),y=Math.min(first.y,last.y),right=Math.max(first.x,last.x),bottom=Math.max(first.y,last.y);
    const keys=new Set(),items=[],seen=new Set(),layout=current();
    for(let cx=x;cx<=right;cx++)for(let cy=y;cy<=bottom;cy++){
     const k=key(cx,cy);
     if(!baseline.has(k)||scope&&!scope.allows(k))continue;
     keys.add(k);
+    if(categories?.size===0)continue;
     for(const o of [...(layout.occupants.get(k)||[]),...rubbleAt(cx,cy,layout)])if(selectable(o)&&!seen.has(o.id)){seen.add(o.id);items.push(o.wallOverlay?{...o,frame:0}:o);}
-    const overlay=overlayAt(cx,cy);
-    if(overlay)items.push({...overlay,frame:layout.cells.get(k).overlayData});
+    const overlay=overlayAt(cx,cy,layout);
+    if(overlay?.bridgeParts){
+     const id='span/'+key(overlay.x,overlay.y);
+     if(!seen.has(id)&&inOperationRegion(overlay,scope)){seen.add(id);items.push(overlay);}
+     // A projected high deck can have an independent overlay underneath.
+     if(!overlay.bridgeOwners.includes(k)){const under=rawOverlayAt(cx,cy,layout);if(under)items.push(under);}
+    }else if(overlay)items.push({...overlay,frame:layout.cells.get(k).overlayData});
    }
-   return {x,y,width:right-x+1,height:bottom-y+1,keys,items};
+   return {x,y,width:right-x+1,height:bottom-y+1,keys,items:categories?items.filter(o=>categories.has(filterCategory(o))):items};
   }
+  function clearPacked(next,o){for(const p of o.bridgeOwners||[key(o.x,o.y)])removeOverlay(next,p);}
   function removeSelected(next,items){
    const placed=new Set();
    for(const o of items){
-    if(o.packed)removeOverlay(next,key(o.x,o.y));
+    if(o.packed)clearPacked(next,o);
     else if(o.placed)placed.add(o.id);
-    else if(byId.has(o.id))next.objects[o.id]=isUnit(o)?'delete':'magnet';
+    else if(byId.has(o.id))setEffect(next,o.id,isUnit(o)?'delete':'magnet');
     if(isRubble(o))for(const p of points(o)){
      const underlying=next.overlays[p]?.[0]??baseline.get(p)?.overlay;
      if(overlayTypes[underlying]==='RUBBLE_OVERLAY')removeOverlay(next,p);
@@ -543,70 +636,105 @@
     preserveSupportedEdits(next,clip.items);
    });
   }
-  function pasteCheck(clip,x,y,scope=null,ignore=false,anchors=[{x,y}],onCheck=null){
+  function pasteCheck(clip,x,y,scope=null,ignore=false,{anchors=[{x,y}],onCheck=null,onStamp=null,infantryAim=null,tryOtherSlots=true}={}){
    const base=current(),cells=new Map(),occupants=new Map(),pieces=[],marks=new Map();
    const state={cells:{get:k=>cells.get(k)||base.cells.get(k)},occupants:{get:k=>occupants.get(k)||base.occupants.get(k)}};
+   const regionPaste=!!clip.width;
+   let infantryPreview=null;
    let reason='',filtered=false,added=0,skipped=0;
    // Apply overlays before occupants so bridges and terrain costs agree with the final layout.
    const ordered=clip.items.filter(o=>o.packed||o.wallOverlay||o.category==='OVERLAY').concat(clip.items.filter(o=>!o.packed&&!o.wallOverlay&&o.category!=='OVERLAY'));
-   for(const anchor of anchors)for(const source of ordered){
-    const cx=anchor.x+source.x-clip.x,cy=anchor.y+source.y-clip.y,k=key(cx,cy);
-    const overlay=source.packed||source.wallOverlay||source.category==='OVERLAY';
-    const type=source.wallOverlay||source.type;
-    const probe={...source,id:Symbol(),type,packed:false,placed:false,...(overlay?{category:'OVERLAY'}:{})};
-    const check=placement(type,cx,cy,{existing:true,moving:probe,state,ignoreObstacles:ignore});
-    if(scope&&!inOperationRegion(source,scope,cx,cy)){
-     filtered=true;check.allowed=false;check.reason='超出操作区域';
-     for(const mark of check.cells)mark.allowed=false;
-    }
-    const presetOverlay=source.placed&&!source.named&&source.category==='OVERLAY';
-    if((!overlay||presetOverlay)&&plan.placements.length+added>=maxPlacements){
-     check.allowed=false;check.reason='超过模拟单位数量上限';for(const mark of check.cells)mark.allowed=false;
-    }
-    const index=overlay?overlayTypes.indexOf(type):-1;
-    if(overlay&&index<0){
-     check.allowed=false;check.reason='未支持的对象';for(const mark of check.cells)mark.allowed=false;
-    }
-    onCheck?.(cx,cy,check);
-    for(const mark of check.cells){
-     const pos=key(mark.x,mark.y)+(check.onBridge?'/deck':'');
-     // A shared cell stays red if any of its occupants cannot be pasted.
-     if(!marks.has(pos)||!mark.allowed)marks.set(pos,{...mark,onBridge:!!check.onBridge});
-    }
-    if(!check.allowed){skipped++;reason||=check.reason;continue;}
-    if(overlay){
-     const frame=source.frame??(source.ore?11:0);
-     if(presetOverlay){
-      added++;pieces.push({type,category:'OVERLAY',x:cx,y:cy,facing:64,onBridge:false,subcell:0,...(ignore?{ignoreObstacles:true}:{})});
-     }else pieces.push({x:cx,y:cy,index,frame});
-     cells.set(k,{...state.cells.get(k),overlay:index,overlayData:frame,overlayName:type,bridge:/^LOBRD[GB]/.test(type)?{kind:'low'}:state.cells.get(k).bridge});
-     if([24,25,237,238].includes(index)){
-      const horizontal=index===25||index===238;
-      for(let n=-1;n<=2;n++){const pos=key(cx-(horizontal?n:0),cy-(horizontal?0:n)),c=state.cells.get(pos);if(c)cells.set(pos,{...c,bridge:{kind:'high'}});}
-     }
-    }else{
-     added++;
-     const used=infantrySlotsUsed(state.occupants.get(k)||[],!!check.onBridge);
-     const preferred=source.placed?source.subcell:infantrySlots.indexOf(num(source.fields?.[5]));
-     const item={type,category:isRubble(source)?'RUBBLE':source.category,x:cx,y:cy,facing:source.facing??(num(source.fields?.[source.category==='INFANTRY'?7:5],64)&255),
-      onBridge:!!check.onBridge,subcell:source.category==='INFANTRY'&&preferred>=0&&!used.has(preferred)?preferred:check.subcell};
-     if(source.named||source.category==='TERRAIN'&&!source.placed&&registered.has('TERRAIN/'+type))item.named=true;
-     else if(source.template||!source.placed&&sections.includes(source.category))item.template=source.template||source.id;
-     if(ignore)item.ignoreObstacles=true;
-     pieces.push(item);
-     for(const p of points({...source,x:cx,y:cy})){
-      if(isRubble(source)){
-       const index=overlayTypes.indexOf('RUBBLE_OVERLAY');
-       if(index>=0)cells.set(p,{...state.cells.get(p),overlay:index,overlayName:'RUBBLE_OVERLAY',overlayData:0});
+   for(const anchor of anchors){
+    infantryPreview=regionPaste?new Map():null;
+    const retry=[];
+    // Reserve all exact matches before a displaced soldier can take one.
+    for(const pass of [ordered,retry])for(const source of pass){
+     const cx=anchor.x+source.x-clip.x,cy=anchor.y+source.y-clip.y,k=key(cx,cy);
+     const overlay=source.packed||source.wallOverlay||source.category==='OVERLAY';
+     const type=source.wallOverlay||source.type;
+     const probe={...source,id:Symbol(),type,packed:false,placed:false,...(overlay?{category:'OVERLAY'}:{})};
+     const exact=regionPaste&&source.category==='INFANTRY'?infantrySlot(source):null;
+     const settings={existing:true,moving:probe,state,ignoreObstacles:ignore,infantryAim,slot:exact};
+     let check=placement(type,cx,cy,settings);
+     if(exact!==null&&!ignore&&tryOtherSlots&&!check.allowed){
+      const used=infantrySlotsUsed(state.occupants.get(k)||[],check.onBridge);
+      if(used.has(exact)){
+       if(pass!==retry){retry.push(source);continue;}
+       const alternate=[0,1,2].find(slot=>!used.has(slot));
+       if(alternate!==undefined)check=placement(type,cx,cy,{...settings,slot:alternate});
       }
-      else occupants.set(p,[...(state.occupants.get(p)||[]),{...probe,...item,placed:true}]);
+     }
+     if(scope&&!inOperationRegion(source,scope,cx,cy)){
+      filtered=true;check.allowed=false;check.reason='超出操作区域';
+      for(const mark of check.cells)mark.allowed=false;
+     }
+     const presetOverlay=source.placed&&!source.named&&source.category==='OVERLAY';
+     if((!overlay||presetOverlay)&&plan.placements.length+added>=maxPlacements){
+      check.allowed=false;check.reason='超过模拟单位数量上限';for(const mark of check.cells)mark.allowed=false;
+     }
+     const index=overlay?overlayTypes.indexOf(type):-1;
+     if(overlay&&(index<0||source.bridgeParts?.some(part=>!registered.has('OVERLAY/'+overlayTypes[part.index])))){
+      check.allowed=false;check.reason='未支持的对象';for(const mark of check.cells)mark.allowed=false;
+     }
+     if(check.subcells&&infantryAim)check.subcells=check.subcells.slice(0,Math.max(0,maxPlacements-plan.placements.length-added));
+     onCheck?.(cx,cy,check);
+     for(const mark of check.cells){
+      const pos=key(mark.x,mark.y)+(check.onBridge?'/deck':'');
+      // A shared cell stays red if any of its occupants cannot be pasted.
+      if(!marks.has(pos)||!mark.allowed)marks.set(pos,{...mark,onBridge:!!check.onBridge});
+     }
+     if(!check.allowed){skipped++;reason||=check.reason;continue;}
+     if(overlay){
+      const frame=source.frame??(source.ore?11:0);
+      if(presetOverlay){
+       added++;pieces.push({type,category:'OVERLAY',x:cx,y:cy,facing:64,onBridge:false,subcell:0,...(ignore?{ignoreObstacles:true}:{})});
+      }
+      for(const part of source.bridgeParts||[{dx:0,dy:0,index,frame}]){
+       const px=cx+part.dx,py=cy+part.dy,p=key(px,py),c=state.cells.get(p);
+       if(!presetOverlay)pieces.push({x:px,y:py,index:part.index,frame:part.frame});
+       cells.set(p,{...c,overlay:part.index,overlayData:part.frame,overlayName:overlayTypes[part.index],bridge:/^LOBRD[GB]/.test(type)?{kind:'low'}:c.bridge});
+      }
+      if([24,25,237,238].includes(index)){
+       const horizontal=index===25||index===238;
+       for(let n=-1;n<=2;n++){const pos=key(cx-(horizontal?n:0),cy-(horizontal?0:n)),c=state.cells.get(pos);if(c)cells.set(pos,{...c,bridge:{kind:'high',owner:[cx,cy]}});}
+      }
+     }else{
+      let slots=[check.subcell];
+      if(source.category==='INFANTRY'&&!regionPaste){
+       if(infantryAim)slots=check.subcells;
+       else{
+        const preferred=source.placed?source.subcell:infantrySlots.indexOf(num(source.fields?.[5]));
+        const used=infantrySlotsUsed(state.occupants.get(k)||[],!!check.onBridge);
+        if(preferred>=0&&(preferred<3||ignore)&&!used.has(preferred))slots=[preferred];
+       }
+      }
+      added+=slots.length;
+      const item={type,category:isRubble(source)?'RUBBLE':source.category,x:cx,y:cy,facing:source.facing??(num(source.fields?.[source.category==='INFANTRY'?7:5],64)&255),
+       onBridge:!!check.onBridge};
+      if(source.named||source.category==='TERRAIN'&&!source.placed&&registered.has('TERRAIN/'+type))item.named=true;
+      else if(source.template||!source.placed&&(sections.includes(source.category)||source.category==='TERRAIN'))item.template=source.template||source.id;
+      if(ignore)item.ignoreObstacles=true;
+      const placed=slots.map(subcell=>({...item,subcell}));
+      if(exact!==null)infantryPreview.set(source,placed[0]);
+      pieces.push(...placed);
+      for(const p of points({...source,x:cx,y:cy})){
+       if(isRubble(source)){
+        const index=overlayTypes.indexOf('RUBBLE_OVERLAY');
+        if(index>=0)cells.set(p,{...state.cells.get(p),overlay:index,overlayName:'RUBBLE_OVERLAY',overlayData:0});
+       }
+       else occupants.set(p,[...(state.occupants.get(p)||[]),...placed.map(piece=>({...probe,...piece,placed:true}))]);
+      }
      }
     }
+    onStamp?.(anchor,infantryPreview);
    }
-   return {allowed:pieces.length>0,reason,cells:[...marks.values()],filtered,pieces,skipped};
+   return {allowed:pieces.length>0,reason,cells:[...marks.values()],filtered,pieces,skipped,infantryPreview};
   }
-  function pasteObjects(clip,x,y,scope=null,ignore=false){
-   const check=pasteCheck(clip,x,y,scope,ignore);
+  function pasteObjects(clip,x,y,scope=null,ignore=false,infantryAim=null,tryOtherSlots=true){
+   const check=pasteCheck(clip,x,y,scope,ignore,{infantryAim,tryOtherSlots});
+   return applyPaste(check,ignore);
+  }
+  function applyPaste(check,ignore){
    if(!check.allowed)return false;
    return change(next=>{
     for(const p of check.pieces){
@@ -623,7 +751,7 @@
     if(o.category!=='OVERLAY')continue;
     const index=o.index??overlayTypes.indexOf(o.type);
     for(const cell of destination?[o,destination]:[o]){
-     points.add(key(cell.x,cell.y));
+     for(const [dx,dy] of o.footprint)points.add(key(cell.x+dx,cell.y+dy));
      if([24,25,237,238].includes(index)){
       const horizontal=index===25||index===238;
       for(let i=-1;i<=3;i++)points.add(key(cell.x-(horizontal?i:0),cell.y-(horizontal?0:i)));
@@ -644,29 +772,35 @@
    }
    if(keep.size)next.placements=next.placements.map(item=>keep.has(item.id)?{...item,ignoreObstacles:true}:item);
   }
-  function moveObject(o,x,y,scope=null,ignoreObstacles=false,preferredId){
-   if(!movable(o)||o.x===x&&o.y===y)return false;
+  function moveObject(o,x,y,scope=null,ignoreObstacles=false,preferredId,aimSlot=null){
+   if(!movable(o))return false;
+   const sameCell=o.x===x&&o.y===y;
+   if(sameCell&&(o.category!=='INFANTRY'||aimSlot===null))return false;
    if(o.packed){const active=overlayAt(o.x,o.y);if(!active?.packed||active.index!==o.index||active.frame!==o.frame)return false;}
    else if(!current().objects.includes(o))return false;
-   const check=moveCheck(o,x,y,scope,ignoreObstacles,preferredId);if(check.filtered)scope.skipped=true;
-   if(!check.allowed)return false;
-   const forced=ignoreObstacles&&!directMoveCheck(o,x,y,scope,false,current()).allowed;
+   const check=moveCheck(o,x,y,scope,ignoreObstacles,preferredId,aimSlot);if(check.filtered)scope.skipped=true;
+   if(!check.allowed||sameCell&&check.subcell===infantrySlot(o))return false;
+   const exact=o.category==='INFANTRY'?check.subcell:null;
+   const forced=ignoreObstacles&&!directMoveCheck(o,x,y,scope,false,current(),null,exact).allowed;
    const moves=[{object:o,x,y,check},...(check.exchange||[])];
    return change(next=>{
-    for(const {object} of moves)if(object.packed)removeOverlay(next,key(object.x,object.y));
+    for(const {object} of moves)if(object.packed)clearPacked(next,object);
     for(const m of moves)writeMove(next,m.object,m.x,m.y,m.check,forced);
     if(!check.exchange)preserveSupportedEdits(next,[o],{x,y});
    });
   }
   function writeMove(next,o,x,y,check,forced){
-   if(o.packed){removeOverlay(next,key(x,y),forced?[o.index,o.frame,true]:[o.index,o.frame]);return;}
+   if(o.packed){
+    for(const part of o.bridgeParts||[{dx:0,dy:0,index:o.index,frame:o.frame}])
+     removeOverlay(next,key(x+part.dx,y+part.dy),forced?[part.index,part.frame,true]:[part.index,part.frame]);
+    return;
+   }
    const onBridge=!!check.onBridge;
    const slot=check.subcell;
-    if(!o.placed&&(o.tree||isRubble(o))){
-     // Terrain records are keyed by position. Relocate scenery as a single deletion/addition.
+    if(!o.placed&&isRubble(o)){
      removeSelected(next,[o]);
-     next.placements.push({id:'sim-'+crypto.randomUUID(),type:o.type,category:o.tree?'TERRAIN':'RUBBLE',x,y,onBridge:false,
-      facing:num(o.fields?.[5])&255,subcell:0,...(o.tree?{}:{template:o.id}),...(forced?{ignoreObstacles:true}:{})});
+     next.placements.push({id:'sim-'+crypto.randomUUID(),type:o.type,category:'RUBBLE',x,y,onBridge:false,
+      facing:num(o.fields?.[5])&255,subcell:0,template:o.id,...(forced?{ignoreObstacles:true}:{})});
     }else if(o.placed){
      const index=next.placements.findIndex(v=>v.id===o.id);
      const item={...next.placements[index],x,y,onBridge,...(o.category==='INFANTRY'?{subcell:slot}:{})};
@@ -743,8 +877,8 @@
   }
   function placementCheck(type,x,y,options={}){
    if(useObjectStamp(type,options)){
-    const o=options.object,check=pasteCheck({items:[o],x:o.x,y:o.y},x,y,null,options.ignoreObstacles);
-    return {...check,onBridge:check.cells[0]?.onBridge,subcell:check.pieces[0]?.subcell};
+    const o=options.object,check=pasteCheck({items:[o],x:o.x,y:o.y},x,y,options.scope,options.ignoreObstacles,{infantryAim:options.infantryAim});
+    return {...check,onBridge:check.cells[0]?.onBridge,subcell:check.pieces[0]?.subcell,subcells:o.category==='INFANTRY'?check.pieces.map(p=>p.subcell):undefined};
    }
    const mode=options.replacement;
    if(!['auto','only'].includes(mode)||choiceMap.get(type)?.category!=='UNITS')return placement(type,x,y,options);
@@ -775,7 +909,7 @@
   function appendPlacements(type,targets,options={},onCheck){
    if(!transaction)throw Error('尚未开始放置笔画');
    if(useObjectStamp(type,options)){
-    const o=options.object,check=pasteCheck({items:[o],x:o.x,y:o.y},0,0,options.scope,options.ignoreObstacles,targets,onCheck);
+    const o=options.object,check=pasteCheck({items:[o],x:o.x,y:o.y},0,0,options.scope,options.ignoreObstacles,{anchors:targets,onCheck,infantryAim:options.infantryAim});
     if(check.filtered&&options.scope)options.scope.skipped=true;
     if(!check.allowed)return null;
     for(const piece of check.pieces){
@@ -806,7 +940,7 @@
      const pos=key(x,y);cachedState.occupants.set(pos,cachedState.occupants.get(pos).filter(o=>!removed.has(o.id)));
     }
     if(!keep)addPlacedItem({id:'sim-'+crypto.randomUUID(),type,category:choice.category,x,y,facing:options.object?.facing??64,subcell:check.subcell,
-     onBridge:!!check.onBridge,...(check.units?{ignoreObstacles:true}:{})});
+     onBridge:!!check.onBridge,...(check.units||options.ignoreObstacles?{ignoreObstacles:true}:{})});
     last={x,y};
    }
    if(removed.size){
@@ -836,7 +970,7 @@
    return points;
   }
   function removeOverlay(next,p,pair=[255,0]){const c=baseline.get(p);if(!c)return;if(c.overlay===pair[0]&&c.overlayData===pair[1]&&!pair[2])delete next.overlays[p];else next.overlays[p]=pair;}
-  function editBridges(next,state,targets,restoring=false,canDamage,scope){
+  function editBridges(next,state,targets,restoring=false,canDamage,scope,erase=false){
    const {segments:bridges,at:bridgeAt}=restoring?originalBridges:activeBridges(state);
    if(![...targets].some(p=>bridgeAt.has(p)))return {fallen:new Set(),selected:[]};
    function run(segments,write){
@@ -844,7 +978,7 @@
      if(!copies.has(p)){const c=state.cells.get(p);copies.set(p,c?{...c}:undefined);}
      return copies.get(p);
     }};
-    return bridgesAPI.edit(segments,cells,targets,write,restoring?baseline:false,canDamage);
+    return bridgesAPI.edit(segments,cells,targets,write,restoring?baseline:false,canDamage,erase);
    }
    let segments=bridges;
    if(scope){
@@ -860,21 +994,69 @@
   }
   function coveredUnits(state){const rubble=new Set(),covered=new Set();for(const o of state.objects)if(isRubble(o))for(const p of points(o))rubble.add(p);for(const o of state.objects)if(isUnit(o))for(const p of points(o)){const cfg=cfgFor(state.cells.get(p));if(rubble.has(p)||yes(cfg.ISRUBBLE)||yes(cfg.TIBERIUM))covered.add(p);}return covered;}
   function protectionFor(state){if(protectedUnderlay)return protectedUnderlay;if(!transaction)return coveredUnits(state);return protectedUnderlay=coveredUnits(transaction===plan?state:current(transaction));}
-  function destroy(next,area,mode,filter=null,scope=null){const state=current(),targets=new Set(area),placed=new Set(),protectedCells=filter?new Set():protectionFor(state);for(const o of nearbyObjects(state,targets)){const footprint=points(o);if(o.immune&&!['delete','magnet'].includes(mode)||isRubble(o)&&mode==='normal'||!isUnit(o)&&footprint.some(p=>protectedCells.has(p))||filter&&!filter(o)||!footprint.some(p=>targets.has(p)))continue;if(o.placed)placed.add(o.id);else setEffect(next,o.id,mode==='magnet'?'magnet':mode==='delete'?'delete':mode==='normal'&&o.rubble&&!isRubble(o)?'rubble':'remove');}
+  function destroy(next,area,mode,filter=null,scope=null,categories=null){
+   if(categories?.size===0)return;
+   const state=current(),targets=new Set(area),placed=new Set(),protectedCells=filter?new Set():protectionFor(state);
+   for(const o of nearbyObjects(state,targets)){
+    if(filter&&!filter(o)||categories&&!categories.has(filterCategory(o)))continue;
+    if(o.immune&&!['delete','magnet'].includes(mode)||isRubble(o)&&mode==='normal')continue;
+    const footprint=points(o);
+    if(!footprint.some(p=>targets.has(p))||!isUnit(o)&&footprint.some(p=>protectedCells.has(p)))continue;
+    if(o.placed)placed.add(o.id);
+    else setEffect(next,o.id,mode==='magnet'?'magnet':mode==='delete'?'delete':mode==='normal'&&o.rubble&&!isRubble(o)?'rubble':'remove');
+   }
    if(placed.size)next.placements=next.placements.filter(o=>!placed.has(o.id));
-   if(filter)return;const lowerTargets=new Set([...targets].filter(p=>!protectedCells.has(p))),canDamage=s=>!s.cells.some(p=>protectedCells.has(p))&&s.owners.every(p=>{const cfg=cfgFor(state.cells.get(p));return !yes(cfg.IMMUNE)&&num(cfg.STRENGTH,1)>0;});const {fallen}=editBridges(next,state,lowerTargets,false,canDamage,scope);
-   removeFallen(next,state,fallen);
-   for(const p of lowerTargets){if(activeBridges(state).at.has(p))continue;const c=state.cells.get(p);if(!c||c.simulationOverlay)continue;const cfg=cfgFor(c);if((mode==='magnet'||!yes(cfg.IMMUNE))&&(yes(cfg.TIBERIUM)||yes(cfg.WALL)||['chrono','magnet'].includes(mode)&&yes(cfg.ISRUBBLE)||yes(cfg.LEGALTARGET)))removeOverlay(next,p);}
+   if(filter)return;
+   const lowerTargets=new Set([...targets].filter(p=>!protectedCells.has(p)));
+   if(!categories||categories.has('bridges')){
+    const canDamage=s=>!s.cells.some(p=>protectedCells.has(p))&&s.owners.every(p=>{
+     const cfg=cfgFor(state.cells.get(p));return !yes(cfg.IMMUNE)&&num(cfg.STRENGTH,1)>0;
+    });
+    const {fallen}=editBridges(next,state,lowerTargets,false,canDamage,scope,mode==='chrono'||mode==='magnet');
+    removeFallen(next,state,fallen);
+   }
+   for(const p of lowerTargets){if(activeBridges(state).at.has(p))continue;const c=state.cells.get(p);if(!c||c.simulationOverlay||c.overlay===255)continue;
+    if(categories&&!categories.has(filterCategory({category:'OVERLAY',type:overlayTypes[c.overlay],index:c.overlay})))continue;
+    const cfg=cfgFor(c);if((mode==='magnet'||!yes(cfg.IMMUNE))&&(yes(cfg.TIBERIUM)||yes(cfg.WALL)||['chrono','magnet'].includes(mode)&&yes(cfg.ISRUBBLE)||yes(cfg.LEGALTARGET)))removeOverlay(next,p);}
 
    wallConnections(next);
   }
   function wallConnections(next){} // Derived locally by current(); never rewrite unchanged source wall frames.
   function removeFallen(next,state,fallen){if(!fallen.size)return;const placed=new Set();for(const o of state.objects)if((o.onBridge||points(o).some(p=>state.cells.get(p)?.bridge?.kind==='low'||activeBridges(state).at.get(p)?.some(b=>b.kind==='low')))&&points(o).some(p=>fallen.has(p))&&!o.immune){if(o.placed)placed.add(o.id);else setEffect(next,o.id,'remove');}if(placed.size)next.placements=next.placements.filter(o=>!placed.has(o.id));}
-  function restore(next,area,scope){const targets=new Set(area),changed=[...targets].some(p=>bridgeAt.has(p))?editBridges(next,current(),targets,true,undefined,scope):{selected:[]};for(const p of changed.selected)targets.add(p);
+  function restore(next,area,scope,categories){
+   if(categories?.size===0)return;
+   const targets=new Set(area),state=current(),active=activeBridges(state),visited=new Set();
+   const allowBridges=!categories||categories.has('bridges');
+   if(allowBridges)for(const p of targets)for(const span of active.at.get(p)||[]){
+    if(visited.has(span))continue;
+    visited.add(span);
+    if(scope&&!span.cells.every(scope.allows)){scope.skipped=true;continue;}
+    // Reverting any part of a newly placed or moved span reverts its owners
+    // together. Independent overlays underneath a raised deck keep their edits.
+    for(const q of span.owners){targets.add(q);delete next.overlays[q];}
+   }
+   if(allowBridges){
+    const changed=editBridges(next,state,targets,true,undefined,scope);
+    for(const p of changed.selected)targets.add(p);
+   }
    // Restoring a footprint is atomic; include overlapping originals until stable.
    const relocated=new Map();for(const [id,edit] of Object.entries(next.objects))if(moved(edit)){const o=byId.get(id);for(const p of points(movedEntry(o,edit))){if(!relocated.has(p))relocated.set(p,[]);relocated.get(p).push(o);}}
-   const queue=[...targets],seen=new Set();for(let i=0;i<queue.length;i++)for(const o of [...(originalAt.get(queue[i])||[]),...(relocated.get(queue[i])||[])]){if(seen.has(o))continue;seen.add(o);const edit=next.objects[o.id];delete next.objects[o.id];for(const p of [...points(o),...points(movedEntry(o,edit))])if(!targets.has(p)){targets.add(p);queue.push(p);}}
-   next.placements=next.placements.filter(o=>!points({...o,footprint:definition(o).footprint}).some(p=>targets.has(p)));for(const p of targets)if(!bridgeAt.has(p))delete next.overlays[p];wallConnections(next);
+   const queue=[...targets],seen=new Set();for(let i=0;i<queue.length;i++)for(const o of [...(originalAt.get(queue[i])||[]),...(relocated.get(queue[i])||[])]){if(seen.has(o))continue;seen.add(o);const edit=next.objects[o.id];
+    if(categories&&!categories.has(effect(edit)==='rubble'?'rubble':filterCategory(o)))continue;
+    delete next.objects[o.id];for(const p of [...points(o),...points(movedEntry(o,edit))])if(!targets.has(p)){targets.add(p);queue.push(p);}}
+   next.placements=next.placements.filter(o=>{
+    const entry=placedEntry(o);
+    return categories&&!categories.has(filterCategory(entry))||!points(entry).some(p=>targets.has(p));
+   });
+   for(const p of targets){
+    if(bridgeAt.has(p)||!next.overlays[p])continue;
+    const indexes=[next.overlays[p][0],baseline.get(p)?.overlay].filter(i=>i!=null&&i!==255);
+    if(!categories||indexes.every(index=>categories.has(filterCategory({type:overlayTypes[index],category:'OVERLAY',index}))))delete next.overlays[p];
+   }
+   // A filtered restore may retain a unit on a foundation that would reappear.
+   // Validate before committing so that the remaining plan can still be imported.
+   if(categories&&!samePlan(plan,next))normalized(next);
+   wallConnections(next);
   }
   function quick(action,mode='normal',scope=null){return change(next=>{const all=[...baseline.keys()];if(action==='mine'){next.placements=next.placements.filter(o=>!definition(o).ore);const state=current(next);for(const[p,c]of state.cells)if(yes(cfgFor(c).TIBERIUM)){removeOverlay(next,p);c.overlay=255;c.overlayData=0;c.overlayName=null;}const ore=overlayTypes.findIndex(n=>/^(TIB|GOLD)\d+$/i.test(n));for(const o of state.objects)if(o.mine&&!o.isRubble)for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){if(!dx&&!dy)continue;const p=key(o.x+dx,o.y+dy),c=state.cells.get(p);if(ore>=0&&oreAllowed(c,state.occupants.get(p)||[]))removeOverlay(next,p,[ore,11]);}}
     else if(action==='walls'){
@@ -892,10 +1074,32 @@
   // Compare edits with the plan behind the displayed probability snapshot.
   // This is an edit footprint, not a bound on nearby-search dependencies.
   // Work scales with the delta, without rebuilding/copying the source map.
-  function changesSince(value,after=plan){
-   const before=value||empty(source),changed=new Set(),add=o=>{if(o){for(const p of points(o))if(baseline.has(p))changed.add(p);if(o.category==='OVERLAY'||o.wallOverlay)for(const[dx,dy]of [[0,-1],[1,0],[0,1],[-1,0]]){const p=key(o.x+dx,o.y+dy);if(baseline.has(p))changed.add(p);}}};
+  function changesSince(value,after=plan,includeLighting=false){
+   const before=value||empty(source),changed=new Set();
+   function markBridge(c,index){
+    if(![24,25,237,238].includes(index))return;
+    const alongX=index===25||index===238;
+    for(let n=-1;n<=3;n++){const p=key(c.x-(alongX?n:0),c.y-(alongX?0:n));if(baseline.has(p))changed.add(p);}
+   }
+   function addLight(o){
+    const cfg=source.rules[o.type];
+    if(o.category!=='STRUCTURES'||!parseFloat(cfg?.LIGHTINTENSITY))return;
+    const distance=parseFloat(cfg.LIGHTVISIBILITY??5000)/256;
+    if(!(distance>0))return;
+    // Limit work to the map even when a mod specifies a very large light radius.
+    if((2*distance+1)**2>baseline.size){
+     for(const [p,c] of baseline)if(Math.hypot(c.x-o.x,c.y-o.y)<distance)changed.add(p);
+    }else{
+     const reach=Math.ceil(distance);
+     for(let dx=-reach;dx<=reach;dx++)for(let dy=-reach;dy<=reach;dy++){
+      const p=key(o.x+dx,o.y+dy);
+      if(dx*dx+dy*dy<distance*distance&&baseline.has(p))changed.add(p);
+     }
+    }
+   }
+   const add=o=>{if(o){if(includeLighting)addLight(o);for(const p of points(o))if(baseline.has(p))changed.add(p);if(o.category==='OVERLAY'||o.wallOverlay)for(const[dx,dy]of [[0,-1],[1,0],[0,1],[-1,0]]){const p=key(o.x+dx,o.y+dy);if(baseline.has(p))changed.add(p);}}};
    for(const id of new Set([...Object.keys(before.objects),...Object.keys(after.objects)]))if(!sameEdit(before.objects[id],after.objects[id])){const o=byId.get(id);add(movedEntry(o,before.objects[id]));add(movedEntry(o,after.objects[id]));}
-   for(const p of new Set([...Object.keys(before.overlays),...Object.keys(after.overlays)]))if(String(before.overlays[p])!==String(after.overlays[p])){changed.add(p);const c=baseline.get(p);for(const[dx,dy]of [[0,-1],[1,0],[0,1],[-1,0]]){const n=key(c.x+dx,c.y+dy);if(baseline.has(n))changed.add(n);}}
+   for(const p of new Set([...Object.keys(before.overlays),...Object.keys(after.overlays)]))if(String(before.overlays[p])!==String(after.overlays[p])){changed.add(p);const c=baseline.get(p);markBridge(c,before.overlays[p]?.[0]??c.overlay);markBridge(c,after.overlays[p]?.[0]??c.overlay);for(const[dx,dy]of [[0,-1],[1,0],[0,1],[-1,0]]){const n=key(c.x+dx,c.y+dy);if(baseline.has(n))changed.add(n);}}
    const previous=new Map(before.placements.map(o=>[o.id,o]));
    for(const o of after.placements){const old=previous.get(o.id);if(!old||['type','x','y','facing','subcell','onBridge','regionColor','template','named','category','ignoreObstacles'].some(k=>old[k]!==o[k])){add({...o,footprint:definition(o).footprint});if(old)add({...old,footprint:definition(old).footprint});}previous.delete(o.id);}
    for(const o of previous.values())add({...o,footprint:definition(o).footprint});
@@ -938,9 +1142,19 @@
    }
    return change(p=>Object.assign(p,next));
   }
-  return {registered,templateObject:id=>byId.get(id),rubbleAt,deleteSelection,copySelection,pasteCheck,pasteObjects,movable,selectable,inOperationRegion,overlayAt,moveCheck,moveObject,sameFormationMobility,formationLayout,adoptFormation,get formationCapacity(){return maxPlacements-plan.placements.length;},source,originalObjects:original,choices,choice:type=>choiceMap.get(type),baseline,bridges,current,placement,placementCheck,brush,sample,sampleObject,normalized:value=>normalized(value),prepare:value=>normalized(value,true),changesSince,beginPaint,endPaint,beginPlacement,appendPlacement,endPlacement,appendPlacements,eachPlacement:fn=>plan.placements.forEach(fn),checkpoint:()=>clone({plan,undo,redo}),rollback:value=>{({plan,undo,redo}=clone(value));cachedPlan=null;cachedState=null;},get plan(){return clone(plan);},get count(){return count();},get canUndo(){return !!undo.length;},get canRedo(){return !!redo.length;},
-   place:(type,x,y,options)=>{beginPlacement();appendPlacement(type,x,y,options);return endPlacement();},
-   paint:(area,mode,scope)=>change(p=>mode==='restore'?restore(p,area,scope):destroy(p,area,mode,null,scope),scope,mode==='restore'),quick,
+  // A campaign range changes the eligible cells and report identity. Objects,
+  // their stable IDs and the edit history belong to the whole scenario.
+  function setRange(next){
+   const map=empty(next).map;
+   const rebind=value=>({...value,map});
+   source=next;
+   for(const cell of next.cells)baseline.set(key(cell.x,cell.y),cell);
+   plan=rebind(plan);undo=undo.map(rebind);redo=redo.map(rebind);
+   cachedPlan=cachedState=null;
+  }
+return {setRange,registered,templateObject:id=>byId.get(id),rubbleAt,deleteSelection,copySelection,pasteCheck,pasteObjects,movable,selectable,canSample,inOperationRegion,overlayAt,bridgeSegmentsAt,moveCheck,moveObject,sameFormationMobility,formationLayout,adoptFormation,get formationCapacity(){return maxPlacements-plan.placements.length;},get source(){return source;},originalObjects:original,choices,choice:type=>choiceMap.get(type),baseline,bridges,current,placement,placementCheck,brush,sample,sampleObject,normalized:value=>normalized(value),prepare:value=>normalized(value,true),changesSince,beginPaint,endPaint,beginPlacement,appendPlacement,endPlacement,appendPlacements,eachPlacement:fn=>plan.placements.forEach(fn),checkpoint:()=>clone({plan,undo,redo}),rollback:value=>{({plan,undo,redo}=clone(value));cachedPlan=null;cachedState=null;},get plan(){return clone(plan);},get count(){return count();},get canUndo(){return !!undo.length;},get canRedo(){return !!redo.length;},
+   applyPaste,place:(type,x,y,options)=>{beginPlacement();appendPlacement(type,x,y,options);return endPlacement();},
+   paint:(area,mode,scope,categories)=>change(p=>mode==='restore'?restore(p,area,scope,categories):destroy(p,area,mode,null,scope,categories),scope,mode==='restore'),quick,
    import:value=>{const next=normalized(value);return change(p=>{Object.assign(p,next);});},
    reset:scope=>change(p=>Object.assign(p,empty(source)),scope,true),
    clearRedo:()=>{redo=[];},
@@ -948,7 +1162,14 @@
   };
  }
  function materialize(source,value,model=create(source)){const {plan,state}=model.prepare?model.prepare(value):((plan)=>({plan,state:model.current(plan)}))(model.normalized(value)),map=clone(source.map),rubble=new Set();
-  for(const[id,edit]of Object.entries(plan.objects)){const slash=id.indexOf('/'),section=id.slice(0,slash),entry=id.slice(slash+1),mode=effect(edit);if(moved(edit)){const fields=map[section][entry].split(',');map[section][entry]=movedEntry({category:section,fields},edit).fields.join(',');if(!mode)continue;}if(mode==='rubble'){const f=map[section][entry].split(',');f[2]='0';map[section][entry]=f.join(',');rubble.add(id);}else delete map[section][entry];}
+  const movedTerrain=new Map();
+  for(const[id,edit]of Object.entries(plan.objects)){const slash=id.indexOf('/'),section=id.slice(0,slash),entry=id.slice(slash+1),mode=effect(edit);
+   if(section==='TERRAIN'&&moved(edit)){
+    if(!mode)movedTerrain.set(edit.y*1000+edit.x,map.TERRAIN[entry]);
+    delete map.TERRAIN[entry];continue;
+   }
+   if(moved(edit)){const fields=map[section][entry].split(',');map[section][entry]=movedEntry({category:section,fields},edit).fields.join(',');if(!mode)continue;}if(mode==='rubble'){const f=map[section][entry].split(',');f[2]='0';map[section][entry]=f.join(',');rubble.add(id);}else delete map[section][entry];}
+  for(const [position,type] of movedTerrain)map.TERRAIN[position]=type;
   const colors=new Map(value.placements.map(o=>[o.id,o.regionColor]));
   for(const o of plan.placements){if(o.category==='OVERLAY')continue;if(o.category==='TERRAIN'){(map.TERRAIN||={})[o.y*1000+o.x]=o.type;continue;}
    if(o.template){
@@ -971,5 +1192,5 @@
   }map.CRATE_ATLAS_SIMULATION={COLOR:'CRATE_ATLAS_SIMULATION_COLOR'};map.COLORS={...map.COLORS,CRATE_ATLAS_SIMULATION_COLOR:'stripe-3-yellow-black-fixed'};
   return {map,cells:[...state.cells.values()],rubble,plan};
  }
- root.CrateSimulationModel={isRubble,isFormationUnit,create,empty,foundation,objects,catalog,infantryOffsets,infantryHitDistance,bridgeGroups:bridgesAPI.segments,materialize};if(typeof module!=='undefined')module.exports=root.CrateSimulationModel;
+ root.CrateSimulationModel={presetUnit,presetLabel,isRubble,isFormationUnit,create,empty,foundation,objects,catalog,infantryOffsets,infantryHitDistance,infantryAimSlot,infantrySlot,bridgeGroups:bridgesAPI.segments,materialize};if(typeof module!=='undefined')module.exports=root.CrateSimulationModel;
 })(globalThis);

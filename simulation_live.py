@@ -14,9 +14,11 @@ from uuid import uuid4
 
 from incremental_probability import Store
 from map_results import load_report, resource_context, result_path, source_bytes
+from map_storage import storage_path, stored_report
 from realmap import TOOLS, ensure_tools, run
 from realmap_exact import read_search
-from realmap_parser import object_records, parse_map, rebuild_layout
+from realmap_parser import clipped_rect, object_records, parse_map, rebuild_layout, usable
+from realmap_scenario import range_bytes, range_index
 from realmap_palette_lighting import active_lighting
 from realmap_simulation import HOUSE, apply, changed_points
 from region_navigation import State as NavigationState
@@ -47,7 +49,7 @@ def fork_store(value):
         item = getattr(value, name)
         setattr(other, name, None if item is None else item.copy())
     other.kernel = dict(value.kernel)
-    for name in ('distributions', 'signatures', 'cellResults', 'usedDistributions'):
+    for name in ('distributions', 'signatures', 'usedDistributions'):
         if name in other.kernel:
             other.kernel[name] = other.kernel[name].copy()
     other.maximum_heap = list(value.maximum_heap)
@@ -69,41 +71,51 @@ class CancelledOpen(ValueError):
 
 
 class LiveSession:
-    def __init__(self, path, revision=0, *, inputs=None):
+    def __init__(self, path, revision=0, *, inputs=None, lease=None, sibling=None):
         if inputs is None:
             report, display_cells = load_report(path)
             inputs = report, display_cells, source_bytes(report, path), resource_context(report, path)[0]
         report, self.display_cells, data, self.res = inputs
         self.report = report
         self.meta = meta = report['metadata']
+        self.sent_lighting = meta.get('sceneLighting')
         self.sent_probability = report['probability']
         if meta.get('previewOnly') or meta.get('mineralsEnabled') is False:
             raise ValueError('The live editor requires an editable analysis')
         if report['probability'].get('model') != 'finite-retry-v2':
             raise ValueError('Reanalyze this map to enable live editing')
         initial = meta.get('simulationPlan')
+        if meta.get('approximate'):
+            from realmap_approx import prepare
         with TemporaryDirectory(prefix='crate-live-') as temporary:
             folder = Path(temporary)
-            cells, _, theater, tmps, _ = parse_map(
-                data, folder, meta.get('engineVersion', meta['version']), resource_context=self.res,
-                visual_only=bool(meta.get('approximate')))
-            theater['mapLighting'] = active_lighting(theater['mapLighting'], meta.get('useMapLighting', True))
-            # Keep the shared parser cache's mutable cursors out of this session.
-            self.prepared = theater['_layoutPrepared'] = dict(theater['_layoutPrepared'], liveEditor=True)
-            if meta.get('approximate'):
-                from realmap_approx import prepare
-                # These are original source cells. A persisted report's plan
-                # has not been applied yet; tagging the original checkpoint
-                # with it would make the following rebuild incorrectly no-op.
-                prepare(cells, self.res, theater, dict(meta, warnings=[], simulationPlan=None))
+            if sibling is None:
+                cells, _, theater, tmps, _ = parse_map(
+                    data, folder, meta.get('engineVersion', meta['version']), resource_context=self.res,
+                    visual_only=bool(meta.get('approximate')))
+                check_open_lease(lease)
+                theater['mapLighting'] = active_lighting(theater['mapLighting'], meta.get('useMapLighting', True))
+                theater['useMapLighting'] = meta.get('useMapLighting', True)
+                # Keep the shared parser cache's mutable cursors out of this session.
+                self.prepared = theater['_layoutPrepared'] = dict(theater['_layoutPrepared'], liveEditor=True)
+                if meta.get('approximate'):
+                    # These are original source cells. A persisted report's plan
+                    # has not been applied yet; tagging the original checkpoint
+                    # with it would make the following rebuild incorrectly no-op.
+                    prepare(cells, self.res, theater, dict(meta, warnings=[], simulationPlan=None))
+            else:
+                cells, theater, tmps = sibling.project_layout(data)
+                self.prepared = theater['_layoutPrepared']
             self.original_cells, self.original_theater = cells, theater
             if initial:
                 cells, _, theater, _, parsed = rebuild_layout(self.prepared, self.res, initial, noop, incremental=True)
                 theater['mapLighting'] = self.original_theater['mapLighting']
+                theater['useMapLighting'] = self.original_theater['useMapLighting']
                 if meta.get('approximate'):
                     prepare(cells, self.res, theater, dict(parsed, engineVersion=meta.get('engineVersion')))
             if self.display_cells.keys() != cells.keys():
                 raise ValueError('Map layout changed since analysis')
+            check_open_lease(lease)
             grid, statuses = bytearray(262144), bytearray(262144)
             for (x, y), cell in cells.items():
                 key = y*512+x
@@ -117,8 +129,10 @@ class LiveSession:
                 source.write_bytes(grid)
                 run([TOOLS/'map-search.exe', source, search, maximum, min(maximum+1, 32)], 180)
             self.store = Store(maximum, grid, statuses, read_search(search, maximum**2))
-            baseline_probability = self.store.calculate()
-            if any(baseline_probability['cells'].get(y*512+x, ZERO)['terms'] != c['terms']
+            self.store.calculate(result_keys=())
+            signatures = self.store.kernel['signatures']
+            terms = {signature:value['terms'] for signature, (_, value) in self.store.kernel['distributions'].items()}
+            if any(terms.get(signatures.get(y*512+x), ZERO['terms']) != c['terms']
                    for (x,y), c in self.display_cells.items()):
                 raise ValueError('Map probabilities changed since analysis')
         self.token = uuid4().hex
@@ -127,13 +141,12 @@ class LiveSession:
         self.scene_plan = self.plan
         self.tank_shortcut = not initial or (not initial.get('objects') and not initial.get('overlays')
                 and all('template' not in o and not o.get('named') and o.get('category') == 'UNITS' and o.get('type') == 'MTNK' for o in initial.get('placements', ())))
-        self.scene = Scene(cells, self.res, theater, tmps, path, meta, report['rendering'])
-        if initial and self.tank_shortcut:
-            # A persisted report already contains its placed tanks. The fast
-            # index must compose them over the original objects, not draw those
-            # same tanks a second time over the report's initial event list.
-            self.scene.original_events = self.scene.index_events(self.scene.object_events(self.original_cells, self.original_theater))
-        self.warm_tank(cells, theater)
+        self.path = path
+        self._scene = None
+        self._scene_inputs = cells, theater, tmps
+        if len(meta.get('viewRanges', ())) <= 1:
+            self.build_scene()
+            self.warm_tank(cells, theater)
         self.grid, self.statuses = grid, statuses
         self.layout_version = self.art_version = revision
         self.latest_scene = revision, self.plan, cells, theater
@@ -143,6 +156,42 @@ class LiveSession:
         self.shadowed = {tuple(p) for p in report['zeroProbabilityRockCandidates']}
         self.lock, self.art_lock = Lock(), Lock()
         self.ready = Condition()
+
+    def project_layout(self, data):
+        """Only usability and candidacy depend on the mission rectangle."""
+        base = self.prepared
+        index = range_index(data, base['viewRanges'])
+        local = base['viewRanges'][index]['rect']
+        size = base['size']
+        rect = clipped_rect(size, local)
+        cells = {}
+        for point, original in self.original_cells.items():
+            inside = usable(original, size[2], rect)
+            cells[point] = (original if original['usable'] == inside else
+                            dict(original, usable=inside, candidate=inside and not original['occupied'] and not original['wall']))
+        prepared = dict(base, data=data, local=local, rect=rect, viewRangeIndex=index, previous=(None, cells))
+        theater = dict(self.original_theater, _layoutPrepared=prepared)
+        return cells, theater, base['tmp_cache']
+
+    def build_scene(self):
+        # Paint is serialized by art_lock. Read the starting layout even if
+        # several probability revisions arrived before the first paint.
+        cells, theater, tmps = self._scene_inputs
+        scene = Scene(cells, self.res, theater, dict(tmps), self.path, self.meta, self.report['rendering'])
+        try:
+            if self.meta.get('simulationPlan') and self.tank_shortcut:
+                events = scene.object_events(self.original_cells, self.original_theater)
+                scene.original_events = scene.index_events(events)
+        except Exception:
+            scene.close()
+            raise
+        self._scene = scene
+        self._scene_inputs = None
+        return scene
+
+    @property
+    def scene(self):
+        return self._scene if self._scene is not None else self.build_scene()
 
     def fork(self, revision, res):
         """Fork an immutable baseline, retaining exact search and native art data."""
@@ -159,7 +208,7 @@ class LiveSession:
         other.grid, other.statuses = bytearray(self.grid), bytearray(self.statuses)
         other.store = fork_store(self.store)
         other.navigation = self.navigation.fork()
-        other.scene = self.scene.fork(res)
+        other._scene = self._scene.fork(res) if self._scene is not None else None
         other.markers, other.shadowed = set(self.markers), set(self.shadowed)
         other.layout_version = other.art_version = revision
         other.lock, other.art_lock, other.ready = Lock(), Lock(), Condition()
@@ -168,7 +217,7 @@ class LiveSession:
     def warm_tank(self, cells, theater):
         """Prepare the default placement's native sprite before the first stroke."""
         point = next((p for p,c in cells.items() if c['usable'] and c['level']==0 and not c['bridge']), None)
-        if point is None or 'MTNK' not in theater['effectiveRules']:
+        if point is None:
             return
         original_rules = theater['effectiveRules']
         rules = dict(original_rules, COLORS=dict(original_rules.get('COLORS', {})))
@@ -177,24 +226,20 @@ class LiveSession:
                          facing=64, subcell=0, onBridge=False)
         apply(dict(objects={}, overlays={}, placements=[placement]), content,
               {point:dict(cells[point])}, rules, self.res.art)
-        context = dict(theater, effectiveRules=rules, mapObjects=object_records(content),
+        context = dict(theater, effectiveRules=rules, mapObjects=object_records(content, presets={placement['id']}),
                        mapHouses={**theater['mapHouses'], HOUSE:content[HOUSE]})
         self.scene.object_events(cells, context)
 
     def rebuild(self, plan):
         """Only known 1×1 ground vehicles on untouched clear cells use this shortcut."""
-        from realmap_format import yes
         previous = self.plan
         dirty = changed_points(self.prepared, plan, previous)
         if self.tank_shortcut and not any(p['objects'] or p['overlays'] for p in (previous, plan)):
             items = previous['placements'] + plan['placements']
             rules = self.original_theater['effectiveRules']
-            cfg = rules.get('MTNK', {})
-            art = self.res.art.get(cfg.get('IMAGE','MTNK').upper(), {})
-            clean = cfg and art and not yes(cfg.get('ISVEINHOLE','no'))
             safe = all('template' not in item and not item.get('named') and item.get('category')=='UNITS' and item.get('type')=='MTNK' and item.get('onBridge') is False
                        and type(item.get('x')) is int and type(item.get('y')) is int for item in items)
-            if clean and safe:
+            if safe:
                 targets = [(item['x'],item['y']) for item in plan['placements']]
                 coordinates = {(item['x'],item['y']) for item in items}
                 if len(set(targets)) == len(targets) and all(
@@ -208,7 +253,7 @@ class LiveSession:
                     # Use the ordinary simulation validator and unit INI encoder.
                     apply(plan, content, {p:dict(self.original_cells[p]) for p in coordinates}, rules, self.res.art)
                     original_objects = theater['mapObjects']
-                    units = object_records(content)
+                    units = object_records(content, presets={item['id'] for item in plan['placements']})
                     theater['_liveTanks'] = units
                     theater['mapObjects'] = ([o for o in original_objects if o['category']!='AIRCRAFT'] + units +
                                               [o for o in original_objects if o['category']=='AIRCRAFT'])
@@ -230,6 +275,7 @@ class LiveSession:
                     return cells, theater
         cells, _, theater, _, meta = rebuild_layout(self.prepared, self.res, plan, noop, incremental=True)
         theater['mapLighting'] = self.original_theater['mapLighting']
+        theater['useMapLighting'] = self.original_theater['useMapLighting']
         if self.meta.get('approximate'):
             from realmap_approx import prepare
             meta['engineVersion'] = self.meta.get('engineVersion', self.meta['version'])
@@ -342,6 +388,10 @@ class LiveSession:
                     [['metadata','approximation','retryCells'], retry_cells],
                     [['metadata','approximation','retryCellCount'], len(retry_cells)],
                 ])
+            lighting = theater.get('sceneLighting')
+            if lighting != self.sent_lighting:
+                sets.append([['metadata','sceneLighting'], lighting])
+                self.sent_lighting = lighting
             if payload.get('planEcho', True):
                 sets.append([['metadata','simulationPlan'], plan])
             self.plan, self.layout_version, self.sent_probability = plan, revision, computed
@@ -356,6 +406,30 @@ class LiveSession:
                                     kernelCacheHit=kernel.get('kernelCacheHit',False),
                                     examinedOrigins=stats['examinedOrigins'], coefficientsReused=kernel['coefficientsReused'], totalMs=(perf_counter()-started)*1000,
                                     searched=stats['searchedOrigins'], destinations=len(touched)))
+
+    def terrain(self, payload):
+        from realmap_3d import live_terrain
+        with self.lock:
+            revision, _, cells, theater = self.latest_scene
+            if revision != payload['revision'] or revision != self.layout_version:
+                raise ValueError('Live terrain revision changed')
+            # Read only the requested cells from the existing exact probability kernel.
+            # Keep the editor lock out of texture/model preparation.
+            kernel = self.store.kernel
+            info = {}
+            for x, y, radius in payload['points']:
+                for cy in range(y-radius, y+radius+1):
+                    for cx in range(x-radius, x+radius+1):
+                        p = cx, cy
+                        if p in info or p not in cells:
+                            continue
+                        sig = kernel['signatures'].get(cy*512+cx)
+                        probability = kernel['distributions'][sig][1]['probability'] if sig is not None else 0
+                        base = self.display_cells[p]
+                        info[p] = dict(probability=probability, marked=p in self.markers,
+                                       potentialMarked=bool(base.get('potentialMarked') and p not in self.markers),
+                                       clearance=base.get('clearance'))
+        return live_terrain(self, revision, cells, theater, info, payload)
 
     def sources(self, payload):
         """Read current native candidates on demand, without rendering a report."""
@@ -397,12 +471,16 @@ class LiveSession:
 
         def seed_art(plan, version):
             seed(plan)
+            if self._scene is None and self.plan == self.scene_plan:
+                self.art_version = version
+                return
             _, _, cells, theater = self.latest_scene
             self.scene.update(cells, theater, changed_points(self.prepared, self.plan, self.scene_plan), version)
             self.scene_plan, self.art_version = self.plan, version
 
         seed_art(state.get('paintPlan'), painted)
-        self.scene.tile_revisions.clear()
+        if self._scene is not None:
+            self._scene.tile_revisions.clear()
         partial = state.get('partial')
         if partial is not None:
             version = partial.get('revision') if isinstance(partial, dict) else None
@@ -458,16 +536,23 @@ class LiveSession:
             return response
 
     def close(self):
+        # Only sessions that served a 3D request can own prepared terrain.
+        import sys
+        terrain = sys.modules.get('realmap_3d')
+        if terrain is not None:
+            terrain.discard_live_terrain(self.token)
         with self.art_lock:
-            self.scene.close()
+            if self._scene is not None:
+                self._scene.close()
 
 
-_sessions = OrderedDict()
+from cache_diagnostics import EntryLRU, evict
+_sessions = EntryLRU("service.sessions", 2)
 _lock = Lock()
 _baseline_lock = Lock()
 _baseline = None  # One immutable map baseline, shared by at most two live editors.
-_expired = OrderedDict()
-_released_leases = OrderedDict()
+_expired = EntryLRU('service.expired', 32)
+_released_leases = EntryLRU('service.leases', 128)
 
 
 def lease_value(payload):
@@ -480,7 +565,10 @@ def lease_value(payload):
 def baseline_key(path, inputs):
     report, _, data, res = inputs
     rendering = report['rendering']
-    paths = [path, path.parent/'search.bin', path.parent/'search-grid.bin']
+    stored = stored_report(path)
+    paths = [stored, path.parent/'search.bin', path.parent/'search-grid.bin']
+    if stored.name == 'range.json.gz':
+        paths.append(storage_path(path.parent/'range-base.json'))
     if rendering.get('image'):
         paths.append(path.parent/rendering['image'])
     stamps = []
@@ -493,7 +581,14 @@ def baseline_key(path, inputs):
             getattr(res, 'art_hash', None), getattr(res, 'discovery', {}).get('fingerprint'))
 
 
-def prepared_session(path, revision):
+def check_open_lease(lease):
+    if lease is not None:
+        with _lock:
+            if lease in _released_leases:
+                raise CancelledOpen('Live opening was cancelled')
+
+
+def prepared_session(path, revision, lease=None):
     """Revalidate inputs on every open, then fork already verified native inputs."""
     global _baseline
     start = perf_counter()
@@ -504,6 +599,12 @@ def prepared_session(path, revision):
     res = resource_context(report, path)[0]
     inputs = report, cells, data, res
     key = baseline_key(path, inputs)
+    meta = report['metadata']
+    family = None
+    if len(meta.get('viewRanges', ())) > 1 and not meta.get('simulationPlan'):
+        family = (hashlib.sha256(range_bytes(data, 0)).digest(), key[2:],
+                  tuple(meta.get(k) for k in ('version','engineVersion','theaterSha256','useMapLighting',
+                                              'approximate','resourceRoot','resourceBaseRoot')), tuple(res.mix_paths))
     timing = dict(validationMs=(perf_counter()-start)*1000)
     timing.update(loadReportMs=(loaded-start)*1000, sourceMs=(sourced-loaded)*1000,
                   resourceMs=(perf_counter()-sourced)*1000)
@@ -511,10 +612,22 @@ def prepared_session(path, revision):
     waiting = perf_counter()
     with _baseline_lock:
         timing['waitMs'] = (perf_counter()-waiting)*1000
+        check_open_lease(lease)
         reused = _baseline is not None and _baseline[0] == key
         built = perf_counter()
         if not reused:
-            template = LiveSession(path, inputs=inputs)
+            sibling = _baseline[1] if _baseline and family is not None and family == _baseline[1].range_family else None
+            # Map-local includes can resolve relative to the individual result directory.
+            if sibling and '#INCLUDE' in sibling.prepared['m']:
+                sibling = None
+            template = LiveSession(path, inputs=inputs, lease=lease, sibling=sibling)
+            template.range_family = family
+            timing['rangeLayoutReused'] = sibling is not None
+            try:
+                check_open_lease(lease)
+            except CancelledOpen:
+                template.close()
+                raise
             old = _baseline
             _baseline = key, template
             if old is not None:
@@ -559,13 +672,11 @@ def open_session(payload):
     include_source = payload.get('includeSource', False)
     if type(include_source) is not bool:
         raise ValueError('Invalid live bootstrap flag')
-    with _lock:
-        if lease is not None and lease in _released_leases:
-            raise CancelledOpen('Live opening was cancelled')
+    check_open_lease(lease)
     revision = payload.get('revision', 0)
     if type(revision) is not int or revision < 0:
         raise ValueError('Invalid live base revision')
-    session, timing = prepared_session(result_path(payload['result']), revision)
+    session, timing = prepared_session(result_path(payload['result']), revision, lease)
     try:
         resumed = perf_counter()
         if payload.get('resume') is not None:
@@ -574,7 +685,7 @@ def open_session(payload):
         sourced = perf_counter()
         if include_source:
             from map_results import simulation_source
-            source = simulation_source(session.report, session.scene.path, context=(session.res,session.original_theater))
+            source = simulation_source(session.report, session.path, context=(session.res,session.original_theater))
         timing['sourceModelMs'] = (perf_counter()-sourced)*1000
     except Exception:
         session.close()
@@ -594,6 +705,8 @@ def open_session(payload):
                            if key != session.token and value.layout_version == 0
                            and value.latest_scene[0] == 0 and not getattr(value, 'requests', 0)), idle)
             old = retire_locked(victim, 'capacity-evicted')
+            if old:
+                evict('service.sessions')
     if cancelled:
         session.close()
         raise CancelledOpen('Live opening was cancelled')

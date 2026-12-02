@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import server
@@ -158,6 +158,30 @@ class LifecycleChecks(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 lifecycle.bind_or_reuse(denied, self.port, 'new', ROOT)
             request.assert_not_called()
+
+    def test_winsock_access_denied_reports_bind_or_loopback_stage(self):
+        denied = PermissionError(errno.EACCES, 'Access denied')
+        denied.winerror = 10013
+        def denied_bind():
+            raise denied
+
+        with patch.object(lifecycle, 'request') as request:
+            with self.assertRaisesRegex(lifecycle.StartupError, '本机监听.*10013'):
+                lifecycle.bind_or_reuse(denied_bind, self.port, 'new', ROOT)
+            request.assert_not_called()
+
+        with patch.object(lifecycle, 'request', side_effect=URLError(denied)) as request:
+            with self.assertRaisesRegex(lifecycle.StartupError, '本机回环连接.*10013') as error:
+                lifecycle.bind_or_reuse(self.occupied, self.port, 'new', ROOT, wait_seconds=0)
+            self.assertIn(self.url, str(error.exception))
+            request.assert_called_once_with(self.url, '/api/maps/health')
+
+    def test_temporary_loopback_denial_can_still_reuse_service(self):
+        with patch.object(lifecycle, 'request', side_effect=[
+                URLError(OSError(10013, 'Access denied')),
+                {'feature': 'real-maps-v1', 'instance': 'same'}]) as request:
+            self.assertIsNone(lifecycle.bind_or_reuse(self.occupied, self.port, 'same', ROOT))
+            self.assertEqual(request.call_count, 2)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows command line')
     def test_legacy_command_validation(self):

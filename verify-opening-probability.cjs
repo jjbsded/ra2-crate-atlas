@@ -24,23 +24,24 @@ for(const layout of ['empty','secondary','mixed']){
  }
  const data={metadata:{size:[0,0,3,3]},probability:{sampleCount:N,attemptLimit:3},cells};
  const packed=O.input(data,{}),rows=S.search(packed.grid,maximum),reference=opening=>{
-  const counts={total:N,retry:0,transfer:0,land:0,ghost:0};let offset=0,success=0,ghost=0;
+  const counts={total:N,retry:0,transfer:0,land:0,ghost:0},ghostCells=[];let offset=0,success=0,ghost=0;
   for(let i=0;i<N;i++){
    const n=rows[offset++],targets=rows.subarray(offset,offset+(opening?Math.min(1,n):n));offset+=n;
    const id=(1+Math.floor(i/maximum))*512+1+i%maximum;
    if(targets.includes(id)&&packed.statuses[id]===1)counts.land++;
    else if(targets.some(t=>t!==id))counts.transfer++;
-   else if(targets.includes(id)&&packed.statuses[id]===2)counts.ghost++;
+   else if(targets.includes(id)&&packed.statuses[id]===2){counts.ghost++;ghostCells.push([id&511,id>>>9]);}
    else counts.retry++;
    if(packed.statuses[targets[0]]===1)success++;
    if(packed.statuses[targets[0]]===2)ghost++;
   }
-  return {counts,success,ghost};
+  return {counts,success,ghost,ghostCells};
  };
- const reg=reference(false),op=reference(true);assert.deepEqual(O.regularOrigins(data),reg.counts);
+ const reg=reference(false),op=reference(true),ghostCells=[];assert.deepEqual(O.regularOrigins(data,ghostCells),reg.counts);
+ assert.deepEqual(ghostCells.sort(),reg.ghostCells.sort());
  const model=finish(O.prepare(packed)),summary=O.openingSummary(model);
  data.probability.noCandidateOrigins=model.base.targets.filter(id=>id<0).length;
- assert.deepEqual(O.regularOrigins(data),reg.counts);assert.deepEqual(summary.origins,op.counts);
+ assert.deepEqual(O.regularOrigins(data),reg.counts);assert.deepEqual(summary.origins,op.counts);assert.deepEqual(summary.ghostCells.sort(),op.ghostCells.sort());
  const retry=N-op.success-op.ghost,L=3,d=N**L;
  assert.equal(BigInt(summary.outcome.denominator),BigInt(d));
  assert.equal(BigInt(summary.outcome.failureNumerator),BigInt(d-op.success*(N*N+N*retry+retry*retry)));

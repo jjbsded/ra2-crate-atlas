@@ -5,7 +5,7 @@ const lookup=new Map(cells.map(c=>[R.key(c),c])),valid=new Set(lookup.keys());
 const pt=(x,y)=>({x:30*(x-y),y:15*(x+y),game:{x,y}});
 let doc=R.defaults();
 const missingTransparency=JSON.parse(R.encode(doc));delete missingTransparency.transparency;
-assert.equal(R.decode(JSON.stringify(missingTransparency),valid).transparency,80);
+assert.equal(R.decode(JSON.stringify(missingTransparency),valid).transparency,85);
 assert.equal(R.decode(R.encode({...doc,transparency:35}),valid).transparency,35,'Saved transparency remains a user preference');
 assert.equal(doc.regions.length,12);assert.equal(doc.overlap,false);
 assert.ok(doc.regions.every(r=>r.cells.size===0));

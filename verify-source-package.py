@@ -1,5 +1,6 @@
 """Check the files Git will publish, without staging or changing the index."""
 import ast
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -15,6 +16,13 @@ files.difference_update(s.decode('utf8') for s in subprocess.check_output(
 builder = runpy.run_path(str(ROOT/'build-portable.py'))
 expected = set(builder['APPLICATION_MODULES']) | set(builder['EXTRA_FILES']) | set(builder['DATA_FILES'])
 expected.update(p.relative_to(ROOT).as_posix() for p in builder['frontend_files']())
+index_path = 'official-precomputed/manifest.json'
+layouts = json.loads((ROOT/index_path).read_bytes())['layouts']
+stock_files = {index_path} | {'official-precomputed/'+layout[kind]
+                              for layout in layouts.values() for kind in ('report', 'search')}
+expected.update(stock_files)
+unused = {name for name in files if name.startswith('official-precomputed/')} - stock_files
+assert not unused, 'Unreferenced official data in source package: '+str(sorted(unused))
 assert not expected-files, 'Git ignores release inputs: '+str(sorted(expected-files))
 for name in files:
     assert not name.startswith(('data/', 'profiles/')), 'Personal resources staged: '+name

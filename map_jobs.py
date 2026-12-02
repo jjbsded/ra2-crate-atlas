@@ -3,6 +3,7 @@
 At most one analysis runs, with at most one foreground request waiting behind
 a preload. Job snapshots are synchronized and completed history is bounded.
 """
+from cache_diagnostics import EntryLRU, watch, evict
 from collections import OrderedDict
 import json
 import os
@@ -28,9 +29,11 @@ class MapJobs:
         self._analyzer = analyzer
         self.output_cache = None
         self._jobs = OrderedDict()
+        watch('service.jobs', self, lambda jobs: dict(entries=len(jobs._jobs), entryLimit=jobs.history_limit))
         self._lock = threading.RLock()
+        self._completion = threading.Condition(self._lock)
         self._analysis_lock = threading.Lock()
-        self._probabilities = OrderedDict()
+        self._probabilities = EntryLRU('service.probabilities', 4)
         self._render_pending = None
         self._render_event = threading.Event()
         self._render_thread = None
@@ -53,6 +56,8 @@ class MapJobs:
     def _update(self, job, **changes):
         with self._lock:
             self._jobs[job].update(changes)
+            if changes.get('done') or changes.get('error'):
+                self._completion.notify_all()
             if self.output_cache and (changes.get('done') or changes.get('error')):
                 self.output_cache.end_job(job, changes.get('url'))
             if (changes.get('done') or changes.get('error')) and self._jobs[job].get('simulation'):
@@ -61,15 +66,21 @@ class MapJobs:
                         del self._latest_simulation[identity]
 
     def submit(self, data, version, filename, mix_paths, official=None,
-               minerals_enabled=True, previous_result=None, resource_root=None, *, background=False, force_recompute=False, simulation=None, analysis_context=None, probability_base=None, base_revision=None, publish_preview=True, use_map_lighting=True, lighting_source=None):
+               minerals_enabled=True, previous_result=None, resource_root=None, *, background=False, force_recompute=False, simulation=None, analysis_context=None, probability_base=None, base_revision=None, publish_preview=True, use_map_lighting=True, lighting_source=None, range_source=None):
         with self._lock:
             active = [(key, value) for key, value in self._jobs.items()
                       if not value.get('done') and not value.get('error') and not value.get('probabilityReady')]
             for key, value in active:
                 if previous_result and value.get('mineralSource') == previous_result and value.get('mineralEnabled') == minerals_enabled:
                     return {'id': key}
+            if background and range_source is not None and not self._idle():
+                raise BusyError('地图计算忙')
             if any(background or not value.get('background') for _, value in active):
                 raise BusyError('已有地图正在计算，请稍候')
+            if not background:
+                for _, other in active:
+                    if other.get('idleRange'):
+                        other['cancelRange'] = True
             # Never evict a queued/running job. Limit only the polling history;
             # on-disk results have their own reader and job lifetimes.
             for key in list(self._jobs):
@@ -78,22 +89,24 @@ class MapJobs:
                 value = self._jobs[key]
                 if value.get('done') or value.get('error'):
                     del self._jobs[key]
+                    evict('service.jobs')
             job = uuid.uuid4().hex[:12]
             self._jobs[job] = dict(done=False, progress=0, background=background,
                                   mineralSource=previous_result, mineralEnabled=minerals_enabled,
-                                  simulation=simulation is not None,
+                                  simulation=simulation is not None, idleRange=background and range_source is not None,
                                   message='等待后台预加载完成' if active else '准备读取地图')
             if simulation is not None:
                 self._latest_simulation[(version, simulation['map']['sha256'])] = job
             args = (job, data, version, filename, mix_paths, official,
-                    minerals_enabled, previous_result, resource_root, force_recompute, simulation, analysis_context, probability_base, base_revision, publish_preview, use_map_lighting, lighting_source)
+                    minerals_enabled, previous_result, resource_root, force_recompute, simulation, analysis_context, probability_base, base_revision, publish_preview, use_map_lighting, lighting_source, range_source)
             try:
                 if self.output_cache:
                     from map_output_cache import RESULT
                     parents = [match[1] for url in (previous_result,) if url and (match := RESULT.fullmatch(url))]
-                    if lighting_source:
-                        parents.append(lighting_source.parent.name)
-                    self.output_cache.start_job(job, parents)
+                    for parent in (lighting_source, range_source):
+                        if parent:
+                            parents.append(parent.parent.name)
+                    self.output_cache.start_job(job, parents, speculative=self._jobs[job]['idleRange'])
                 threading.Thread(target=self._run, args=args, daemon=True).start()
             except Exception:
                 if self.output_cache:
@@ -103,18 +116,20 @@ class MapJobs:
             return {'id': job}
 
     def _run(self, job, data, version, filename, mix_paths, official, enabled, previous, root, force_recompute,
-             simulation=None, analysis_context=None, probability_base=None, base_revision=None, publish_preview=True, use_map_lighting=True, lighting_source=None):
+             simulation=None, analysis_context=None, probability_base=None, base_revision=None, publish_preview=True, use_map_lighting=True, lighting_source=None, range_source=None):
         from realmap_mod import lookup_scope
         with lookup_scope():
             return self._run_scoped(job, data, version, filename, mix_paths, official, enabled, previous, root, force_recompute,
-                                    simulation, analysis_context, probability_base, base_revision, publish_preview, use_map_lighting, lighting_source)
+                                    simulation, analysis_context, probability_base, base_revision, publish_preview, use_map_lighting, lighting_source, range_source)
 
     def _run_scoped(self, job, data, version, filename, mix_paths, official, enabled, previous, root, force_recompute,
-                    simulation=None, analysis_context=None, probability_base=None, base_revision=None, publish_preview=True, use_map_lighting=True, lighting_source=None):
+                    simulation=None, analysis_context=None, probability_base=None, base_revision=None, publish_preview=True, use_map_lighting=True, lighting_source=None, range_source=None):
         try:
             from realmap import analyze, PendingAnalysis
             folder = ROOT/'output'/('map-'+job)
             def progress(message, percent):
+                if range_source is not None and self.status(job).get('cancelRange'):
+                    raise SupersededRender()
                 # A newer edit supersedes only obsolete artwork. Its exact
                 # probability snapshot has already been committed separately.
                 if simulation is not None and self.status(job).get('rendering'):
@@ -128,11 +143,11 @@ class MapJobs:
             if analysis_context is not None: options['analysis_context'] = analysis_context
             from official_render_cache import key, reuse
             cache_context=None
-            if root and self._analyzer is None and simulation is None:
+            if root and self._analyzer is None and simulation is None and range_source is None:
                 from realmap_mod import ModResources
                 folder.mkdir(parents=True,exist_ok=True);source=folder/'source.map';source.write_bytes(data)
                 cache_context=ModResources(root,source);options['analysis_context']=cache_context
-            identity = key(data, version, enabled, mix_paths, context=cache_context, use_map_lighting=use_map_lighting) if self._analyzer is None and simulation is None and lighting_source is None else None
+            identity = key(data, version, enabled, mix_paths, context=cache_context, use_map_lighting=use_map_lighting) if self._analyzer is None and simulation is None and lighting_source is None and range_source is None else None
             with self._analysis_lock:
                 def use_existing(url, cells):
                     self._update(job, done=True, progress=100, message='计算完成', url=url, cells=cells)
@@ -141,6 +156,11 @@ class MapJobs:
                 if isinstance(result, str):
                     return
                 if force_recompute: options['use_precomputed'] = False
+                if range_source is not None:
+                    from map_range import project
+                    result = project(range_source, data, folder, progress)
+                    if self.status(job).get('idleRange'):
+                        result = {'metadata': result['metadata']}
                 if result is None and lighting_source is not None:
                     from realmap_refresh import lighting_variant
                     result = PendingAnalysis(lambda: lighting_variant(lighting_source, data, folder, use_map_lighting, progress,
@@ -223,8 +243,13 @@ class MapJobs:
         if official: result['metadata'].update(**{'localMap' if official.get('local') else 'officialMap':official}, displayName=official['label'])
         if previous: result['metadata']['mineralPreviousResult'] = previous
         if self.status(job).get('simulation'): result['probabilityRevision'] = job
-        from map_results import publish_report
-        publish_report(folder/'result.json', result)
+        if (folder/'range.json.gz').is_file():
+            from map_results import remember_projection
+            if not self.status(job).get('idleRange'):
+                remember_projection(folder/'result.json', result)
+        else:
+            from map_results import publish_report
+            publish_report(folder/'result.json', result)
         if self.output_cache:
             from map_output_cache import SCRATCH
             for scratch in (*SCRATCH, 'loading-preview.jpg'):
@@ -278,6 +303,38 @@ class MapJobs:
                            meta.get('localMap') or meta.get('officialMap'), True, resource_root=root, force_recompute=force, simulation=plan,
                            analysis_context=res, probability_base=base, base_revision=base_revision, publish_preview=publish_preview,
                            use_map_lighting=meta.get('useMapLighting', True))
+
+    def cancel_idle_range(self, payload):
+        with self._lock:
+            entry = self._jobs.get(payload.get('id'))
+            if entry and entry.get('idleRange') and not entry.get('done'):
+                entry['cancelRange'] = True
+        return {}
+
+    def view_range(self, payload):
+        from realmap_scenario import range_bytes
+        background = payload.get('background') is True
+        if background and not self._idle():
+            raise BusyError('地图计算忙')
+        path = result_path(payload.get('result'))
+        report, _ = load_report(path)
+        meta = report['metadata']
+        index = payload.get('index')
+        if type(index) is not int or not 0 <= index < len(meta.get('viewRanges', ())):
+            raise ValueError('无效的地图范围')
+        data = range_bytes(source_bytes(report, path), index)
+        if meta.get('simulationPlan'):
+            raise ValueError('请选择原始地图范围')
+        ticket = self.submit(data, meta['version'], meta['filename'], None, meta.get('localMap') or meta.get('officialMap'),
+                             meta.get('mineralsEnabled', True), use_map_lighting=meta.get('useMapLighting', True), range_source=path, background=background)
+        if payload.get('wait') is True:
+            with self._completion:
+                job = self._jobs.get(ticket['id'])
+                if job is not None:
+                    self._completion.wait_for(lambda: job.get('done') or job.get('error'), timeout=4)
+                    if job.get('done') and job.get('url'):
+                        return {'url': job['url']}
+        return ticket
 
     def recompute(self, payload):
         if not isinstance(payload, dict):

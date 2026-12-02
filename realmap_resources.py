@@ -18,6 +18,12 @@ THEATERS = {
 }
 
 
+THEATERS_BY_VERSION = {
+    'ra2': ('TEMPERATE', 'SNOW', 'URBAN'),
+    'yr': tuple(THEATERS),
+}
+
+
 # Only conventional original-game packages belong to the shared fallback.
 # Launcher-installed loose files / expand / ecache overrides are not base data.
 BASE_ARCHIVES = {'ra2.mix','ra2md.mix','language.mix','langmd.mix','local.mix','localmd.mix',
@@ -30,6 +36,15 @@ for _stem, _ext, _tiles in THEATERS.values():
 def readmix(**kwargs):
     with contextlib.redirect_stdout(io.StringIO()):
         return ra2mix.read(**kwargs)
+
+
+def tile_definitions(cfg, ext):
+    definitions = []
+    for key in sorted((k for k in cfg if re.fullmatch(r'TILESET\d+', k)), key=lambda k: int(k[7:])):
+        section = cfg[key]
+        for n in range(1, ini_integer(section.get('TILESINSET', 0)) + 1):
+            definitions.append((key, section['FILENAME'].lower()+f'{n:02d}.'+ext, section.get('SETNAME', key)))
+    return definitions
 
 
 class Resources:
@@ -66,7 +81,7 @@ class Resources:
         raise ValueError(f'原版资源中找不到 {filename}')
 
     def theater(self, name):
-        if name not in THEATERS or self.version == 'ra2' and name in ('NEWURBAN', 'DESERT', 'LUNAR'):
+        if name not in THEATERS_BY_VERSION[self.version]:
             raise ValueError(f'所选游戏版本不支持气候 {name}')
         stem, ext, tilemix = THEATERS[name]
         selected = getattr(self, 'theater_settings', {}).get(name, {})
@@ -79,12 +94,7 @@ class Resources:
         config_file = selected.get('ini', stem+suffix+'.ini')
         cfgbytes = self.get(['local'+suffix+'.mix'], config_file)
         cfg = ini(cfgbytes)
-        definitions = []
-        for key in sorted((k for k in cfg if re.fullmatch(r'TILESET\d+', k)), key=lambda k: int(k[7:])):
-            section = cfg[key]
-            for n in range(1, ini_integer(section.get('TILESINSET', 0)) + 1):
-                definitions.append((key, section['FILENAME'].lower()+f'{n:02d}.'+ext, section.get('SETNAME', key)))
-        return dict(name=name, stem=stem, ext=ext, tilemix=tilemix, config=cfg, definitions=definitions,
+        return dict(name=name, stem=stem, ext=ext, tilemix=tilemix, config=cfg, definitions=tile_definitions(cfg, ext),
                     configFile=config_file, configSha256=sha(cfgbytes), palettes=selected.get('palettes', {}),
                     newTheaterChar=selected.get('newTheaterChar'),
                     palette=self.get(['cachemd.mix', 'cache.mix'], selected.get('palettes', {}).get('iso', 'iso'+ext+'.pal')))

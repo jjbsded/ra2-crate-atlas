@@ -10,4 +10,10 @@ select.value='ra2';select.dispatchEvent(new Event('change'));imports.show('yr');
 select.value='auto';select.dispatchEvent(new Event('change'));imports.show('yr');assert.equal(imports.choice,'auto');
 imports.use('directory');assert.equal(imports.choice,'directory');assert.equal(select.value,'directory');
 imports.use('yr');assert.equal(imports.choice,'yr','Re-analyzing with chosen resources is an explicit choice');
+async function headers(){
+ const prefix=';'+'.'.repeat(65530)+'\r\n';
+ assert.equal(await versions.readTheater(new Blob([prefix+'[mAp] ; header\r\nTheater = desert ; map climate\r\n'])),'DESERT');
+ assert.equal(await versions.readTheater(new Blob(['[Map]\nSize=0,0,10,10\n[Other]\nTheater=Snow'])),'');
+}
+headers().catch(e=>{console.error(e);process.exitCode=1;});
 console.log('PASS map import version hints, prior official maps, restored controls and explicit stock/directory overrides');

@@ -9,11 +9,23 @@
  const unitGroups=['tank','scorpion','hover'];
  const groups=['land','sea','all',...unitGroups],fields=['total','average'];
  const unitGroup=g=>unitGroups.includes(g);
- function create({editHistory,getState,getDisplay,schedule,schedulePreview,pick,area,onMode,onPickerChange,getPickerMode,onAside,loadNavigation,prepareNavigation,showOverlay,isAutoOverlay,enterRegionMode,onRegionsChanged,onTargetRegions,getBuffs,getUnitBuffEntries,getPlacementBuffs,getPrices,revealMap,onPending,onError,onInteraction}){
+ function create({editHistory,getState,getDisplay,schedule,schedulePreview,pick,area,onMode,onPickerChange,getPickerMode,onAside,loadNavigation,prepareNavigation,showOverlay,overlayFade,isAutoOverlay,enterRegionMode,onRegionsChanged,onTargetRegions,getBuffs,getUnitBuffEntries,getPlacementBuffs,getPrices,revealMap,onPending,onError,onInteraction}){
   const amount=n=>n===null?'—':getDisplay()?.metadata.probabilityPolicy?getDisplay().format(n)+'×':defaultAmount(n);
   let doc=R.defaults(),lookup=new Map(),eligible=new Map(),stats=new Map(),storageKey='',active=false,summaryVisible=false,toolsVisible=false,stroke=null,hover=null,history=[],future=[],saveTimer=null,storageBlocked=false,nameEditing=false,colorEditing=false,opacityEditing=false;
   const overlayVisible=()=>showOverlay?.()??active;
+  let fadeTarget=Number(overlayVisible()),fadeAlpha=fadeTarget,fadeAt=0,firstLayerTitles=false;
+  const overlayAlpha=()=>overlayFade?fadeAlpha:Number(overlayVisible());
+  function advanceOverlayFade(now=performance.now()){
+   if(!overlayFade||fadeAlpha===fadeTarget)return;
+   const duration=fadeTarget?overlayFade.fadeIn:overlayFade.fadeOut;
+   const step=duration>0?Math.max(0,now-fadeAt)/duration:1;
+   fadeAt=now;
+   fadeAlpha=fadeTarget?Math.min(1,fadeAlpha+step):Math.max(0,fadeAlpha-step);
+   if(fadeAlpha!==fadeTarget)schedule();
+   else if(!fadeTarget){resetTitleTracking();mapOverlayCache?.cancelRefinement?.();}
+  }
   let selectionIndex=null,geometryCache=new WeakMap(),statisticsCache=new WeakMap(),labelCache=new WeakMap(),rasterCache=new Map(),rasterPixels=0;
+  globalThis.CrateCacheDebug?.watch('regions.crops',getState,()=>({entries:rasterCache.size,bytes:rasterPixels*4,limit:64000000}));
   let ellipsePreview=null;
   const titleMotion=new Map(),titleInterval=250,titleFade=200;
   const titleViewport=root.CrateRegionLabelLayout.createMotion();let titleWake=null,titleWakeAt=0,titleLayoutAt=-Infinity;
@@ -25,6 +37,7 @@
   function resetTitleTracking(clear=true){if(clear)titleMotion.clear();titleViewport.reset();titleLayoutAt=-Infinity;clearTimeout(titleWake);titleWake=null;titleWakeAt=0;}
   function wakeTitles(now,delay){const due=now+Math.max(1,delay);if(titleWake!==null&&Math.abs(due-titleWakeAt)<1)return;clearTimeout(titleWake);titleWakeAt=due;titleWake=setTimeout(()=>{titleWake=null;schedule();},Math.max(1,delay));}
   const titleSprites=new Map();let titleSpritePixels=0;
+  globalThis.CrateCacheDebug?.watch('regions.titles',titleSprites,()=>({entries:titleSprites.size,bytes:titleSpritePixels*4,limit:8000000}));
   const mapOverlayCache=root.CrateRegionOverlayCache?.create(undefined,schedule);
   let mapOverlayDoc=null,mapTransparency=doc.transparency,mapOpacityTimer=null;
   // Keep resident color pixels while geometry/statistics catch up. Only these
@@ -53,7 +66,7 @@
   let memberDoc=null,memberStamp='',members=new Map(),notifiedMemberDoc=null,notifiedMemberStamp='';
   const rows=new Map(),numberRows=new Map(),inspection=new Map();
   let tableControls=null;
-  let pendingThumbnails=false,rowsStamp='',hoverTimer=null;
+  let pendingThumbnails=false,rowsStamp=null,hoverTimer=null;
   const thumbnails=root.CrateRegionThumbnails.create({
    getState:state,getDocument:()=>doc,getGeometry:geometry,paintRegion,
    getSettings:()=>({size:tableControls?.overview,objects:$('objects').checked,players:$('players').checked,borders:showBorders(),playerStyles:playerMarks,playerStylesKey:playerMarksKey}),
@@ -102,7 +115,37 @@
    }
    return result;
   }
+  // The editor and statistics see just the active projection. Keep each hidden
+  // membership once and reunite it for history, backup and the next projection.
+  const outsideRange=new WeakMap();
+  const allKeys=reg=>outsideRange.has(reg)?[...reg.cells,...outsideRange.get(reg)]:[...reg.cells];
+  const validPartitionCells=()=>state().data.metadata.viewRanges?.length>1?lookup:eligible;
+  function projectRegion(reg){
+   const hidden=new Set();
+   for(const k of outsideRange.get(reg)||[]){
+    if(eligible.has(k))reg.cells.add(k);else hidden.add(k);
+   }
+   for(const k of reg.cells)if(!eligible.has(k)){reg.cells.delete(k);hidden.add(k);}
+   if(hidden.size)outsideRange.set(reg,hidden);else outsideRange.delete(reg);
+   R.touch(reg);
+  }
+  function wholePartition(){
+   const value=R.toJSON(doc);
+   for(let i=0;i<doc.regions.length;i++){
+    const hidden=outsideRange.get(doc.regions[i]);
+    if(hidden)value.regions[i].cells=value.regions[i].cells.concat([...hidden]).sort((a,b)=>a-b);
+   }
+   return value;
+  }
+  const encodePartition=()=>JSON.stringify(wholePartition());
+  function exclusivePartition(){
+   for(const r of doc.regions){for(const k of outsideRange.get(r)||[])r.cells.add(k);outsideRange.delete(r);}
+   const removed=R.exclusive(doc);
+   if(state().data.metadata.viewRanges?.length>1)doc.regions.forEach(projectRegion);
+   return removed;
+  }
   function adoptDocument(next){
+   if(state().data.metadata.viewRanges?.length>1)next.regions.forEach(projectRegion);
    refreshQueue?.reset();
    editJournal=new WeakMap();liveOverlayTiles.clear();
    if(asynchronous){const previous=new Map(doc.regions.map(r=>[r.id,r]));for(const r of next.regions){const old=previous.get(r.id),g=old&&geometryCache.get(old),s=old&&statisticsCache.get(old);if(g)geometryCache.set(r,{...g,revision:-1});if(s)statisticsCache.set(r,{...s,revision:-1});}}
@@ -166,7 +209,7 @@
   function sortRows(){
    if(!summaryVisible)return;
    const metric=$('regionSort').value||'all.total';
-   const ordered=R.sorted(doc.regions,numbers,metric,$('regionAscending').checked).map(r=>rows.get(r.id)).filter(Boolean);
+   const ordered=R.sorted(doc.regions.filter(r=>rows.has(r.id)),numbers,metric,$('regionAscending').checked).map(r=>rows.get(r.id));
    const body=$('regionRows');
    if(ordered.length!==body.children.length||ordered.some((row,i)=>row!==body.children[i]))body.replaceChildren(...ordered);
    tableControls?.applyRows();tableControls?.syncSort();
@@ -226,19 +269,21 @@
   if(scroll)scroll.scrollTop=top;
   }
   const asideTabs=[['regionDetailsTab','details'],['placementStatsTab','placement'],['regionEditorTab','editor'],['regionRankingTab','ranking'],['blockedCellsTab','blocked'],['seaLandCellsTab','connections']];
-  let asideLocked=false,awaitingViewCell=true,manualTabRevision=0;
+  let asideLocked=false,awaitingViewCell=true,lastTabChoice=null;
   const followsMode=()=>['details','placement','editor'].includes(sideMode);
-  const modeTab=()=>active?'editor':toolsVisible?'placement':'details';
+  // Simulation tools leave the current sidebar tab to the user.
+  const modeTab=()=>active?'editor':toolsVisible?null:'details';
   function viewCellSelected(){
    if(!awaitingViewCell||modeTab()!=='details')return;
    awaitingViewCell=false;
    if(!asideLocked&&followsMode()&&sideMode!=='details'){sideMode='details';updateAside();schedule();}
   }
   function captureAside(){
-   const previous=sideMode,revision=manualTabRevision;
+   const previous=sideMode,choice=lastTabChoice;
    return ()=>{
-    if(previous!==sideMode&&!asideLocked&&revision===manualTabRevision&&!state().data?.metadata.previewOnly){
-     sideMode=previous;updateAside();schedule();
+    const target=lastTabChoice===choice?previous:lastTabChoice.mode;
+    if(target!==sideMode&&!asideLocked&&!state().data?.metadata.previewOnly){
+     sideMode=target;updateAside();schedule();
     }
    };
   }
@@ -312,7 +357,8 @@
     const stat=R.statistics({cells},lookup,d);
     table(['箱子倍率','总和','平均值'],[['all','全部'],['land','陆地'],['sea','水面']].map(([key,label])=>[_t(label),amount(stat[key].total),amount(stat[key].average)]));
     const groups={tank:[0,0],scorpion:[0,0],hover:[0,0],all:[0,0]};
-    for(const e of entries)if(e.group in groups&&cells.has(R.key(e.unit))){
+    const selectedIds=new Set(selection.items.map(o=>o.id));
+    for(const e of entries)if(e.group in groups&&selectedIds.has(e.unit.id)&&cells.has(R.key(e.unit))){
      for(const g of [groups[e.group],groups.all]){g[0]+=e.value;g[1]++;}
     }
     table(['单位buff','总期望','平均期望'],[['tank','陆地'],['scorpion','水面'],['hover','两栖'],['all','全部']].map(([key,label])=>{
@@ -322,11 +368,11 @@
    if(counts.size)table(['对象','数量'],[...counts].sort(([a],[b])=>a.localeCompare(b)));
    else row(_t('没有可复制的对象'));
   }
-  function renderPlacement(pointer,last,clipboard){
+  function renderPlacement(pointer,last,clipboard,mode=state().editMode){
    if($('placementRegionDetails').hidden||!state().data?.probability||!getDisplay())return;
    renderClipboardStats(clipboard);if(clipboard)return;
    const members=membership(),denominator=getDisplay().probabilityDenominator||getDisplay()._denominator||BigInt(state().data.probability.exact.denominator),D=root.CrateProbabilityDisplay;
-   const mode=state().editMode,contextTitle=mode==='region'?'当前笔刷区域':mode==='place'?'上次放置区域':'选中区域';
+   const contextTitle=mode==='region'?'当前笔刷区域':mode==='place'?'上次放置区域':'选中区域';
    const context=$('regionLastTitle'),title=_t(contextTitle);
    if(context.textContent!==title)context.textContent=title;
    // Keep visual order, reading order and the two independent scroll containers in sync.
@@ -451,7 +497,7 @@
    }
   }
   function cancelAuto(quiet=false){
-   ++autoEpoch;clearTimeout(autoTimer);autoTimer=null;automatic?.abort();automatic=null;autoPreparing=null;
+   ++autoEpoch;autoTimer?.();autoTimer=null;automatic?.abort();automatic=null;autoPreparing=null;
    autoButtons();actionControls();
    $('regionAutoProgress').hidden=true;
    if(!quiet)$('regionAutoStatus').textContent=_t('自动划分已取消。');
@@ -521,17 +567,17 @@
   // Choosing the current brush region alone does not modify the partition.
   const partitionContent=()=>JSON.stringify([doc.overlap,doc.transparency,doc.showTotals,doc.autoHandled,
    doc.next,doc.autoOptions,doc.appliedTeams,doc.regions.map(r=>[r.id,r.name,r.color,!!r.customName,
-    r.generatedName?.kind,r.generatedName?.number,r.generatedName?.team,[...r.cells].sort((a,b)=>a-b)])]);
+    r.generatedName?.kind,r.generatedName?.number,r.generatedName?.team,allKeys(r).sort((a,b)=>a-b)])]);
   function persist(){
    commitColor();
    clearTimeout(saveTimer);saveTimer=null;if(!storageKey||storageBlocked)return;
    if(stroke){saveTimer=setTimeout(persist,300);return;}
    try{
-    if(root.CrateMapPlatform)localStorage.setItem(storageKey,R.encode(doc));
+    if(root.CrateMapPlatform)localStorage.setItem(storageKey,encodePartition());
     else if(defaultPartition!==null&&partitionContent()===defaultPartition){
      if(hasRegionDraft)root.CrateMapEditCache.remove(localStorage,storageKey);
      hasRegionDraft=false;
-    }else{root.CrateMapEditCache.save(localStorage,storageKey,R.encode(doc));hasRegionDraft=true;}
+    }else{root.CrateMapEditCache.save(localStorage,storageKey,encodePartition());hasRegionDraft=true;}
     saveFailed=false;status(_t('已保存'));
    }
    catch(error){
@@ -549,9 +595,9 @@
    if(history.length>20)history.shift();
    editHistory?.record('regions',label,{initial});
   }
-  function checkpoint(label,initial=false){commitColor();if(automatic)cancelAuto();doc.autoHandled=true;remember(R.encode(doc),label,initial);}
+  function checkpoint(label,initial=false){commitColor();if(automatic)cancelAuto();doc.autoHandled=true;remember(encodePartition(),label,initial);}
   function restoreHistory(raw){
-   const next=R.decode(raw,eligible);
+   const next=R.decode(raw,validPartitionCells());
    // View preferences and the current paint target are not region edits.
    next.showTotals=doc.showTotals;next.transparency=doc.transparency;
    if(doc.active===R.EMPTY||next.regions.some(r=>r.id===doc.active))next.active=doc.active;
@@ -570,9 +616,9 @@
    toolsVisible=!!showTools&&!state().data?.metadata.previewOnly;
    const next=modeTab(),emptyView=next==='details'&&!state().selected;
    if(oldMode!==next&&newSession)awaitingViewCell=emptyView;
-   if(followsMode()&&(state().data?.metadata.previewOnly||oldMode!==next&&!asideLocked&&!emptyView))sideMode=next;
+   if(next&&followsMode()&&(state().data?.metadata.previewOnly||oldMode!==next&&!asideLocked&&!emptyView))sideMode=next;
    summaryVisible=!!state().data&&!state().data.metadata.previewOnly;
-   if(!overlayVisible()){resetTitleTracking();mapOverlayCache?.cancelRefinement?.();}
+   if(!overlayVisible()&&!overlayAlpha()){resetTitleTracking();mapOverlayCache?.cancelRefinement?.();}
    $('regionToggle').setAttribute('aria-pressed',String(active));
    $('regionSummary').hidden=!summaryVisible;
    $('map').classList.toggle('region-editing',active);
@@ -584,23 +630,26 @@
    s.spatialIndex=selectionIndex.screen;
    ellipsePreview=null;
   }
-  function load({preserve=false,allowAuto=true}={}){
+  function load({preserve=false,allowAuto=true,range=false}={}){
    cancelFill();
    refreshQueue?.reset();
    const s=state();
    summaryVisible=!!s.data&&!s.data.metadata.previewOnly;$('regionSummary').hidden=!summaryVisible;
-   const nextKey=s.data.metadata.sourceSha256?'crate-atlas.regions.v1.'+s.data.metadata.sourceSha256:'';
+   const sha=s.editMapSha||s.data.metadata.sourceSha256;
+   const nextKey=sha?'crate-atlas.regions.v1.'+sha:'';
    const keep=preserve&&storageKey&&storageKey===nextKey;
    const keepGeometry=keep&&lookup.size===s.cells.length&&s.cells.every(c=>{
     const old=lookup.get(R.key(c));return old&&old.px===c.px&&old.py===c.py&&old.level===c.level&&
      (old.visibleSurface===c.visibleSurface||JSON.stringify(old.visibleSurface)===JSON.stringify(c.visibleSurface))&&
      eligible.has(R.key(c))===R.canSelect(c,s.data.rendering);
    });
+   if(!keep){fadeTarget=fadeAlpha=Number(overlayVisible());firstLayerTitles=false;}
    if(!keepGeometry)terrainRevision++;
    // Synchronous consumers may refresh a display in place. Explicit reloads
    // must recalculate totals even when reusable terrain geometry is unchanged.
    if(!asynchronous){statisticsCache=new WeakMap();labelCache=new WeakMap();}
    lookup=new Map(s.cells.map(c=>[R.key(c),c]));eligible=new Map(s.cells.filter(c=>R.canSelect(c,s.data.rendering)).map(c=>[R.key(c),c]));
+   if(keep&&range)doc.regions.forEach(projectRegion);
    rebuildSelectionIndex(s);
    if(!keepGeometry){
     geometryCache=new WeakMap();statisticsCache=new WeakMap();labelCache=new WeakMap();thumbnails.invalidate();rasterCache.clear();rasterPixels=0;mapOverlayCache?.clear();mapOverlayDoc=null;titleSprites.clear();titleSpritePixels=0;
@@ -610,15 +659,15 @@
    clearTimeout(mapOpacityTimer);mapOpacityTimer=null;
    if(!keep){$('regionRestore').value='';doc=R.defaults();history=[];future=[];editHistory?.clear('regions');titleMotion.clear();storageBlocked=false;$('regionAutoStatus').textContent='';}
    thumbnails.cancel();if(!keep)stats.clear();hover=null;ctrlHeld=shiftHeld=false;interactionHint();nameEditing=colorEditing=opacityEditing=false;
-   if(!keep)rowsStamp='';pendingThumbnails=false;clearTimeout(hoverTimer);hoverTimer=null;
+   if(!keep)rowsStamp=null;pendingThumbnails=false;clearTimeout(hoverTimer);hoverTimer=null;
    if(!keep){saveFailed=false;hasRegionDraft=false;defaultPartition=root.CrateMapPlatform?null:partitionContent();}
    storageKey=nextKey;
    if(keep){/* Recompute statistics/artwork while keeping selection and undo. */}
    else if(storageKey){
     try{
-     const info={},restored=root.CrateMapEditCache.read(localStorage,storageKey,raw=>R.decode(raw,eligible,info));
+     const info={},restored=root.CrateMapEditCache.read(localStorage,storageKey,raw=>R.decode(raw,validPartitionCells(),info),'crate-atlas.regions.v1.'+s.data.metadata.sourceSha256);
      if(restored){
-      hasRegionDraft=true;doc=restored;status(_t('已恢复此地图的区域划分'));
+      hasRegionDraft=true;adoptDocument(restored);status(_t('已恢复此地图的区域划分'));
       $('regionActionStatus').textContent=info.excluded?_t`已排除 ${info.excluded} 处可选边界外的格子归属。`:'';
       if(info.needsSave)saveSoon();
      }else status(_t('自动保存'));
@@ -631,7 +680,8 @@
    if(s.data.metadata.previewOnly)setMode(false);else{refresh();updateAside();}schedule();
    if(doc.regions.some(r=>r.cells.size)){if(!doc.autoHandled){doc.autoHandled=true;saveSoon();}}
    else if(allowAuto&&!automatic&&!doc.autoHandled&&!storageBlocked&&!s.data.metadata.previewOnly&&root.CrateRegionAuto){
-    autoTimer=setTimeout(()=>{autoTimer=null;runAuto(false);},0);
+    autoTimer?.();
+    autoTimer=root.CrateIdleWork.schedule(()=>{autoTimer=null;runAuto(false);});
    }
   }
   function refresh(){
@@ -661,16 +711,16 @@
    if(notifiedMemberDoc!==doc||notifiedMemberStamp!==memberStamp){notifiedMemberDoc=doc;notifiedMemberStamp=memberStamp;onRegionsChanged?.();}
    if(!summaryVisible)return;
    stats=new Map(doc.regions.map(r=>[r.id,statisticsFor(r)]));
-   const nextRowsStamp=doc.regions.map(r=>[r.id,r.color,R.displayName(r),r.id===doc.active].join(':')).join('|');
+   const listed=doc.regions.filter(r=>stats.get(r.id).all.count>0);
+   const nextRowsStamp=listed.map(r=>[r.id,r.color,R.displayName(r),r.id===doc.active].join(':')).join('|');
    if(rowsStamp===nextRowsStamp){
     updateBuffs();updateMetrics();
-    for(const reg of doc.regions)for(const button of thumbnails.buttonsFor(reg.id)||[])button.disabled=!reg.cells.size;
     if(stroke)pendingThumbnails=true;else thumbnails.request(true);
     return;
    }
    rowsStamp=nextRowsStamp;
    rows.clear();numberRows.clear();thumbnails.clearButtons();
-   for(const reg of doc.regions){
+   for(const reg of listed){
     const tr=document.createElement('tr');tr.classList.toggle('active',reg.id===doc.active);
     tr.setAttribute('data-region-id',reg.id);
     const label=document.createElement('td'),button=document.createElement('button');button.className='region-row-name';
@@ -682,7 +732,7 @@
     const preview=document.createElement('td'),buttons=[];preview.className='region-preview';
     preview.setAttribute('data-column','preview');
     for(const overview of [false,true]){
-     const b=document.createElement('button');b.title=overview?_t('在全图中定位此区域'):_t('查看区域包围范围');b.setAttribute('aria-label',`${overview?_t('全图定位'):_t('查看地形')}：${R.displayName(reg)}`);b.disabled=!reg.cells.size;
+     const b=document.createElement('button');b.title=overview?_t('在全图中定位此区域'):_t('查看区域包围范围');b.setAttribute('aria-label',`${overview?_t('全图定位'):_t('查看地形')}：${R.displayName(reg)}`);
      if(previewsVisible())b.append(thumbnails.render(reg,overview));
      b.onclick=()=>{activate(reg.id);focus();revealMap?.();};preview.append(b);buttons.push(b);
     }
@@ -853,7 +903,7 @@
     if(tiles.length<g.tiles.length){fill=new Path2D();edge=new Path2D();for(const tile of tiles){fill.addPath(tile.fill);edge.addPath(tile.edge);}}
    }
    ctx.save();ctx.translate(view.x,view.y);ctx.scale(view.scale,view.scale);
-   if(alpha>0){ctx.fillStyle=color;ctx.globalAlpha=alpha;ctx.fill(fill,'evenodd');ctx.globalAlpha=1;}
+   if(alpha>0){ctx.save();ctx.fillStyle=color;ctx.globalAlpha*=alpha;ctx.fill(fill,'evenodd');ctx.restore();}
    if(borders&&selected!==null&&view.scale>=.12){ctx.strokeStyle=color;ctx.lineWidth=(selected?1.4:.8)/view.scale;ctx.stroke(edge);}
    ctx.restore();
   }
@@ -870,13 +920,13 @@
    if(!cached||cached.region!==reg||cached.key!==key){
     if(cached){rasterPixels-=cached.pixels;rasterCache.delete(id);}
     const pixels=w*h;
-    while((rasterPixels+pixels>16000000||rasterCache.size>=128)&&rasterCache.size){const oldest=rasterCache.keys().next().value;rasterPixels-=rasterCache.get(oldest).pixels;rasterCache.delete(oldest);}
+    while((rasterPixels+pixels>16000000||rasterCache.size>=128)&&rasterCache.size){const oldest=rasterCache.keys().next().value;globalThis.CrateCacheDebug?.evict('regions.crops',rasterCache.get(oldest).pixels*4);rasterPixels-=rasterCache.get(oldest).pixels;rasterCache.delete(oldest);}
     const fill=document.createElement('canvas');fill.width=w;fill.height=h;
     paintGeometry(fill.getContext('2d'),g,{x:offsetX,y:offsetY,scale:view.scale},reg.color,1,null);
     cached={region:reg,key,fill,pixels};
     rasterCache.set(id,cached);rasterPixels+=pixels;
    }else{rasterCache.delete(id);rasterCache.set(id,cached);}
-   if(alpha>0){ctx.save();ctx.globalAlpha=alpha;ctx.drawImage(cached.fill,x,y);ctx.restore();}
+   if(alpha>0){ctx.save();ctx.globalAlpha*=alpha;ctx.drawImage(cached.fill,x,y);ctx.restore();}
    paintGeometry(ctx,g,view,reg.color,0,reg.id===doc.active);
   }
   function mapPoint(p,cell){
@@ -924,7 +974,7 @@
     stroke={a:q,b:q,tool:picking()?'picker':'fill',point:p,client:{x:e.clientX??p.x,y:e.clientY??p.y},moved:false,baseRemove:$('regionOperation').value==='remove',remove:removing()};
     hover=q;interactionHint();schedule();return true;
    }
-   doc.autoHandled=true;stroke={a:q,b:q,before:R.encode(doc),tool:tool(),width:width(),height:height(),baseRemove:$('regionOperation').value==='remove',remove:removing(),changed:false};
+   doc.autoHandled=true;stroke={a:q,b:q,before:encodePartition(),tool:tool(),width:width(),height:height(),baseRemove:$('regionOperation').value==='remove',remove:removing(),changed:false};
    if(stroke.tool.startsWith('brush'))brush(q);else stroke.preview=boxPreview(stroke.tool,q,q);
    hover=q;previewChanged();schedule();return true;
   }
@@ -977,7 +1027,7 @@
     do{next=steps.next();if(!next.done&&performance.now()-tick>5){await new Promise(resolve=>setTimeout(resolve,0));if(!valid())return;tick=performance.now();}}while(!next.done);
     if(!valid())return;const keys=next.value;
     if(keys.length){
-     doc.autoHandled=true;const before=R.encode(doc),changed=applyKeys(keys,d.remove);
+     doc.autoHandled=true;const before=encodePartition(),changed=applyKeys(keys,d.remove);
      if(changed){remember(before,regionEditLabel(d.remove));dirty(true,true);$('regionActionStatus').textContent=isEmpty()?_t`已清除连通部分的所有区域归属（${keys.length} 格）；可撤销。`:d.remove?_t`已从当前区域移除连通部分（${keys.length} 格）；可撤销。`:_t`已将连通部分并入当前区域（${keys.length} 格）；可撤销。`;}
      else $('regionActionStatus').textContent=_t('该连通部分的归属无需更改。');
     }else $('regionActionStatus').textContent=_t('此处无法填充。');
@@ -1061,7 +1111,7 @@
   function orderedRegions(){return [...doc.regions].sort((a,b)=>Number(a.id===doc.active)-Number(b.id===doc.active));}
   function labelData(){
    const s=state(),denominator=s.data.probability?.exact?.denominator;
-   if(!overlayVisible()||!doc.showTotals||!denominator)return [];
+   if(!doc.showTotals||!denominator)return [];
    const display=getDisplay(),D=root.CrateProbabilityDisplay;
    return orderedRegions().filter(r=>r.cells.size).map(r=>{
     const name=R.displayName(r),g=geometry(r),total=statisticsFor(r);let cached=labelCache.get(r);if(cached?.geometry===g&&cached.statistics===total&&cached.color===r.color&&cached.name===name)return cached.value;
@@ -1200,7 +1250,8 @@
    }
    return false;
   }
-  function paintLabels(ctx,view,labels,viewport,camera,motions=null,dynamic=$('dynamicRegionTitles')?.checked!==false,titleOpacity=1-Number($('regionTitleTransparency')?.value||0)/100){
+  const titleAlpha=()=>1-Number($('regionTitleTransparency')?.value??20)/100;
+  function paintLabels(ctx,view,labels,viewport,camera,motions=null,dynamic=$('dynamicRegionTitles')?.checked!==false,titleOpacity=titleAlpha()){
    if(!(titleOpacity>0))return;
    if(!dynamic){motions?.clear();motions=null;}
    const clip={l:viewport.x,r:viewport.x+viewport.w,t:viewport.y,b:viewport.y+viewport.h};
@@ -1302,12 +1353,12 @@
     const solved=root.CrateRegionLabelLayout.avoid(candidates).positions;
     for(const item of prepared){const p=solved.get(item.label.id);if(!p)continue;if(!titleContains(item.label,view,p.x,p.y)){if(item.motion)item.motion.visible=false;continue;}item.anchor={x:p.x,y:p.y};
      if(motions){
-      let motion=item.motion;if(!motion?.visible||motion.hidden)motion={x:p.x,y:p.y,targetX:p.x,targetY:p.y,frameAt:now,appearedAt:now,viewX:view.x,viewY:view.y,scale:view.scale};
+      let motion=item.motion;if(!motion?.visible||motion.hidden)motion={x:p.x,y:p.y,targetX:p.x,targetY:p.y,frameAt:now,appearedAt:firstLayerTitles?now-titleFade:now,viewX:view.x,viewY:view.y,scale:view.scale};
       else if(Math.hypot(motion.targetX-p.x,motion.targetY-p.y)>.2){motion.frameAt=now;motion.vx=motion.vy=0;motion.sizeTravel=motion.destinationFit=null;motion.entryHalfWidth=motion.entryHalfHeight=undefined;}
       Object.assign(motion,{visible:true,hidden:false,fade:null,targetX:p.x,targetY:p.y,targetAt:now,viewKey,label:item.label});motions.set(item.label.id,motion);item.motion=motion;
      }
     }
-    if(motions){titleLayoutAt=now;clearTimeout(titleWake);titleWake=null;}
+    if(motions){if(prepared.length)firstLayerTitles=false;titleLayoutAt=now;clearTimeout(titleWake);titleWake=null;}
    }else if(dirty&&motions){
     wakeTitles(now,stability.settled?Math.max(1,titleInterval-(now-titleLayoutAt)):stability.remaining);
     // New labels wait for their final constrained/collision-resolved anchor;
@@ -1354,7 +1405,7 @@
       if(sprite){titleSpritePixels-=sprite.pixels;titleSprites.delete(label);}
       const masterSize=Math.max(fit.size,sizing.maxSize*sizing.sizeScale),large=fit.size===masterSize?fit:measure(masterSize),w=Math.ceil(2*(large.halfWidth+large.pad+2)*ratio),h=Math.ceil(2*(large.height+2)*ratio),pixels=w*h;
       if(pixels<=2000000){
-       while((titleSpritePixels+pixels>2000000||titleSprites.size>=64)&&titleSprites.size){const oldest=titleSprites.keys().next().value;titleSpritePixels-=titleSprites.get(oldest).pixels;titleSprites.delete(oldest);}
+       while((titleSpritePixels+pixels>2000000||titleSprites.size>=64)&&titleSprites.size){const oldest=titleSprites.keys().next().value;globalThis.CrateCacheDebug?.evict('regions.titles',titleSprites.get(oldest).pixels*4);titleSpritePixels-=titleSprites.get(oldest).pixels;titleSprites.delete(oldest);}
        const image=document.createElement('canvas');image.width=w;image.height=h;
        const target=image.getContext('2d');target.setTransform(ratio,0,0,ratio,0,0);target.textAlign='left';target.textBaseline='alphabetic';target.lineJoin='round';
        paintTitle(target,large,w/(2*ratio),h/(2*ratio));
@@ -1375,13 +1426,13 @@
    ctx.restore();
    if(motions){const known=new Set(labels.map(label=>label.id));for(const[id,motion]of motions)if(!seen.has(id)){if(!known.has(id)){motions.delete(id);continue;}if(motion.visible){root.CrateRegionLabelLayout.transport(motion,view);motion.x=motion.targetX;motion.y=motion.targetY;motion.vx=motion.vy=0;motion.hidden=true;motion.fade=null;}}if(animating)schedule();}
   }
-  function labels(ctx,view,viewport=area){paintLabels(ctx,view,labelData(),viewport,state().data.rendering.cameraRect,view===state()?titleMotion:null);}
+  function labels(ctx,view,viewport=area){const alpha=overlayAlpha();if(alpha>0)paintLabels(ctx,view,labelData(),viewport,state().data.rendering.cameraRect,view===state()?titleMotion:null,undefined,titleAlpha()*alpha);}
   function snapshotLayer(){
    flushRefresh();
    // Geometry paths are replaced on revision, never edited in place. Retaining
    // them freezes an export without copying every cell or rasterizing early.
    if(!overlayVisible())return ()=>{};
-   const dynamic=$('dynamicRegionTitles')?.checked!==false,borders=showBorders(),titleOpacity=1-Number($('regionTitleTransparency')?.value||0)/100,camera=state().data.rendering.cameraRect?.slice(),totals=labelData().map(l=>({...l})),layers=orderedRegions().filter(r=>r.cells.size).map(r=>({geometry:geometry(r),color:r.color,alpha:(1-doc.transparency/100)*(r.id===doc.active?1:.75),selected:r.id===doc.active}));
+   const dynamic=$('dynamicRegionTitles')?.checked!==false,borders=showBorders(),titleOpacity=titleAlpha(),camera=state().data.rendering.cameraRect?.slice(),totals=labelData().map(l=>({...l})),layers=orderedRegions().filter(r=>r.cells.size).map(r=>({geometry:geometry(r),color:r.color,alpha:(1-doc.transparency/100)*(r.id===doc.active?1:.75),selected:r.id===doc.active}));
    const layer=(ctx,view)=>{
     ctx.save();clipCamera(ctx,view,camera);
     for(const layer of layers)paintGeometry(ctx,layer.geometry,view,layer.color,layer.alpha,layer.selected,null,borders);
@@ -1390,15 +1441,16 @@
    layer.labels=(ctx,view,viewport=area)=>paintLabels(ctx,view,totals,viewport,camera,null,dynamic,titleOpacity);return layer;
   }
   function render(ctx,view,visible){
-   if(overlayVisible()){
+   const alpha=overlayAlpha();
+   if(alpha>0){
     const regions=orderedRegions().filter(r=>r.cells.size),camera=state().data.rendering.cameraRect;
-    ctx.save();clipCamera(ctx,view,camera);
+    ctx.save();ctx.globalAlpha*=alpha;clipCamera(ctx,view,camera);
     if(view===state()&&mapOverlayCache){
      if(mapOverlayDoc!==doc){mapOverlayCache.clear();mapOverlayDoc=doc;clearTimeout(mapOpacityTimer);mapOpacityTimer=null;mapTransparency=doc.transparency;}
      const rendering=state().data.rendering,bounds={x:0,y:0,w:rendering.width,h:rendering.height};
      const stamp=[overlayRevision,terrainRevision,doc.active,mapTransparency,showBorders(),view.scale>=.12,...(camera||[]),...doc.regions.flatMap(r=>[r.id,r.color])].join('|');
      mapOverlayCache.render(ctx,view,area,bounds,stamp,(target,local,clip,patch)=>{
-      if(patch){
+      if(patch||target===ctx&&liveOverlayTiles.size){
        if(regions.every(r=>geometryCache.get(r)?.revision===R.revision(r)))for(const r of regions)paintRegion(target,r,local,(1-mapTransparency/100)*(r.id===doc.active?1:.75),clip);
        else paintMembership(target,local,clip,regions);
        return;
@@ -1428,7 +1480,7 @@
    const l=(clip.x-view.x)/view.scale,t=(clip.y-view.y)/view.scale,r=l+clip.w/view.scale,b=t+clip.h/view.scale;
    const cells=selectionIndex.screen.query(l-120,t-300,r+120,b+300).filter(c=>{const box=cellSurfaceBox(c);return box.l<r+2/view.scale&&box.r>l-2/view.scale&&box.t<b+2/view.scale&&box.b>t-2/view.scale;});
    for(const reg of regions){const {fill,edge}=cellPaths(cells,view,reg.cells,true);
-    ctx.fillStyle=reg.color;ctx.globalAlpha=(1-mapTransparency/100)*(reg.id===doc.active?1:.75);ctx.fill(fill,'evenodd');ctx.globalAlpha=1;
+    ctx.save();ctx.fillStyle=reg.color;ctx.globalAlpha*=(1-mapTransparency/100)*(reg.id===doc.active?1:.75);ctx.fill(fill,'evenodd');ctx.restore();
     if(showBorders()&&view.scale>=.12){ctx.strokeStyle=reg.color;ctx.lineWidth=reg.id===doc.active?1.4:.8;ctx.stroke(edge);}
    }
   }
@@ -1444,11 +1496,12 @@
    if(count%64){fill.addPath(part);edge.addPath(border);}return {fill,edge};
   }
   function minimap(ctx,im){
-   if(!overlayVisible())return;const view={x:-(im.worldX||0)*im.scale,y:-(im.worldY||0)*im.scale,scale:im.scale},clip={x:0,y:0,w:Math.ceil(im.w),h:Math.ceil(im.h)};
-   ctx.save();ctx.translate(im.x,im.y);for(const r of doc.regions)cachedRegion(ctx,r,view,clip,'mini',1-doc.transparency/100);ctx.restore();
+   const alpha=overlayAlpha();if(alpha<=0)return;const view={x:-(im.worldX||0)*im.scale,y:-(im.worldY||0)*im.scale,scale:im.scale},clip={x:0,y:0,w:Math.ceil(im.w),h:Math.ceil(im.h)};
+   ctx.save();ctx.globalAlpha*=alpha;ctx.translate(im.x,im.y);for(const r of doc.regions)cachedRegion(ctx,r,view,clip,'mini',1-doc.transparency/100);ctx.restore();
   }
   async function runAuto(manual=true){
    if(manual&&!beginRegionAction())return;
+   autoTimer?.();autoTimer=null;
    if(automatic){cancelAuto();return;}
    commitColor();
    if(!manual&&(doc.autoHandled||doc.regions.some(r=>r.cells.size)))return;
@@ -1456,13 +1509,15 @@
    cancel();const s=state(),ticket=++autoEpoch,controller=new AbortController();automatic=autoPreparing=controller;
    autoButtons(true);actionControls();
    const reportProgress=p=>{if(ticket===autoEpoch){const text=_t`正在自动划分… ${Math.round(p)}%`;$('regionAutoStatus').textContent=text;$('regionAutoProgress').textContent=text;$('regionAutoProgress').hidden=false;}};reportProgress(0);
+   const releaseIdle=manual?root.CrateIdleWork.hold():null;
    try{
     await prepareNavigation?.(controller.signal);controller.signal.throwIfAborted();
     if(autoPreparing===controller)autoPreparing=null;
     const data=s.data;
     const navigation=await navigationFor(s,controller.signal);
     controller.signal.throwIfAborted();
-    const result=await root.CrateRegionAuto.partition({cells:data.cells,navigation,starts:root.CratePlayerStarts.positions(s),eligible:new Set(eligible.keys()),settings:doc.autoOptions,display:getDisplay()},{signal:controller.signal,onProgress:reportProgress});
+    const result=await root.CrateRegionAuto.partition({cells:data.cells,navigation,starts:root.CratePlayerStarts.positions(s),eligible:new Set(eligible.keys()),settings:doc.autoOptions,display:getDisplay()},{signal:controller.signal,onProgress:reportProgress,
+     yieldControl:manual?undefined:()=>root.CrateIdleWork.turnWhenIdle(controller.signal)});
     if(ticket!==autoEpoch||state().data!==data||(!manual&&doc.autoHandled))return;
     automatic=null;checkpoint(_t('自动划分区域'),!manual);
     doc.appliedTeams=root.CrateRegionAuto.teams(result.settings.teams);
@@ -1479,7 +1534,7 @@
     }else{dirty();persist();}
     $('regionAutoStatus').textContent=_t`自动划分完成：${result.regions.length} 个区域`+(result.unreachablePlayers.length?_t`未找到可通行起点的玩家：${result.unreachablePlayers.join('、')}`:'');
    }catch(error){if(!controller.signal.aborted&&ticket===autoEpoch)$('regionAutoStatus').textContent=_t('自动划分失败：')+(/^REGION_NAVIGATION_/.test(error.message)?_t('自动划分通行数据不完整，请重新分析或更新网页包。'):error.message);}
-   finally{if(autoPreparing===controller)autoPreparing=null;if(ticket===autoEpoch){automatic=null;autoButtons();actionControls();$('regionAutoProgress').hidden=true;schedule();}}
+   finally{releaseIdle?.();if(autoPreparing===controller)autoPreparing=null;if(ticket===autoEpoch){automatic=null;autoButtons();actionControls();$('regionAutoProgress').hidden=true;schedule();}}
   }
   $('regionAutoRun').onclick=()=>runAuto();
   $('regionAutoQuick').onclick=e=>{e.preventDefault();e.stopPropagation();runAuto();};
@@ -1494,7 +1549,21 @@
   };
   $('regionShowTotals').onclick=()=>{doc.showTotals=!doc.showTotals;resetTitleTracking();const button=$('regionShowTotals');button.setAttribute('aria-pressed',String(doc.showTotals));root.CrateDisplayModes.label(button,_t('区域标题:'),doc.showTotals?_t('开'):_t('关'),['开','关'].map(_t));presentationChanged();};
   $('dynamicRegionTitles')?.addEventListener('change',()=>{resetTitleTracking();schedule();});
-  function overlayChanged(){if(!overlayVisible()&&stroke)up();controls(true);previewChanged();resetTitleTracking();if(!overlayVisible())mapOverlayCache?.cancelRefinement?.();else refresh();}
+  function overlayChanged(){
+   const visible=overlayVisible();
+   if(overlayFade&&fadeTarget!==Number(visible)){
+    const now=performance.now();
+    advanceOverlayFade(now);
+    firstLayerTitles=visible&&fadeAlpha===0;
+    fadeTarget=Number(visible);fadeAt=now;
+    if(!state().data)fadeAlpha=fadeTarget;
+    else advanceOverlayFade(now);
+   }
+   if(!visible&&stroke)up();
+   controls(true);previewChanged();
+   if(visible)refresh();
+   else if(!overlayAlpha()){resetTitleTracking();mapOverlayCache?.cancelRefinement?.();}
+  }
   for(const quick of [false,true]){
    const button=$(quick?'regionToolbarActive':'regionActive'),list=$(quick?'regionToolbarOptions':'regionOptions'),host=$(quick?'regionToolbarPicker':'regionPicker'),choices=()=>(quick?toolbarChoices:regionChoices).filter(b=>!b.disabled);
    button.onclick=()=>{list.hidden?openPicker(quick):closePicker();};
@@ -1518,7 +1587,7 @@
   $('regionColor').oninput=()=>{if(isEmpty())return;if(!colorEditing){checkpoint(_t('修改区域颜色')+' · '+R.displayName(current()));colorEditing=true;}pendingColor={region:current(),color:$('regionColor').value};$('regionActiveSwatch').style.backgroundColor=pendingColor.color;$('regionEditor').style.setProperty('--region-color',pendingColor.color);clearTimeout(colorTimer);colorTimer=setTimeout(commitColor,150);};
   $('regionColor').onchange=$('regionColor').onblur=()=>{commitColor();colorEditing=false;};
   $('regionOverlap').onchange=()=>{
-   const overlap=$('regionOverlap').checked;checkpoint(_t('区域重叠设置'));doc.overlap=overlap;const removed=doc.overlap?0:R.exclusive(doc);dirty();
+   const overlap=$('regionOverlap').checked;checkpoint(_t('区域重叠设置'));doc.overlap=overlap;const removed=doc.overlap?0:exclusivePartition();dirty();
    $('regionActionStatus').textContent=removed?_t`已移除 ${removed} 处重复归属，优先保留当前区域；可撤销。`:doc.overlap?_t('允许同一格归属多个区域。'):_t('同一格只属于一个区域。');
   };
   function addRegion(){if(doc.regions.length>=64)return;checkpoint(_t('新增区域'));doc.active=R.appendRegion(doc).id;dirty();}
@@ -1530,7 +1599,7 @@
    if(automatic)cancelAuto();cancel();const stack=redo?future:history,raw=stack.pop();if(!raw)return false;
    const inverse=redo?history:future;
    if(typeof raw==='string'){
-    inverse.push(R.encode(doc));adoptDocument(restoreHistory(raw));thumbnails.reset();dirty();
+    inverse.push(encodePartition());adoptDocument(restoreHistory(raw));thumbnails.reset();dirty();
    }else{
     inverse.push({transparency:doc.transparency});doc.transparency=raw.transparency;syncTransparency();saveSoon();schedule();thumbnails.request();
    }
@@ -1569,10 +1638,11 @@
    asideLocked=!asideLocked;
    const button=$('lockAsideTab');button.setAttribute('aria-pressed',String(asideLocked));
    button.title=_t(asideLocked?'解锁并跟随工具模式':'锁定侧栏标签');button.setAttribute('aria-label',button.title);
-   if(!asideLocked&&followsMode()&&(toolsVisible||state().selected)){sideMode=modeTab();updateAside();schedule();}
+   const next=modeTab();
+   if(next&&!asideLocked&&followsMode()&&(toolsVisible||state().selected)){sideMode=next;updateAside();schedule();}
   };
   for(const [id,mode] of asideTabs){
-   $(id).onclick=()=>{manualTabRevision++;awaitingViewCell=false;sideMode=mode;updateAside();schedule();};
+   $(id).onclick=()=>{lastTabChoice={mode};awaitingViewCell=false;sideMode=mode;updateAside();schedule();};
    $(id).onkeydown=e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;const buttons=asideTabs.map(([key])=>$(key)).filter(b=>!b.hidden&&!b.disabled),at=buttons.indexOf(e.currentTarget),next=e.key==='Home'?0:e.key==='End'?buttons.length-1:(at+(e.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;e.preventDefault();e.stopPropagation();buttons[next].click();buttons[next].focus();};
   }
   const editableMap=()=>!!state().data&&!state().busy&&!state().data.metadata.previewOnly;
@@ -1597,10 +1667,10 @@
    const reason=disabledReason();for(const id of ids)root.CrateDisplayModes.disabledHint($(id),reason);actionControls();
    if(!preserveHover)hover=null;interactionHint();onPickerChange?.();schedule();
   }
-  $('regionToolbarActive').setAttribute('aria-keyshortcuts','T Shift+T');$('regionToolbarActive').title=_t('T / Shift+T：切换区域');$('regionTool').setAttribute('aria-keyshortcuts','Y Shift+Y');$('regionTool').title=_t('Y / Shift+Y：切换区域工具');
+  $('regionToolbarActive').setAttribute('aria-keyshortcuts','N M');$('regionToolbarActive').title=_t('N / M：切换区域');$('regionTool').setAttribute('aria-keyshortcuts','Y Shift+Y');$('regionTool').title=_t('Y / Shift+Y：切换区域工具');
   function shortcut(key,direction=1){
    if(!active||!canEdit())return false;
-   if(key==='t'){closePicker();activate(root.CrateDisplayModes.next(doc.active,direction,[R.EMPTY,...doc.regions.map(r=>r.id)]));return true;}
+   if(key==='n'||key==='m'){if(key==='m')direction=-1;closePicker();activate(root.CrateDisplayModes.next(doc.active,direction,[R.EMPTY,...doc.regions.map(r=>r.id)]));return true;}
    const next=key==='y'?root.CrateDisplayModes.next(tool(),direction,[...$('regionTool').options].filter(o=>!o.disabled&&!o.hidden).map(o=>o.value)):{q:'brush-ellipse',w:'box-screen',e:'box-game',r:'fill'}[key];
    if(!next)return false;up();$('regionTool').value=next;controls(true);return true;
   }
@@ -1614,7 +1684,7 @@
   $('regionOperation').onchange=()=>{interactionHint();schedule();};
   for(const id of ['regionWidth','regionHeight'])$(id).onchange=()=>{$(id).value=id==='regionWidth'?width():height();schedule();};
   function cleanOtherMaps(plans){
-   const sha=state().data?.metadata.sourceSha256;
+   const sha=state().editMapSha||state().data?.metadata.sourceSha256;
    if(!sha||storageKey!=='crate-atlas.regions.v1.'+sha)return;
    const pattern=plans?/^crate-simulation-v1:([a-f0-9]{64}):[^:]+$/i:/^crate-atlas\.regions\.v1\.([a-f0-9]{64})$/i;
    const records=new Map(),note=$('regionActionStatus');
@@ -1645,10 +1715,10 @@
   $('regionCleanPlans').onclick=()=>cleanOtherMaps(true);
   function capturePartition(){
    commitColor();
-   return R.toJSON(doc);
+   return wholePartition();
   }
   function preparePartition(selection){
-   const restored=R.fromJSON(selection,eligible);
+   const restored=R.fromJSON(selection,validPartitionCells());
    restored.autoHandled=true;
    return ()=>{
     checkpoint(_t('恢复区域备份'));adoptDocument(restored);thumbnails.reset();storageBlocked=false;dirty();
@@ -1657,25 +1727,28 @@
   }
   $('objects').addEventListener('change',()=>{if(summaryVisible)refresh();});
   $('players').addEventListener('change',()=>{if(summaryVisible)refresh();});
-  window.addEventListener('pagehide',()=>{cancel();if(saveTimer||opacityEditing||pendingColor)persist();});
+  function flushRegionEdits(){cancel();if(saveTimer||opacityEditing||pendingColor)persist();}
+  window.addEventListener('pagehide',flushRegionEdits);
+  window.addEventListener('crate:toy-closing',flushRegionEdits);
   window.addEventListener('blur',()=>{cancel();hover=null;modifiers({shiftKey:false,ctrlKey:false});schedule();});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden){cancel();hover=null;modifiers({shiftKey:false,ctrlKey:false});schedule();}});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){flushRegionEdits();hover=null;modifiers({shiftKey:false,ctrlKey:false});schedule();}});
   // Do not silently overwrite an update made in another tab.
   window.addEventListener('storage',e=>{
    if(e.key!==storageKey||!e.newValue)return;
    if(automatic)cancelAuto(true);
    if(stroke||saveTimer||opacityEditing||pendingColor){storageBlocked=true;clearTimeout(saveTimer);saveTimer=null;status(_t('另一页面修改了此地图划分。已暂停保存，请导出备份后刷新。'),true);return;}
-   try{adoptDocument(R.decode(e.newValue,eligible));hasRegionDraft=true;thumbnails.reset();history=[];future=[];editHistory?.clear('regions');nameEditing=colorEditing=opacityEditing=false;dirty(false);status(_t('已同步另一页面的区域划分'));}catch{status(_t('另一页面的区域记录无法读取'),true);}
+   try{adoptDocument(R.decode(e.newValue,validPartitionCells()));hasRegionDraft=true;thumbnails.reset();history=[];future=[];editHistory?.clear('regions');nameEditing=colorEditing=opacityEditing=false;dirty(false);status(_t('已同步另一页面的区域划分'));}catch{status(_t('另一页面的区域记录无法读取'),true);}
   });
-  document.addEventListener('keydown',e=>{
-   if(active&&['Shift','Alt','Control'].includes(e.key)&&!document.querySelector('dialog[open]')&&(hover||stroke||!e.target?.closest('input,textarea,select,[contenteditable]')))modifiers(e);
-   if(!active||e.target?.closest('input,textarea,select,[contenteditable]')||document.querySelector('dialog[open]'))return;
+  $('map').addEventListener('blur',()=>modifiers({shiftKey:false,ctrlKey:false}));
+  $('map').addEventListener('keydown',e=>{
+   if(!active||document.querySelector('dialog[open]'))return;
+   if(['Shift','Alt','Control'].includes(e.key))modifiers(e);
    if(e.key==='Escape'){if(stroke){e.preventDefault();cancel();}else if(tool()==='picker'){e.preventDefault();$('regionTool').value=lastTool;controls();}}
    if(!editHistory&&(e.ctrlKey||e.metaKey)){const k=e.key.toLowerCase();if(k==='z'||k==='y'){e.preventDefault();$(k==='y'||e.shiftKey?'editRedo':'editUndo').click();}}
   });
-  document.addEventListener('keyup',e=>{if(['Shift','Alt','Control'].includes(e.key))modifiers(e);});
+  $('map').addEventListener('keyup',e=>{if(['Shift','Alt','Control'].includes(e.key))modifiers(e);});
   controls();
-  return {capturePartition,preparePartition,*warmup(target){if(mapOverlayCache?.warmup)yield* mapOverlayCache.warmup(target);},load,beforeLoad:({preserveAuto=false}={})=>{commitColor();thumbnails.cancel();if(!preserveAuto||!autoPreparing)cancelAuto(true);cancel();refreshQueue?.reset();if(saveTimer||opacityEditing)persist();},render,preview,labels,snapshotLayer,minimap,overlayChanged,playerStyles:(always=false)=>always||overlayVisible()?playerMarks:null,hoverInfo,refreshPointer,down,move,up,cancel,sampleRegion,selectSample,finishPicking,get picking(){return active&&tool()==='picker';},autoPartition:runAuto,membership,updateBuffs,renderPlacement,priceRankingActive,refreshPriceRanking,flush:flushRefresh,get refreshStatus(){return {...refreshQueue?.status,...refreshWork,localRefreshes,lastLocalCells,thumbnails:thumbnails.status,pending:!!refreshQueue?.status.pending};},
+  return {capturePartition,preparePartition,*warmup(target){if(mapOverlayCache?.warmup)yield* mapOverlayCache.warmup(target);},load,beforeLoad:({preserveAuto=false}={})=>{commitColor();thumbnails.cancel();if(!preserveAuto||!autoPreparing)cancelAuto(true);cancel();refreshQueue?.reset();if(saveTimer||opacityEditing)persist();},render,preview,labels,snapshotLayer,minimap,overlayChanged,advanceOverlayFade,get overlayAlpha(){return overlayAlpha();},playerStyles:(always=false)=>always||overlayVisible()?playerMarks:null,hoverInfo,refreshPointer,down,move,up,cancel,sampleRegion,selectSample,finishPicking,get picking(){return active&&tool()==='picker';},autoPartition:runAuto,membership,updateBuffs,renderPlacement,priceRankingActive,refreshPriceRanking,flush:flushRefresh,get refreshStatus(){return {...refreshQueue?.status,...refreshWork,localRefreshes,lastLocalCells,thumbnails:thumbnails.status,pending:!!refreshQueue?.status.pending};},
    captureAside,viewCellSelected,
    get targetRegions(){return doc.regions;},
    get formationRegion(){return isEmpty()?null:current();},

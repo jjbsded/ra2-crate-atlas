@@ -4,6 +4,7 @@
  function create({schedule,makeCanvas=()=>document.createElement('canvas'),maxPixels=8000000,margin=192,tileSize=512}={}){
   let cache=null,pending=null,current='';
   const metrics={builds:0,fastFrames:0,fallbackFrames:0,paintedParts:0,reusedParts:0,maxPartMs:0};
+  globalThis.CrateCacheDebug?.watch('raster.labels',metrics,()=>(globalThis.CrateCacheDebug.images([cache?.image])));
   const refiner=root.CrateRasterRefinement?.create({makeCanvas,schedule});
   const rect=(image,view)=>({x:view.x+image.worldX*view.scale,y:view.y+image.worldY*view.scale,w:image.width/image.ratio,h:image.height/image.ratio});
   const covers=(r,a)=>r.x<=a.x&&r.y<=a.y&&r.x+r.w>=a.x+a.w&&r.y+r.h>=a.y+a.h;

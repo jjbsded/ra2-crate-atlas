@@ -12,7 +12,7 @@ class Session:
     def close(self):self.closed=True
     def status(self,_):return self.layout_version
 
-with patch.object(L,'prepared_session',lambda path,revision:(Session(path,revision),{})),patch.object(L,'result_path',lambda v:v):
+with patch.object(L,'prepared_session',lambda path,revision,lease:(Session(path,revision),{})),patch.object(L,'result_path',lambda v:v):
     a=L.open_session({'result':'map'})['session'];L._sessions[a].layout_version=1
     b=L.open_session({'result':'map'})['session'];old=L._sessions[b]
     c=L.open_session({'result':'map'})['session']
@@ -40,7 +40,7 @@ with patch.object(L,'prepared_session',lambda path,revision:(Session(path,revisi
     except ValueError:pass
     else:raise AssertionError('A cancelled pending open must never claim a slot')
     entered,finish=Event(),Event();opened=[];failure=[]
-    def prepare(path,revision):
+    def prepare(path,revision,lease):
         value=Session(path,revision);opened.append(value);entered.set();finish.wait(5);return value,{}
     def opening():
         try:L.open_session({'result':'map','lease':'in-flight-opening-1234'})

@@ -31,7 +31,7 @@ async function track(page,start){
     for(const objects of [false,true]){const data=await page.evaluate(objects=>{const s=CrateMapViewer.state,im=objects?s.objectImage:s.image,c=document.createElement('canvas');c.width=im.width;c.height=im.height;im.draw(c.getContext('2d'),0,0);return c.toDataURL('image/png').split(',')[1];},objects);fs.writeFileSync(path.join(out,`${layout}-${objects?'objects':'ground'}.png`),Buffer.from(data,'base64'));}
    }
    await page.evaluate(url=>CrateMapViewer.loadResult(url),result('ore'));await ready(page);
-   const download=page.waitForEvent('download');await page.locator('#mapImageExport').click();await(await download).saveAs(path.join(out,'full-map.jpg'));
+   const download=page.waitForEvent('download');await page.locator('#mapImageExport').click();await(await download).saveAs(path.join(out,'full-map.webp'));
   }
   const before=await page.evaluate(()=>{CrateMapViewer.focus(CrateMapViewer.state.cells.find(c=>c.bridge?.kind==='high'));return [CrateMapViewer.state.selected.x,CrateMapViewer.state.selected.y];});
   let r=await points(page);await track(page,true);

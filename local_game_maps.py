@@ -3,7 +3,9 @@
 Only server-selected game roots are accepted by the HTTP adapter. Catalog IDs
 bind names to verified bytes; neither endpoint accepts an arbitrary file path.
 """
-from collections import OrderedDict
+from cache_diagnostics import EntryLRU
+from collections import ChainMap, OrderedDict
+from functools import lru_cache
 from pathlib import Path
 import hashlib
 import json
@@ -11,12 +13,15 @@ import os
 import re
 import threading
 
+from official_maps import catalog as official_catalog, simplified
 from realmap_format import ini
+from shipyard_rules import integer
 from realmap_mod import discover, lookup_scope, BASE_ARCHIVES, selection_for, primary_root
 from ra2mod import Resources, Slice, mix_id, relative_name, parse_csf, local_path
+import campaign_menu
 
 LIMIT = 16*1024*1024
-_catalogs = OrderedDict()
+_catalogs = EntryLRU('service.catalogs', 4)
 _lock = threading.RLock()
 _build_lock = threading.Lock()
 _MAP = re.compile(r'\.(?:map|yrm|mpr)\Z', re.I)
@@ -26,6 +31,32 @@ _ART = re.compile(r'^(?:iso|cache|conq|gener|side|cameo|load|ecache|neutral|ntrl
 
 def _sha(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def _official_campaign_slots():
+    # The verified stock-map manifest is shared with the campaign artwork builder.
+    manifest = Path(__file__).parent/'assets'/'campaign-material-sources.json'
+    records = json.loads(manifest.read_bytes())
+    slots = {}
+    for record in records:
+        name = record['file'].casefold()
+        match = re.fullmatch(r'(all|sov|trn)(\d+)[a-z]*\.map', name)
+        if not match:  # Other material sources need not belong to a numbered campaign.
+            continue
+        faction, index = match.groups()
+        slot = dict(version=record['version'], side='soviet' if faction=='sov' else 'allied',
+                    number=int(index), training=faction=='trn')
+        slots[(name,record['sha256'])] = slot
+    return slots
+
+
+def _entry_order(entry):
+    slot = entry.get('campaignSlot', {})
+    return (bool(entry.get('shadowedBy')), {'campaign':0,'multiplayer':1,'other':2}.get(entry['kind'],2),
+            'order' not in slot, slot.get('order', 0),
+            slot.get('version',''), slot.get('side',''), slot.get('training',False), slot.get('number',0),
+            entry['name'].casefold(), entry['source'].casefold())
 
 
 def _names(raw):
@@ -46,6 +77,100 @@ def _names(raw):
     return result
 
 
+def _title(value, labels, filename):
+    """Resolve a CSF key or a literal title. Discard editor and debug placeholders."""
+    value = (value or '').strip()
+    if value.casefold().startswith('nostr:'):
+        text = value[6:]
+    elif value.casefold() in labels:
+        text = labels[value.casefold()]
+    elif re.match(r'^[\w.-]+:\S', value, re.ASCII):
+        return ''
+    else:
+        text = value
+    text = ' '.join(text.split())
+    if text.strip('() ').casefold() in {'', 'no name', 'noname', 'unnamed', '<none>',
+                                         Path(filename).name.casefold()}:
+        return ''
+    return text
+
+
+@lru_cache(maxsize=12)
+def _csf_strings(path, offset, size, mtime):
+    # Retain only usable text and language, not the full parsed CSF.
+    table = parse_csf(Slice(path, offset, size, str(path)).read())
+    return table['language'], {key: row['strings'][0]['text'] for key, rows in table['labels'].items()
+                               for row in rows if row['strings']}
+
+
+def game_strings(reader, version, extra_tables):
+    def read(name):
+        try:
+            copies = reader.candidates(name)
+            if copies and copies[0][0].size <= LIMIT:
+                src = copies[0][0]
+                return _csf_strings(src.path,src.offset,src.size,src.path.stat().st_mtime_ns)
+        except (ValueError,OSError):
+            pass
+        return None, {}
+
+    suffixes = ('md', '') if version == 'yr' else ('', 'md')
+    tables = {suffix: read('ra2'+suffix+'.csf') for suffix in suffixes}
+    base = {suffix: labels for suffix, (_, labels) in tables.items()}
+    language = tables[suffixes[0]][0]
+    overrides = {}
+    if extra_tables:
+        for i in range(100):
+            lang, labels = read(f'stringtable{i:02}.csf')
+            if language is None or lang in (language, 0xffffffff):
+                overrides.update(labels)
+    return ChainMap(overrides,*base.values()), base
+
+
+def _catalog_titles(root, found, *, stock_only=False):
+    cfg = found['config']
+    if stock_only:
+        # An overridden original may share its UIName key with an entirely different MOD mission.
+        names = {'ra2.mix','ra2md.mix','local.mix','localmd.mix','language.mix','langmd.mix'}
+        mounts = [m for m in cfg['search_order'] if all(part.lower() in names for part in m.split('::'))]
+        reader = Resources(root, mounts, archive_only=True, allow_nonstandard_mix=True)
+    else:
+        reader = Resources(root, cfg['search_order'], allow_nonstandard_mix=True, base_root=found.get('baseRoot'),
+                           base_mounts=cfg.get('base_search_order', ()), base_mode=found.get('baseMode') or 'parent')
+
+    labels, base_labels = game_strings(reader,found['engineVersion'],not stock_only and cfg.get('ares_stringtables'))
+    suffixes = list(base_labels)
+    titles = {}
+    for suffix in suffixes:
+        # RA2 and YR can define different strings for the same key.
+        local_labels = labels if suffix == suffixes[0] else ChainMap(base_labels[suffix], labels)
+        try:
+            files = reader.candidates('mission'+suffix+'.ini')
+            sections = ini(files[0][0].read()) if files and files[0][0].size<=LIMIT else {}
+        except (ValueError,OSError):
+            sections = {}
+        for section, fields in sections.items():
+            if not (_MAP.search(section) or section.lower().endswith('.ini')):
+                continue
+            try:
+                filename = relative_name(section).casefold()
+            except ValueError:
+                continue
+            name = _title(fields.get('UINAME'), local_labels, filename)
+            loading = _title(fields.get('LSLOADMESSAGE'), local_labels, filename)
+            titles.setdefault(filename, name or loading)
+    return titles, labels
+
+
+def player_range(basic, starts):
+    limit = integer(basic.get('MAXPLAYER'))
+    maximum = starts
+    if limit in range(1, 9):
+        maximum = min(limit, starts) if starts else limit
+    minimum = integer(basic.get('MINPLAYER'))
+    return [minimum if minimum in range(1, maximum+1) else maximum, maximum]
+
+
 def _metadata(raw, filename):
     if b'\0' in raw or not re.search(rb'\[Map\]',raw,re.I) or not re.search(rb'\[IsoMapPack5\]',raw,re.I):
         return None
@@ -55,18 +180,34 @@ def _metadata(raw, filename):
         if len(bounds)!=4 or not all(v>0 for v in bounds[2:]):return None
     except (ValueError,KeyError):
         return None
-    starts=[k for k in m.get('WAYPOINTS',{}) if k.isdigit() and int(k)<8]
+    waypoints=m.get('WAYPOINTS',{})
+    starts=sum((integer(waypoints.get(str(slot))) or 0)>0 for slot in range(8))
     multi=basic.get('MULTIPLAYERONLY','').lower()
-    return dict(name=basic.get('NAME') or Path(filename).stem,size=bounds[2:],
-        theater=info.get('THEATER','').upper(),players=len(starts),
+    return dict(name=basic.get('NAME',''),uiName=basic.get('UINAME'),size=bounds[2:],
+        theater=info.get('THEATER','').upper(),players=starts,playerRange=player_range(basic,starts),
         kind='multiplayer' if multi in ('yes','true','1') else 'campaign' if multi in ('no','false','0') else 'other')
 
 
-def _build_layer(root,found,base_layer=False):
+def _multiplayer_entries(table, origin, *, launcher=False):
+    for key in table.get('MULTIMAPS',{}).values():
+        try: filename=relative_name(key if _MAP.search(key) else key+'.map')
+        except ValueError: continue
+        cfg=table.get(key.upper(),{})
+        entry=dict(kind='multiplayer',description=cfg.get('DESCRIPTION'),
+                   modes=cfg.get('GAMEMODES') or cfg.get('GAMEMODE',''),registry=origin)
+        if launcher: entry['cncnetCrates'] = campaign_menu.cncnet_crates(table, cfg)
+        maximum=integer(cfg.get('MAXPLAYERS'))
+        if maximum in range(1,9):
+            minimum=integer(cfg.get('MINPLAYERS'))
+            entry['playerRange']=[minimum if minimum in range(1,maximum+1) else maximum,maximum]
+        yield filename,entry
+
+
+def _build_layer(root,found,titles,labels,base_layer=False,overridden_paths=(),launcher_paths=()):
     restricted=base_layer and found.get('baseMode')!='directory'
     reader=Resources(root,[],allow_nonstandard_mix=True,archive_only=restricted,
         base_root=found.get('baseRoot'),base_mounts=found['config'].get('base_search_order',()),base_mode=found.get('baseMode') or 'parent')
-    warnings=[];mounts=[];seen=set();hints=set();registries=[]
+    warnings=[];mounts=[];seen=set();hints=set(titles).union(launcher_paths);registries=[]
     def warning(message):
         if len(warnings)<80 and message not in warnings:warnings.append(message)
     def mount(name,depth=0):
@@ -136,14 +277,6 @@ def _build_layer(root,found,base_layer=False):
                 member=mix.member(candidate)
                 if member and member.size<=4*1024*1024:registries.append((name+'::'+candidate,ini(member.read(0,member.size))))
             except (ValueError,OSError) as error:warning('地图登记未读取 '+candidate+'：'+str(error))
-    labels={}
-    for csf in ('ra2md.csf','ra2.csf'):
-        try:
-            value=reader.get(csf,required=False)
-            if value:
-                for key,entries in parse_csf(value[0])['labels'].items():
-                    if entries and entries[0]['strings']:labels.setdefault(key,entries[0]['strings'][0]['text'])
-        except (ValueError,OSError):pass
     registrations={}
     for origin,m in registries:
         for section,cfg in m.items():
@@ -152,30 +285,59 @@ def _build_layer(root,found,base_layer=False):
                 try:filename=relative_name(filename.replace('\\','/'));hints.add(filename)
                 except ValueError:continue
                 registrations.setdefault(filename.casefold(),dict(kind='campaign',description=cfg.get('DESCRIPTION'),registry=origin))
-        for key in m.get('MULTIMAPS',{}).values():
-            filename=key if _MAP.search(key) else key+'.map'
-            try:filename=relative_name(filename);hints.add(filename)
-            except ValueError:continue
-            cfg=m.get(key.upper(),{})
-            registrations.setdefault(filename.casefold(),dict(kind='multiplayer',description=cfg.get('DESCRIPTION'),modes=cfg.get('GAMEMODE',''),registry=origin))
+        for filename,registration in _multiplayer_entries(m,origin):
+            hints.add(filename)
+            registrations.setdefault(filename.casefold(),registration)
+    launcher_maps={}
+    if not base_layer:
+        try:
+            origin,table=campaign_menu.multiplayer_registry(root)
+            launcher_maps={path.casefold():entry for path,entry in _multiplayer_entries(table,origin,launcher=True)}
+        except (ValueError,OSError) as error:
+            warning('启动器多人地图表未读取：'+str(error))
     # A registered mission can use .ini rather than a map suffix.
     loose_set=set(loose)
     for filename in hints:
-        if base_layer and ('/' in filename or not _MAP.search(filename)):continue
+        if restricted and ('/' in filename or not _MAP.search(filename)):continue
         try:
             p=local_path(root,filename)
             if p and p not in loose_set and p.stat().st_size<=LIMIT:
                 loose.append(p);loose_set.add(p)
         except (OSError,ValueError):pass
     entries=[];locators={};effective={}
+    stock_titles = None
     def add(raw,filename,source,locator):
+        nonlocal stock_titles
         meta=_metadata(raw,filename)
         if not meta:return
         key=filename.casefold();registration=registrations.get(key) or registrations.get(Path(key).name,{})
+        launcher_map=launcher_maps.get(key) if locator['storage']=='file' else None
+        if launcher_map:registration=launcher_map
+        ui_name=meta.pop('uiName')
         description=registration.get('description')
-        if description:meta['name']=labels.get(description.lower(),description if ':' not in description else meta['name'])
         if registration:meta.update({k:v for k,v in registration.items() if k!='description'})
-        checksum=_sha(raw);identity=_sha((str(root)+'\0'+source+'\0'+checksum).encode())[:32]
+        mission=titles.get(key, titles.get(Path(key).name))
+        if mission is not None and meta['kind']=='other':
+            meta['kind']='campaign'
+        checksum=_sha(raw)
+        if meta['kind']=='campaign':
+            slot=_official_campaign_slots().get((Path(key).name,checksum))
+            if slot:
+                meta['campaignSlot']=slot
+                if key in effective or key in overridden_paths:
+                    if stock_titles is None:
+                        stock_titles,_=_catalog_titles(root,found,stock_only=True)
+                    mission=stock_titles.get(Path(key).name) or mission
+            alternatives=[_title(value,labels,filename) for value in (ui_name,description,meta['name'])]
+            name=mission or next((s for s in alternatives if s),Path(filename).name)
+            meta['name']=name
+            aliases=list(dict.fromkeys(s for s in [simplified(name),*alternatives] if s and s!=name))
+            if aliases:meta['aliases']=aliases
+        else:
+            if description and (not launcher_map or not _title(meta['name'],labels,filename)):
+                meta['name']=labels.get(description.lower(),description if ':' not in description else meta['name'])
+            meta['name']=meta['name'] or Path(filename).stem
+        identity=_sha((str(root)+'\0'+source+'\0'+checksum).encode())[:32]
         entry=dict(id=identity,file=Path(filename).name,path=filename,source=source,storage=locator['storage'],sha256=checksum,**meta)
         if key in effective:
             winner=effective[key]
@@ -194,8 +356,10 @@ def _build_layer(root,found,base_layer=False):
     for mount_name,mix,names in mounts:
         candidates={}
         for n in sorted(hints|set(n for n in names if _MAP.search(n)),key=lambda n:(n.casefold(),n)):
-            previous=candidates.get(mix_id(n))
-            candidates[mix_id(n)]=n if previous is None or previous.casefold()==n.casefold() else ''
+            try: member_id=mix_id(n)
+            except UnicodeEncodeError: continue  # Loose launcher paths can contain non-ASCII names.
+            previous=candidates.get(member_id)
+            candidates[member_id]=n if previous is None or previous.casefold()==n.casefold() else ''
         # Unnamed members are inspected by a small text prefix, never read as
         # executables. This also makes nameless custom/campaign packs usable.
         for entry_id,locations in mix.entries.items():
@@ -215,7 +379,7 @@ def _build_layer(root,found,base_layer=False):
                 raw=member.read(0,size)
                 add(raw,filename,mount_name+'::'+filename,dict(storage='mix',mount=mount_name,entryID=entry_id,stamp=(mix.source.path.stat().st_size,mix.source.path.stat().st_mtime_ns)))
             except (OSError,ValueError) as error:warning('地图成员未读取 '+mount_name+'::'+filename+'：'+str(error))
-    entries.sort(key=lambda e:(bool(e.get('shadowedBy')),{'campaign':0,'multiplayer':1,'other':2}.get(e['kind'],2),e['name'].casefold(),e['source'].casefold()))
+    entries.sort(key=_entry_order)
     token=_sha((str(root)+'\0'+'\0'.join(e['id'] for e in entries)).encode())
     public=dict(root=str(root),catalog=token,engineVersion=found['engineVersion'],maps=entries,warnings=warnings)
     return public,locators
@@ -224,14 +388,23 @@ def _build_layer(root,found,base_layer=False):
 def _build(selection):
     found=discover(selection)
     root=Path(found['config']['root'])
-    primary,locators=_build_layer(root,found)
+    titles,labels=_catalog_titles(root,found)
+    launcher_warning = ''
+    try:
+        menu = campaign_menu.read(root, labels)
+    except (ValueError, OSError) as error:
+        menu = {}
+        launcher_warning = f'启动器战役表未读取：{error}'
+    primary,locators=_build_layer(root,found,titles,labels,launcher_paths=menu)
+    if launcher_warning: primary['warnings'].append(launcher_warning)
+    primary['selection']=found['selection']
     if not found.get('baseRoot'):
-        return dict(primary,selection=found['selection']),locators
+        return _launcher_catalog(primary,locators,menu,labels)
     base_root=Path(found['baseRoot'])
     base_found=dict(engineVersion=found['engineVersion'],baseMode=found.get('baseMode'),config={'search_order':found['config']['base_search_order']})
-    shared,base_locators=_build_layer(base_root,base_found,True)
     entries=list(primary['maps']);effective={}
     for entry in entries:effective.setdefault(entry['path'].casefold(),entry)
+    shared,base_locators=_build_layer(base_root,base_found,titles,labels,True,effective,menu)
     for entry in shared['maps']:
         original=entry['source'];entry={**entry,'source':'@base/'+original}
         if entry.get('registry'):entry['registry']='@base/'+entry['registry']
@@ -247,10 +420,38 @@ def _build(selection):
         entry['id']=_sha((str(root)+'\0'+entry['source']+'\0'+entry['sha256']).encode())[:32]
         locators[entry['id']]={**base_locators[previous_id],'resourceRoot':str(base_root)}
         entries.append(entry)
-    entries.sort(key=lambda e:(bool(e.get('shadowedBy')),{'campaign':0,'multiplayer':1,'other':2}.get(e['kind'],2),e['name'].casefold(),e['source'].casefold()))
+    entries.sort(key=_entry_order)
     token=_sha((found['fingerprint']+'\0'+'\0'.join(e['id'] for e in entries)).encode())
-    return dict(primary,baseRoot=str(base_root),baseMode=found.get('baseMode'),selection=found['selection'],catalog=token,maps=entries,
-                warnings=primary['warnings']+['共享本体：'+s for s in shared['warnings']]),locators
+    primary.update(baseRoot=str(base_root),baseMode=found.get('baseMode'),catalog=token,maps=entries,
+                   warnings=primary['warnings']+['共享本体：'+s for s in shared['warnings']])
+    return _launcher_catalog(primary,locators,menu,labels)
+
+
+def _launcher_catalog(public,locators,menu,labels):
+    if not menu:
+        return public,locators
+    rows=[]
+    missing=set(menu)
+    for entry in public['maps']:
+        path=entry['path'].casefold()
+        missions=menu.get(path)
+        if not missions or entry.get('shadowedBy'):
+            rows.append(entry)
+            continue
+        missing.discard(path)
+        for mission in missions:
+            name=_title(mission['title'],labels,path) or entry['name']
+            aliases=dict.fromkeys([entry['name'],*entry.get('aliases',()),mission['description'],simplified(name)])
+            identity=_sha(json.dumps([entry['id'],mission],sort_keys=True).encode())[:32]
+            rows.append(dict(entry,id=identity,kind='campaign',registry=mission['registry'],name=name,
+                             aliases=[a for a in aliases if a and a!=name],campaignSlot=mission['slot']))
+            locators[identity]=locators[entry['id']]
+        del locators[entry['id']]
+    rows.sort(key=_entry_order)
+    public.update(maps=rows,catalog=_sha((public['catalog']+'\0'+'\0'.join(e['id'] for e in rows)).encode()))
+    if missing:
+        public['warnings'].append('启动器登记的战役地图未找到：'+'、'.join(sorted(missing)))
+    return public,locators
 
 
 def catalog(root,*,refresh=False):
@@ -262,6 +463,17 @@ def catalog(root,*,refresh=False):
             if not refresh and key in _catalogs:
                 _catalogs.move_to_end(key);return _catalogs[key][0]
         with lookup_scope():value=_build(selection)
+        public, _ = value
+        try:
+            # sources includes every original file folded into a menu entry.
+            stock_hashes = {source['sha256'] for entry in official_catalog()['maps']
+                            for source in (entry.get('sources') or entry['variants'].values())}
+        except ValueError as error:
+            public['warnings'].append('无法筛除官方多人地图：'+str(error))
+        else:
+            for entry in public['maps']:
+                if entry['kind'] != 'campaign' and entry['sha256'] in stock_hashes:
+                    entry['officialMultiplayer'] = True
         with _lock:
             _catalogs[key]=value;_catalogs.move_to_end(key)
             while len(_catalogs)>4:_catalogs.popitem(last=False)
@@ -295,4 +507,8 @@ def select(root,identity,token):
         if size>LIMIT:raise ValueError('地图超过 16 MB')
         raw=mix.source.read(mix.body+offset,size)
     if _sha(raw)!=entry['sha256']:raise ValueError('地图内容已变化，请刷新列表')
-    return raw,entry['file'],dict(label=entry['name'],local=True,path=entry['source'],sha256=entry['sha256'])
+    selection_info=dict(label=entry['name'],local=True,path=entry['source'],sha256=entry['sha256'],
+                        kind=entry['kind'],players=entry.get('playerRange',entry['players']))
+    if 'campaignSlot' in entry:selection_info['campaignSlot']=entry['campaignSlot']
+    if 'cncnetCrates' in entry:selection_info['cncnetCrates']=entry['cncnetCrates']
+    return raw,entry['file'],selection_info

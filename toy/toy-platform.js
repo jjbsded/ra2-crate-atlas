@@ -5,6 +5,7 @@
   const t=s=>root.CrateI18n?.t(s)||s;
   let catalogPromise=null,worker=null,sequence=0,workerUnavailable=false;
   const pending=new Map(),reports=new Map();
+  globalThis.CrateCacheDebug?.track('toy.catalog',reports,undefined);
   function address(path){
    const url=new URL(path,base);
    if(url.origin!==base.origin||!url.pathname.startsWith(base.pathname))throw Error(t('此链接不属于当前静态地图包。'));
@@ -38,6 +39,7 @@
     try{
      const version=root.CrateWebConfig?.workerVersion;
      worker=new Worker(address('data-worker.js'+(version?'?v='+encodeURIComponent(version):'')));
+     globalThis.CrateCacheDebug?.attach(worker);
      worker.onmessage=({data})=>{
       const request=pending.get(data.id);if(!request)return;
       pending.delete(data.id);request.cleanup();
@@ -86,10 +88,11 @@
    return variant.reports[minerals?'ore':'clear'];
   }
   async function initial(search){
-   const data=await catalog(),requested=new URLSearchParams(search).get('result');
-   if(requested){if(reports.has(address(requested)))return requested;throw Error(t('此结果不在当前预计算列表中，请重新选择地图。'));}
-   const entry=data.maps.find(e=>e.id===data.default)||data.maps[0];
-   return official(entry.id,entry.variants.yr?'yr':'ra2');
+   const requested=new URLSearchParams(search).get('result');
+   if(!requested)return null;
+   await catalog();
+   if(reports.has(address(requested)))return requested;
+   throw Error(t('此结果不在当前预计算列表中，请重新选择地图。'));
   }
   async function minerals(source,enabled,onProgress){
    await catalog();const current=reports.get(address(source));

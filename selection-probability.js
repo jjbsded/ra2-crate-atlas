@@ -8,6 +8,7 @@
  const defaults=Object.freeze({outerEnabled:true,outerWidth:4,outerColor:'#174bba',outerDashed:true,innerEnabled:true,innerWidth:2,innerColor:'#76cfff',innerDashed:true});
  const badgeDefaults=Object.freeze({badgeOpacity:.85,badgeNearOpacity:0,badgeFadeEnabled:true,badgeFadeRadius:25,badgeGap:20,badgeAvoidance:0});
  const widths=new Map(),setting=(settings,key)=>Number.isFinite(settings?.[key])?settings[key]:badgeDefaults[key];
+ globalThis.CrateCacheDebug?.track('raster.badges',widths,512);
  function badgeOpacity(box,pointer,settings=badgeDefaults){const base=setting(settings,'badgeOpacity'),radius=setting(settings,'badgeFadeRadius');let value=base;
   if(pointer&&Number.isFinite(pointer.x)&&Number.isFinite(pointer.y)&&settings.badgeFadeEnabled!==false&&radius>0){const distance=Math.hypot(Math.max(box.x-pointer.x,0,pointer.x-box.x-box.w),Math.max(box.y-pointer.y,0,pointer.y-box.y-box.h))*(pointer.screenScale||1),t=Math.min(1,distance/radius),smooth=t*t*(3-2*t);value=setting(settings,'badgeNearOpacity')+(base-setting(settings,'badgeNearOpacity'))*smooth;}
   return Math.max(0,Math.min(1,value));
@@ -24,6 +25,7 @@
  function active(state,options){return options.transfers!==false&&state.selected&&state.outgoing?.key===state.selected.y*512+state.selected.x&&(options.heatmap||options.values)?state.outgoing:null;}
  function targets(state,options){const outgoing=active(state,options);return outgoing?new Map(outgoing.destinations.map(v=>[v.key,v])):null;}
  function originNote(outgoing){
+  if(outgoing?.ghostHere)return '失败不重抽';
   if(outgoing?.retryHere)return '重抽';
   return outgoing?.destinations.some(entry=>entry.key!==outgoing.key)?'转移':null;
  }
@@ -62,7 +64,7 @@
    if(options.collectLabelBoxes!==false&&(outline||!onSelected)){
     function measure(str){
      const key=font+'|'+str;
-     if(!widths.has(key)){if(widths.size>=512)widths.clear();ctx.save();ctx.font=font;widths.set(key,ctx.measureText(str).width);ctx.restore();}
+     if(!widths.has(key)){if(widths.size>=512){globalThis.CrateCacheDebug?.evict('raster.badges',null,widths.size);widths.clear();}ctx.save();ctx.font=font;widths.set(key,ctx.measureText(str).width);ctx.restore();}
      return widths.get(key);
     }
     const width=Math.max(measure(text),second?measure(second):0),pad=strokeWidth/2+2;
@@ -70,12 +72,12 @@
    }
    return {x,y:yy,text,second,size,font,stroke:strokeWidth,color:P.labelColor(value,options.palette,display.maxMultiplier,options.colorText!==false,options.paletteColors)};
   }
-  const self=outgoing&&!outgoing.retryHere?outgoing.destinations.find(entry=>entry.key===key):null;
+  const self=outgoing&&!outgoing.retryHere&&!outgoing.ghostHere?outgoing.destinations.find(entry=>entry.key===key):null;
   const selectedLabel=prepare(selected,self?.transferProbability,originNote(outgoing),false);
   if(outgoing&&(options.heatmap||options.values))for(const entry of outgoing.destinations){
    if(entry.key===key)continue;
    const c=state.lookup.get(entry.cell.x+','+entry.cell.y)||entry.cell;
-   paintLabel(ctx,prepare(c,entry.transferProbability,c.status==='crate'?null:'重抽',true));
+   paintLabel(ctx,prepare(c,entry.transferProbability,c.status==='ghost'?'失败不重抽':c.status==='crate'?null:'重抽',true));
   }
   if(onSelected)onSelected(selectedLabel);else paintLabel(ctx,selectedLabel);
   return boxes;

@@ -3,8 +3,7 @@
  'use strict';
  const integer=v=>{const s=String(v??'').trim();return s.startsWith('$')?parseInt(s.slice(1),16)||0:/h$/i.test(s)?parseInt(s.slice(0,-1),16)||0:parseInt(s.match(/^[+-]?\d+/)?.[0]||'0',10);};
  function inspect(map,rules){
-  const reasons=[],declared=map.MULTIPLAYERDIALOGSETTINGS?.CRATES;
-  if(declared!==undefined&&!/^(yes|true|1)$/i.test(declared))reasons.push('[MultiplayerDialogSettings] Crates='+declared);
+  const reasons=[];
   const limits=rules.CRATERULES||{};
   if(limits.CRATEMAXIMUM!==undefined&&integer(limits.CRATEMAXIMUM)<=0)reasons.push('[CrateRules] CrateMaximum='+limits.CRATEMAXIMUM);
   const triggerCrates=[],malformedActions=[];
@@ -21,8 +20,9 @@
  }
  function messages(info,t=s=>s){
   const out=[];
-  if(info?.disabled){
-   out.push(t('地图声明禁用或限制自然刷箱：')+info.reasons.join('；')+t('。仍计算落点概率。'));
+  const reasons=info?.reasons?.filter(reason=>!reason.startsWith('[MultiplayerDialogSettings] Crates='));
+  if(info?.disabled&&reasons?.length){
+   out.push(t('地图声明禁用或限制自然刷箱：')+reasons.join('；')+t('。仍计算落点概率。'));
    out.push(t(info.triggerCrates.length?'检测到触发生成箱子的动作；是否执行取决于触发条件。':'未检测到触发生成箱子的动作。'));
    if(info.malformedActions?.length)out.push(t('部分触发动作格式无法完整读取，可能遗漏生成箱子的动作。'));
   }

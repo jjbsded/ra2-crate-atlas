@@ -6,13 +6,14 @@ Only this layer starts native probability search and assembles saved reports.
 import csv
 import json
 from pathlib import Path
+from functools import lru_cache
 import os
 import shutil
 import struct
 import subprocess
 import time
 from runtime_bootstrap import ROOT
-from realmap_exact import calculate, read_search
+from realmap_exact import calculate, calculate_search_file, read_search
 from realmap_bridges import elevated
 from map_storage import write_report
 
@@ -56,7 +57,7 @@ def render_ground(cells, res, theater, tmps, folder, meta, progress):
     return render(cells, res, theater, tmps, folder, meta, progress)
 
 
-def clearance_risks(cells, folder, meta, rules, progress=lambda *args: None):
+def clearance_risks(cells, folder, meta, rules, progress=lambda *args: None, *, current_grid=None):
     """Search a separate, fully cleared layout; never change current probabilities.
 
     Clear supported buildings, ground units/infantry, Terrain and Tiberium.
@@ -69,6 +70,27 @@ def clearance_risks(cells, folder, meta, rules, progress=lambda *args: None):
     crate_names = [crate_rules.get('CRATEIMG', 'CRATE'), crate_rules.get('WATERCRATEIMG', 'WCRATE')]
     approximate = bool(meta.get('approximate'))
     unknown = 0
+
+    @lru_cache(maxsize=2048)
+    def cleared_surface(raw_land, slope, higher, high_bridge, overlay_name, usable):
+        cfg = rules.get(overlay_name, {}) if overlay_name else None
+        land = land_after(raw_land, slope, cfg, higher, meta['cliffBackImpassability'])
+        cost = rules[LANDS[land].upper()]
+        track, floating, foot = (number(cost.get(k, '0')) != 0 for k in ('TRACK', 'FLOAT', 'FOOT'))
+        if high_bridge:
+            track = floating = foot = True
+        candidate = usable and not (cfg and yes(cfg.get('WALL', 'no')))
+        crate_cfg = rules.get(crate_names[int(land == 2)].upper())
+        if not crate_cfg or not yes(crate_cfg.get('CRATE', 'no')) or yes(crate_cfg.get('WALL', 'no')):
+            raise ValueError('Unsupported cleared-cell crate rule')
+        post = land_after(raw_land, slope, crate_cfg, higher, meta['cliffBackImpassability'])
+        post_cost = rules[LANDS[post].upper()]
+        transition = bool(not high_bridge and candidate and overlay_name is None and slope <= 4 and land != 3 and post == 3
+                          and (track or foot) and number(post_cost.get('TRACK', '0')) == 0
+                          and number(post_cost.get('FOOT', '0')) == 0)
+        movement = (int(track) | (int(floating) << 1)) if candidate else 0
+        return land, post, transition, movement | (8 if land == 2 else 0)
+
     for p, c in cells.items():
         if approximate and (not c.get('riskKnown') or c.get('assumedRetry')):
             # Preserve the current search assumptions for an unreadable cell;
@@ -80,23 +102,10 @@ def clearance_risks(cells, folder, meta, rules, progress=lambda *args: None):
             removed = c['removable']
             mineral = any(o['category'] == 'mineral' for o in removed)
             overlay_name = None if mineral else c['overlayName']
-            cfg = rules.get(overlay_name, {}) if overlay_name else None
-            land = land_after(c['rawLand'], c['slope'], cfg, c['higher'], meta['cliffBackImpassability'])
-            cost = rules[LANDS[land].upper()]
-            track, floating, foot = (number(cost.get(k, '0')) != 0 for k in ('TRACK', 'FLOAT', 'FOOT'))
-            if elevated(c):
-                track = floating = foot = True
-            candidate = c['usable'] and not (cfg and yes(cfg.get('WALL', 'no')))
+            land, post, transition, mask = cleared_surface(
+                c['rawLand'], c['slope'], bool(c['higher']), elevated(c), overlay_name, c['usable'])
             key = p[1]*512+p[0]
-            grid[key] = ((int(track) | (int(floating) << 1)) if candidate else 0) | (4 if c['primary'] else 0) | (8 if land == 2 else 0)
-            crate_cfg = rules.get(crate_names[int(land == 2)].upper())
-            if not crate_cfg or not yes(crate_cfg.get('CRATE', 'no')) or yes(crate_cfg.get('WALL', 'no')):
-                raise ValueError('Unsupported cleared-cell crate rule')
-            post = land_after(c['rawLand'], c['slope'], crate_cfg, c['higher'], meta['cliffBackImpassability'])
-            post_cost = rules[LANDS[post].upper()]
-            transition = bool(not elevated(c) and candidate and overlay_name is None and c['slope'] <= 4 and land != 3 and post == 3
-                              and (track or foot) and number(post_cost.get('TRACK', '0')) == 0
-                              and number(post_cost.get('FOOT', '0')) == 0)
+            grid[key] = mask | (4 if c['primary'] else 0)
         except (ValueError, TypeError, KeyError, IndexError):
             if not approximate: raise
             grid[p[1]*512+p[0]] = ((int(c['track']) | (int(c['float']) << 1)) if c['candidate'] else 0) | (4 if c['primary'] else 0) | (8 if c['land'] == 2 else 0)
@@ -112,7 +121,10 @@ def clearance_risks(cells, folder, meta, rules, progress=lambda *args: None):
         (folder/'clearance-grid.bin').write_bytes(grid)
         from incremental_probability import cached
         def full_search():
-            run([TOOLS/'map-search.exe', folder/'clearance-grid.bin', folder/'clearance-search.bin', maximum, min(maximum+1, 32)], 180)
+            if grid == current_grid:
+                shutil.copyfile(folder/'search.bin', folder/'clearance-search.bin')
+            else:
+                run([TOOLS/'map-search.exe', folder/'clearance-grid.bin', folder/'clearance-search.bin', maximum, min(maximum+1, 32)], 180)
             return read_search(folder/'clearance-search.bin', maximum**2)
         incremental = cached(grid, {}, maximum, folder, meta, full_search, progress, kind='clearance')
         if incremental is None:
@@ -157,20 +169,24 @@ def finish_preview(cells, res, theater, tmps, meta, folder, filename, progress, 
     # Preview-only reports have no simulation source. Include just the object
     # records and fields needed by the viewer's health and price overlays.
     objects = [dict(category=o['category'], type=o['type'], x=o['x'], y=o['y'],
-                    fields=[None, None, o['health'], None, None, o['subcell']], onBridge=o['aboveGround'])
+                    fields=[None, None, o['health'], None, None, o['subcell']], rank=o['rank'], onBridge=o['aboveGround'])
                for o in theater.get('mapObjects', [])]
     rules, art = theater['effectiveRules'], {}
     price_rules = {name: {k: v for k, v in rules.get(name, {}).items() if k in fields}
                    for name, fields in (('GENERAL', ('REFUNDPERCENT', 'CONDITIONYELLOW', 'CONDITIONRED')),
-                                        ('AUDIOVISUAL', ('CONDITIONYELLOW', 'CONDITIONRED')))}
+                                        ('AUDIOVISUAL', ('CONDITIONYELLOW', 'CONDITIONRED', 'DRAWINSIGNIA.ADJUSTPOS.INFANTRY',
+                                                         'DRAWINSIGNIA.ADJUSTPOS.UNITS', 'DRAWINSIGNIA.USEPIXELSELECTIONBRACKETDELTA')))}
     for kind in {o['type'] for o in objects} & rules.keys():
         cfg = rules[kind]
         price_rules[kind] = {k: v for k, v in cfg.items() if k in
-                             ('COST', 'SOYLENT', 'UNSELLABLE', 'FIRESTORMWALL', 'IMAGE', 'INVISIBLEINGAME', 'WALL', 'HEIGHT', 'PIXELSELECTIONBRACKETDELTA')}
+                             ('COST', 'SOYLENT', 'UNSELLABLE', 'FIRESTORMWALL', 'IMAGE', 'INVISIBLEINGAME', 'WALL', 'HEIGHT', 'PIXELSELECTIONBRACKETDELTA',
+                              'LIGHTINTENSITY', 'LIGHTREDTINT', 'LIGHTGREENTINT', 'LIGHTBLUETINT')}
         image = cfg.get('IMAGE', kind).upper()
         art[image] = {k: v for k, v in res.art.get(image, {}).items()
                       if k in ('HEIGHT', 'PIXELSELECTIONBRACKETDELTA', 'INVISIBLEINGAME', 'BUILDUP') or k.startswith('FOUNDATION')}
-    rendering['objectAnnotations'] = dict(objects=objects, rules=price_rules, art=art)
+    from realmap_objects import unit_insignia
+    rendering['objectAnnotations'] = dict(objects=objects, rules=price_rules, art=art,
+        insignia=unit_insignia(res, rules, ((o['type'], o['rank']) for o in objects if o['rank'])))
     for missing in rendering.get('missingSprites', []):
         meta['loadIssues'].append(dict(message='地形物／覆盖物贴图未能绘制：'+missing, category='artwork', count=1, cells=[]))
     meta['partialAnalysis'] = bool(reason or meta['loadIssues'])
@@ -260,7 +276,7 @@ def analyze(data, folder, version='yr', filename='map.yrm', progress=lambda *arg
     return finish_analysis(cells, res, theater, tmps, meta, folder, filename, progress, start, use_precomputed=use_precomputed and simulation is None)
 
 
-def compute_analysis(cells, folder, meta, theater, progress):
+def compute_analysis(cells, folder, meta, theater, progress, *, own_cells=False):
     """Compute gameplay results independently of rendering and cache loading."""
     ensure_tools()
     approximate = bool(meta.get('approximate'))
@@ -273,13 +289,16 @@ def compute_analysis(cells, folder, meta, theater, progress):
     (folder / 'search-grid.bin').write_bytes(grid)
     maximum = sum(meta['size'][2:])-1
     from incremental_probability import cached
-    def full_search():
+    def run_search():
         progress(f'穷举 {maximum**2:,} 个初始坐标的原生顺序搜索', 48)
         run([TOOLS / 'map-search.exe', folder / 'search-grid.bin', folder / 'search.bin', maximum, min(maximum+1, 32)], 180)
+    def full_search():
+        run_search()
         return read_search(folder/'search.bin', maximum**2)
     incremental = cached(grid, statuses, maximum, folder, meta, full_search, progress)
     if incremental is None:
-        probability = calculate(full_search(), statuses, maximum**2, progress=progress)
+        run_search()
+        probability = calculate_search_file(folder/'search.bin', statuses, maximum**2, progress)
     else:
         probability, statistics = incremental
         meta.setdefault('incrementalProbability', {})['current'] = statistics
@@ -287,7 +306,7 @@ def compute_analysis(cells, folder, meta, theater, progress):
     markers = []
     shadowed = []
     prepared = theater.get('_layoutPrepared')
-    inputs = dict(cells)
+    inputs = dict(cells) if prepared is not None else None
     previous_inputs, previous_cells = prepared.get('computed', ({}, {})) if prepared else ({}, {})
     zero = dict(probability=0, multiplier=0, oneAttemptProbability=0, terms=[])
     reused = 0
@@ -297,14 +316,16 @@ def compute_analysis(cells, folder, meta, theater, progress):
         if previous_inputs.get(p) is raw and old is not None and all(old.get(k) == v for k,v in value.items()) and all(old.get(k) == raw.get(k) for k in ('riskKnown', 'postLand', 'rockTransition')):
             c = cells[p] = old; reused += 1
         else:
-            c = cells[p] = {**raw, **value}
+            c = raw if own_cells and prepared is None else dict(raw)
+            c.update(value)
+            cells[p] = c
             c['marked'] = bool(c['rockTransition'] and c['terms'])
             if approximate: c['potentialMarked'] = False
         if c['marked']:
             markers.append([p[0], p[1]])
         elif c['rockTransition'] and c['candidate'] and (c['track'] or c['float']):
             shadowed.append([p[0], p[1]])
-    potential, clearance = clearance_risks(cells, folder, meta, theater['effectiveRules'], progress)
+    potential, clearance = clearance_risks(cells, folder, meta, theater['effectiveRules'], progress, current_grid=grid)
     if prepared is not None:
         prepared['computed'] = inputs, dict(cells)
     meta.setdefault('layoutUpdate', {}).update(reusedResultCells=reused)
@@ -354,19 +375,9 @@ class PendingAnalysis:
         self.finish = finish
 
 
-def complete_analysis(cells, res, theater, tmps, meta, folder, progress, start, computed, *, write_result=True):
-    version = meta['version']; approximate = bool(meta.get('approximate'))
+def write_cell_exports(cells, folder, meta, computed):
+    approximate = bool(meta.get('approximate'))
     markers, potential, clearance = computed['markers'], computed['potentialMarkers'], computed['clearance']
-    rendering = render_ground(cells, res, theater, tmps, folder, meta, progress)
-    if approximate:
-        for missing in rendering.get('missingSprites', []):
-            meta['loadIssues'].append(dict(message='地形物／覆盖物贴图未能绘制：'+missing, category='artwork', count=1, cells=[]))
-    meta['elapsedSeconds'] = round(time.perf_counter()-start, 3)
-    report = dict(schemaVersion=3 if approximate else 2, model='approximate-unknown-failure' if approximate else ('original-YR-1.001' if version == 'yr' else 'original-RA2-1.006')+'-static-next-crate', metadata=meta, rendering=rendering,
-                  **computed, cells=list(cells.values()))
-    if 'regionNavigation' not in report:
-        from region_navigation import build as build_navigation
-        report['regionNavigation'] = build_navigation(report, theater['effectiveRules'])
     with (folder/'cells.csv').open('w', encoding='utf-8-sig', newline='') as output:
         names = ['x', 'y', 'level', 'slope', 'rawLand', 'land', 'postLand', 'overlayName', 'terrain', 'occupied',
                  'occupiedGround', 'occupiedDeck', 'status', 'ghostReason',
@@ -387,6 +398,22 @@ def complete_analysis(cells, res, theater, tmps, meta, folder, progress, start, 
             c = cells[tuple(p)]; risk = c['clearance']
             writer.writerow([*p, c['level'], LANDS[risk['land']], LANDS[risk['postLand']], c['probability'],
                              json.dumps(c['removable'], ensure_ascii=False), json.dumps(risk['witness']), json.dumps(c['higher']), clearance['description']])
+
+
+def complete_analysis(cells, res, theater, tmps, meta, folder, progress, start, computed, *, write_result=True):
+    version = meta['version']; approximate = bool(meta.get('approximate'))
+    markers, potential, clearance = computed['markers'], computed['potentialMarkers'], computed['clearance']
+    rendering = render_ground(cells, res, theater, tmps, folder, meta, progress)
+    if approximate:
+        for missing in rendering.get('missingSprites', []):
+            meta['loadIssues'].append(dict(message='地形物／覆盖物贴图未能绘制：'+missing, category='artwork', count=1, cells=[]))
+    meta['elapsedSeconds'] = round(time.perf_counter()-start, 3)
+    report = dict(schemaVersion=3 if approximate else 2, model='approximate-unknown-failure' if approximate else ('original-YR-1.001' if version == 'yr' else 'original-RA2-1.006')+'-static-next-crate', metadata=meta, rendering=rendering,
+                  **computed, cells=list(cells.values()))
+    if 'regionNavigation' not in report:
+        from region_navigation import build as build_navigation
+        report['regionNavigation'] = build_navigation(report, theater['effectiveRules'])
+    write_cell_exports(cells, folder, meta, computed)
     from map_results import remember_analysis_context
     meta['resourceContextSeeded'] = bool(remember_analysis_context(meta, folder/'result.json', res))
     # Standalone consumers read the same completed report that this function

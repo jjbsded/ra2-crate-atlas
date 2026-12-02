@@ -23,5 +23,18 @@
  // Match the crate placed on the landing cell (water is LandType 2).
  const dropTerrain=(type,crossTerrain)=>crossTerrain||type==='YHVR'?'all':type==='HYD'?'water':'land';
  const acceptsDrop=(terrain,water)=>terrain==='all'||(terrain==='water')===water;
- const api={dropTerrain,acceptsDrop,radius,validRadius,baseline,isBaseline,displayed,color,textColor,paletteSettings,labelSize,labelStrokeWidth};root.CrateBuffReference=api;if(typeof module!=='undefined')module.exports=api;
+ function inCamera(c,rect){
+  if(c.virtual)return false;
+  if(Number.isFinite(c.cameraCoverage))return c.cameraCoverage>0;
+  if(!rect)return c.usable!==false||!!c.visibleBand;
+  return c.px+30>rect[0]&&c.px-30<rect[0]+rect[2]&&c.py+15>rect[1]&&c.py-15<rect[1]+rect[3];
+ }
+ // Use the simulated hover unit's terrain mask. A unit occupying otherwise open ground is not a terrain obstacle.
+ function passableTerrain(c){
+  if(!c||c.virtual||!c.usable||c.terrainError||c.overlayError||c.wall)return false;
+  const deck=c.bridge?.kind==='high';
+  if(!deck&&(c.land==null||c.land===3||c.land===4||c.terrain&&c.occupiedGround))return false;
+  return !/^(?:[A-Z]?ROCK)\d+$/i.test(c.overlayName||'');
+ }
+ const api={passableTerrain,dropTerrain,acceptsDrop,inCamera,radius,validRadius,baseline,isBaseline,displayed,color,textColor,paletteSettings,labelSize,labelStrokeWidth};root.CrateBuffReference=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

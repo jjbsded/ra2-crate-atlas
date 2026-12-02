@@ -66,7 +66,22 @@
  function create({session:lifecycle,getState,getArea,loadResult,applyProbability,commitResult,visuals,getPlan:styledPlan,isDrawing,
   sync,syncActivity,schedule,message,setStatus,setBusy,beforeRecompute,onPrepared,onCommitted,onForced,onEdited,onLayoutSwitch,onRestored}){
   const pending=()=>lifecycle.pending,liveReady=()=>lifecycle.liveReady,deferReport=liveReady;
-  let layoutSwitches=0;
+  let retainedModel=null,layoutSwitches=0,stageSource=null,rangeBaseUrl=null,deferLive=false,startingLive=null,campaignSource=null,cancelStageIdle=null;
+  function campaignEditorSource(url){
+   if(campaignSource?.url===url)return campaignSource;
+   const promise=CrateLocalAPI.json('/api/maps/simulation-source?'+new URLSearchParams({result:url}));
+   const entry=campaignSource={url,promise};
+   promise.catch(()=>{if(campaignSource===entry)campaignSource=null;});
+   return entry;
+  }
+  function sourceForRange(source){
+   const state=getState(),m=state.data.metadata;
+   if(source.sourceSha256===m.sourceSha256)return source;
+   return {...source,sourceSha256:m.sourceSha256,viewRangeIndex:m.viewRangeIndex,cells:source.cells.map(c=>{
+    const usable=state.lookup.get(c.x+','+c.y)?.usable??false;
+    return c.usable===usable?c:{...c,usable};
+   })};
+  }
   async function whenLayoutReady(signal){
    const epoch=lifecycle.epoch;
    for(;;){
@@ -81,17 +96,29 @@
   const {planDelta,supported}=Session;
   async function ensure(){if(lifecycle.model)return lifecycle.model;if(lifecycle.sourcePromise)return lifecycle.sourcePromise;lifecycle.loading=true;sync();const expected=lifecycle.epoch,url=lifecycle.sourceUrl;
    lifecycle.sourcePromise=(async()=>{
-    const opening=openLive(url);
+    const opening=deferLive?null:openLive(url);
     const session=opening?await opening:null;
     if(lifecycle.epoch!==expected)throw Error(_t('地图已切换'));
-    const source=root.CrateMapPlatform?.simulationSource?await root.CrateMapPlatform.simulationSource(url):session?.source||await CrateLocalAPI.json('/api/maps/simulation-source?'+new URLSearchParams({result:url}));
+    let source=stageSource||(root.CrateMapPlatform?.simulationSource?await root.CrateMapPlatform.simulationSource(url):
+     session?.source||await (deferLive?campaignEditorSource(rangeBaseUrl||url).promise:
+      CrateLocalAPI.json('/api/maps/simulation-source?'+new URLSearchParams({result:url}))));
     if(lifecycle.epoch!==expected)throw Error(_t('地图已切换'));
+    stageSource=null;
+    if(deferLive)source=sourceForRange(source);
     await root.CrateSimulationAssets.prepare(source);
     if(lifecycle.epoch!==expected)throw Error(_t('地图已切换'));
-    lifecycle.model=M().create(source);lifecycle.model.current();
+    const reused=!!retainedModel;
+    if(reused){retainedModel.setRange(source);lifecycle.model=retainedModel;retainedModel=null;}
+    else lifecycle.model=M().create(source);
+    lifecycle.model.current();
     if(session?.source)delete session.source; // The model owns its source; don't pin a second DTO in the warmup promise.
     if(session){lifecycle.live={id:session.session,plan:M().empty(source),probability:0,painted:0,plans:new Map()};getState().liveEditing=true;}
-    onPrepared(lifecycle.model);return lifecycle.model;
+    if(deferLive)scheduleStageWarmup(url,expected);
+    onPrepared(lifecycle.model,reused);
+    if(reused&&lifecycle.model.count){
+     if(lifecycle.consider){changed();queue();}else lifecycle.changed();
+    }
+    return lifecycle.model;
    })().finally(()=>{if(lifecycle.epoch===expected){lifecycle.loading=false;lifecycle.sourcePromise=null;sync();}});return lifecycle.sourcePromise;
   }
   function livePost(action,payload){
@@ -99,14 +126,28 @@
    if(lease){lifecycle.pendingOpens.add(lease);payload={...payload,lease};}
    return CrateLocalAPI.json('/api/maps/simulation-live/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}).finally(()=>{if(lease)lifecycle.pendingOpens.delete(lease);});
   }
-  function openLive(result){
+  function openLive(result,includeSource=true){
    if(root.CrateMapPlatform?.simulate)return null;
    if(lifecycle.liveOpening?.result===result)return lifecycle.liveOpening.promise;
-   const promise=livePost('open',{result,includeSource:true}).catch(error=>{if(error.code!=='LIVE_OPEN_CANCELLED')console.warn('Live edit warmup:',error.message);return null;});
+   const promise=livePost('open',{result,includeSource}).catch(error=>{
+    if(lifecycle.liveOpening?.promise===promise)lifecycle.liveOpening=null;
+    if(error.code!=='LIVE_OPEN_CANCELLED')console.warn('Live edit warmup:',error.message);
+    return null;
+   });
    lifecycle.liveOpening={result,promise};
    return promise;
   }
+  function scheduleStageWarmup(url,epoch){
+   // Prepare only the committed, editable stage. Other prefetched ranges
+   // keep their reports and never acquire a native editor or painting scene.
+   const warm=()=>{
+    cancelStageIdle=null;
+    if(deferLive&&lifecycle.epoch===epoch&&!getState().busy&&!root.document?.hidden)openLive(url,false);
+   };
+   cancelStageIdle=root.CrateIdleWork.schedule(warm);
+  }
   function cancelWarmup(){
+   cancelStageIdle?.();cancelStageIdle=null;
    for(const lease of lifecycle.pendingOpens)releaseLive(null,lease);
    lifecycle.liveOpening?.promise.then(value=>{if(value)releaseLive(value.session);});
    lifecycle.liveOpening=null;
@@ -177,7 +218,8 @@
   }
   function rememberPlan(session,revision,plan){
    session.plans.set(revision,plan);
-   while(session.plans.size>16)session.plans.delete(session.plans.keys().next().value);
+   globalThis.CrateCacheDebug?.watch('sim.plans',session,()=>({entries:session.plans.size,entryLimit:16}));
+   while(session.plans.size>16){globalThis.CrateCacheDebug?.evict('sim.plans');session.plans.delete(session.plans.keys().next().value);}
   }
   async function updateLive(session){
    if(session.reconnecting)await session.reconnecting;
@@ -188,16 +230,18 @@
     rememberPlan(session,next,plan);
     const pendingPacket=livePost('edit',{session:session.id,from:session.probability,revision:next,
      baseRevision:s.data.probabilityRevision||s.prepared.url,delta:planDelta(session.plan,plan),planEcho:false,compact:true});
-    session.target=next;paintLive(session);
+    session.target=next;
+    if(!session.firstStagePaint)paintLive(session);
     const packet=await pendingPacket;
     if(!liveValid(session)||session.reconnecting||session.id!==sessionId)return;
     if(packet.revision!==next)throw Error('Live probability base changed');
     if(!packet.sets.some(([path])=>path.join('.')==='metadata.simulationPlan'))packet.sets.push([['metadata','simulationPlan'],plan]);
-    const accepted=await applyProbability?.(packet,()=>liveValid(session)&&!session.reconnecting&&session.id===sessionId);
+    const accepted=await applyProbability?.(packet,()=>liveValid(session)&&!session.reconnecting&&session.id===sessionId,{terrainResult:`live:${sessionId}:${next}`});
     if(!liveValid(session)||session.reconnecting||session.id!==sessionId)return;
     if(!accepted)throw Error('Live probability base changed');
     session.plan=plan;session.probability=lifecycle.probabilityApplied=next;
     s.liveProbability.elapsedMs=performance.now()-started;
+    session.firstStagePaint=false;
     sync();schedule();paintLive(session);
    }catch(error){
     const recovered=await reconnectLive(session,error);
@@ -270,14 +314,28 @@
    if(!pending()||lifecycle.failed||deferReport()||isDrawing()||!lifecycle.model)return;
    lifecycle.timer=setTimeout(()=>{lifecycle.timer=null;compute();},delay);
   }
+  function startStageEditor(){
+   if(startingLive)return startingLive;
+   const epoch=lifecycle.epoch,model=lifecycle.model;
+   startingLive=openLive(lifecycle.sourceUrl,false).then(session=>{
+    if(epoch!==lifecycle.epoch)return;
+    deferLive=false;startingLive=null;
+    if(session){
+     lifecycle.live={id:session.session,plan:M().empty(model.source),probability:0,painted:0,plans:new Map(),firstStagePaint:true};
+     getState().liveEditing=true;liveFrame();
+    }else queue();
+   });
+   return startingLive;
+  }
   function changed(label=null,plan=styledPlan()){
    visuals.cancelAppearance?.();
    onEdited(plan);
    lifecycle.changed(label);message('',true);sync();
-   if(lifecycle.live)liveFrame();else visuals.update(lifecycle.model,lifecycle.sourceUrl,lifecycle.revision,!!label,plan);
+   if(deferLive)startStageEditor();else if(lifecycle.live)liveFrame();else visuals.update(lifecycle.model,lifecycle.sourceUrl,lifecycle.revision,!!label,plan);
    schedule();
   }
   async function compute(force=false,requested=false){if(!lifecycle.model||!lifecycle.consider||isDrawing()||(!force&&!requested&&deferReport()))return;if(force){lifecycle.force();onForced();}lifecycle.cancelTimer();
+   if(deferLive){const epoch=lifecycle.epoch;await startStageEditor();if(epoch!==lifecycle.epoch)return;}
    if(force)stopLive();
    if(lifecycle.live&&lifecycle.live.probability<lifecycle.revision){liveFrame();queue();return;}
    if(lifecycle.live?.painting&&lifecycle.live.target===lifecycle.revision&&!liveReady()){queue();return;}
@@ -308,7 +366,7 @@
       const baseRevision=previous.probabilityRevision||state.prepared.url;
       const transferred=root.CrateMapPlatform.probabilityPatch?.(url,baseRevision);
       const patch=transferred?{...transferred,revision:ticket.revision}:await probabilityPatch(previous,next,{baseRevision,revision:ticket.revision,probabilityRevision:next.probabilityRevision||url,maximumNumerator:root.CrateMapPlatform.probabilityMaximum?.(url)??null,valid:current});
-      if(patch&&current()&&await applyProbability(patch,current)&&valid()){
+      if(patch&&current()&&await applyProbability(patch,current,{terrainArt:next})&&valid()){
        lifecycle.probabilityApplied=ticket.revision;ticket.probabilityLoaded=true;sync();schedule();
        // Let the newly published labels paint before starting scene preparation.
        await new Promise(resolve=>root.requestAnimationFrame(()=>root.setTimeout(resolve,0)));
@@ -345,8 +403,13 @@
    finally{if(lifecycle.running===ticket){lifecycle.running=null;sync();schedule();if(pending()&&!lifecycle.failed)queue();}}})();return ticket.promise;
   }
 
-  function resetMap(prepared){
-   stopLive();visuals.reset();lifecycle.reset(prepared);
+  function resetMap(prepared,{range=false,source=null,baseUrl=null}={}){
+   deferLive=(range||prepared.data.metadata.viewRanges?.length>1)&&!root.CrateMapPlatform?.simulate;
+   if(!range&&campaignSource?.url!==prepared.url)campaignSource=null;
+   rangeBaseUrl=baseUrl;stageSource=source;startingLive=null;
+   retainedModel=range?(lifecycle.model||retainedModel):null;
+   const consider=range?lifecycle.consider:true;
+   stopLive();visuals.reset();lifecycle.reset(prepared);lifecycle.consider=consider;
    if(lifecycle.liveOpening?.result!==prepared.url)cancelWarmup();
   }
 
@@ -366,7 +429,10 @@
    root.CrateLivePlatform?.cancel();sync();
   }
   function loadFailed(){cancelWarmup();lifecycle.loading=false;sync();queue();}
-  function prewarm(url,data){if(Session.supported(data.metadata))openLive(url);}
+  function prewarm(url,data){
+   if(!Session.supported(data.metadata)||root.CrateMapPlatform?.simulate)return;
+   if(data.metadata.viewRanges?.length>1)campaignEditorSource(url);else openLive(url);
+  }
   async function toggleConsider(){if(getState().busy||lifecycle.loading)return;const expected=lifecycle.epoch;lifecycle.consider=!lifecycle.consider;
    if(!lifecycle.consider&&lifecycle.revision!==lifecycle.applied&&lifecycle.live){
     const artworkPlan=visuals.checkpointPlan;

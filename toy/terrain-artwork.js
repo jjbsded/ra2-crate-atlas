@@ -19,6 +19,8 @@
  function create(data){
   const r=data.rendering,origin=r.origin,p=palettes[data.metadata.theater]||palettes.TEMPERATE;
   const lookup=new Map(data.cells.map(c=>[`${c.x},${c.y}`,c])),commands=[];
+  const contour=!r.terrainOutline&&root.CrateTerrainOutline?.mask(r.width,r.height);
+  function ground(points){if(contour)contour.add(root.CrateTerrainOutline.polygonRows([points]),0,0);}
   function add(points,paint,order,objects=false){const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);commands.push({box:[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)],paint,order,objects});}
   for(const c of data.cells){
    const points=top(c,origin),cx=30*(c.x-c.y)+origin[0],cy=15*(c.x+c.y-c.level)+origin[1],order=(c.x+c.y)*10;
@@ -28,10 +30,10 @@
     const dropA=Math.max(0,c.level+heights[edge]-(n?(n.level+nh[a]):0))*15;
     const dropB=Math.max(0,c.level+heights[j]-(n?(n.level+nh[b]):0))*15;
     if(dropA||dropB){const face=[points[edge],points[j],[points[j][0],points[j][1]+dropB],[points[edge][0],points[edge][1]+dropA]];
-     add(face,ctx=>polygon(ctx,face,p[edge===1?2:3]),order+.1);
+     ground(face);add(face,ctx=>polygon(ctx,face,p[edge===1?2:3]),order+.1);
     }
    }
-   add(points,ctx=>{
+   ground(points);add(points,ctx=>{
     polygon(ctx,points,color(c,p));
     // Seal anti-alias seams between adjacent cells at overview scale.
     const transform=ctx.getTransform();ctx.lineWidth=.65/Math.hypot(transform.a,transform.b);ctx.strokeStyle=color(c,p);ctx.stroke();
@@ -85,6 +87,7 @@
    for(const id of [...ids].sort((a,b)=>a-b)){const c=commands[id];if((objects||!c.objects)&&c.box[0]<=right&&c.box[2]>=left&&c.box[1]<=bottom&&c.box[3]>=upper)c.paint(ctx);}
    ctx.restore();
   }};}
+  if(contour)r.terrainOutline=contour.rings();
   return {im:image(false),objectImage:image(true),stats:{cells:data.cells.length,commands:commands.length,objects:r.simplified.objects.length}};
  }
  const api={create,top,material,ramps,palettes,color};root.CrateToyTerrain=api;if(typeof module!=='undefined')module.exports=api;

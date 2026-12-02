@@ -8,9 +8,10 @@ async function adapterChecks(){
  const json={metadata:{mineralsEnabled:true}},base=new URL('https://example.test/toy/atlas/'),bytes=Buffer.from([0,1,127,255]);let requests=0;
  const fetch=async url=>{requests++;if(url.endsWith('catalog.json'))return Response.json(catalog);return new Response(zlib.gzipSync(url.endsWith('.bin.gz')?bytes:Buffer.from(JSON.stringify(json))));};
  const api=create({base,fetch,Worker:null});
- assert.equal(await api.initial(''),'data/map/ore/result.json.gz');
+ assert.equal(await api.initial(''),null);
+ assert.equal(requests,0,'Blank startup does not fetch a default map');
  assert.equal(await api.minerals('data/map/ore/result.json.gz',false),'data/map/clear/result.json.gz');
- const report=await api.readJSON(await api.initial(''));
+ const report=await api.readJSON(await api.initial('?result=data/map/ore/result.json.gz'));
  assert.equal(report.metadata.mineralsEnabled,true);assert.equal(report.metadata.officialMap.id,'fixture');
  assert.deepEqual(Buffer.from(await api.readBinary('search.bin.gz')),bytes);
  await assert.rejects(api.initial('?result=%2Fapi%2Fmaps%2Fhealth'));
@@ -51,12 +52,21 @@ async function browserChecks(){
  try{
  const base=process.env.TOY_URL||'http://127.0.0.1:8788/toy/crate-atlas/index.html',out=path.resolve(process.env.TOY_QA_DIR||'output/toy-qa');await fs.mkdir(out,{recursive:true});
  const findings={};
+ async function openFixture(page){
+  await page.goto(base);
+  assert(!await page.evaluate(()=>!!window.CrateMapViewer?.state.data));
+  const route=await page.evaluate(async()=>{
+   const catalog=await CrateMapPlatform.catalog(),entry=catalog.maps.find(e=>e.id===catalog.default),version=entry.variants.yr?'yr':'ra2';
+   return catalog.liveOfficial?'official-results/'+entry.id+'-'+version+'/ore/result.json':entry.variants[version].reports.ore;
+  });
+  const url=new URL(base);url.searchParams.set('result',route);await page.goto(url.href);await ready(page);
+ }
  async function ready(page){await page.waitForFunction(()=>window.CrateMapViewer?.state.data&&!window.CrateMapViewer.state.busy,{timeout:60000});}
  async function point(page){return page.evaluate(()=>{const v=CrateMapViewer,c=document.getElementById('map'),r=c.getBoundingClientRect(),dpr=c.getContext('2d').getTransform().a;return{x:r.left+r.width*(v.area.x+v.area.w/2)/(c.width/dpr),y:r.top+r.height*(v.area.y+v.area.h/2)/(c.height/dpr)};});}
  for(const mobile of [false,true]){
   const label=mobile?'mobile':'desktop',context=await browser.newContext(mobile?{...devices['iPhone 13'],locale:'zh-CN'}:{viewport:{width:1440,height:1000},locale:'zh-CN'}),page=await context.newPage(),errors=[],apis=[];
   page.on('pageerror',error=>errors.push(error.message));page.on('request',request=>{if(new URL(request.url()).pathname.includes('/api/'))apis.push(request.url());});
-  await page.goto(base);await ready(page);
+  await openFixture(page);
   await page.waitForFunction(()=>{const k='crate-atlas.regions.v1.'+CrateMapViewer.state.data.metadata.sourceSha256;return JSON.parse(localStorage.getItem(k)||'null')?.autoHandled;});
   // Auto partition has its own integration suite. Begin these manual-brush
   // checks with an intentional empty saved selection, which must stay empty.
@@ -76,7 +86,7 @@ async function browserChecks(){
   await page.waitForFunction(()=>CrateMapViewer.state.incoming?.sources.length>0);
   await page.locator('#canvasHost').screenshot({path:path.join(out,label+'-sources.png')});
   if(mobile){
-   assert.equal(await page.locator('#toyDisplaySettings').getAttribute('open'),null,'Mobile settings start collapsed');
+   assert.equal(await page.locator('#mapDisplaySettings').getAttribute('open'),null,'Mobile settings start collapsed');
    const cdp=await context.newCDPSession(page),r=await page.locator('#map').boundingBox(),x=r.x+r.width/2,y=r.y+r.height/2;
    const before=await page.evaluate(()=>CrateMapViewer.state.scale);
    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x-35,y,id:1},{x:x+35,y,id:2}]});
@@ -132,10 +142,9 @@ async function browserChecks(){
   assert.equal(await page.locator('#regionActiveText').textContent().then(s=>s.includes(String(count))),true,'Reload restores selection');
   await page.locator('#regionSort').selectOption('all.average');
   await page.locator('#map').scrollIntoViewIfNeeded();await page.locator('#canvasHost').screenshot({path:path.join(out,label+'-regions.png')});
-  await page.locator('#screenshot').scrollIntoViewIfNeeded();
-  const pngDownload=page.waitForEvent('download');await page.locator('#screenshot').click();const png=await pngDownload;await png.saveAs(path.join(out,label+'-view.png'));
-  const jpegDownload=page.waitForEvent('download',{timeout:60000});await page.locator('#mapImageExport').click();const jpeg=await jpegDownload;await jpeg.saveAs(path.join(out,label+'-full.jpg'));
-  assert.ok((await fs.stat(path.join(out,label+'-full.jpg'))).size>10000);
+  assert.equal(await page.locator('#screenshot').count(),0);
+  const webpDownload=page.waitForEvent('download',{timeout:60000});await page.locator('#mapImageExport').click();const webp=await webpDownload;await webp.saveAs(path.join(out,label+'-full.webp'));
+  assert.ok((await fs.stat(path.join(out,label+'-full.webp'))).size>10000);
   assert.match(await page.locator('#status').textContent(),/已导出/);
   if(!await page.locator('#minimap').isChecked())await page.locator('#webNavigator').click();
   await page.locator('#minimapClose').waitFor({state:'visible'});
@@ -156,14 +165,14 @@ async function browserChecks(){
   await page.goto(new URL('demo.html',base).href);await page.waitForFunction(()=>window.crateDemo?.trace);
   assert.equal(await page.locator('#exportAll').isVisible(),false);
   await page.locator('#next').click();
-  const demoDownload=page.waitForEvent('download');await page.locator('#snapshot').click();await (await demoDownload).saveAs(path.join(out,label+'-demo.png'));
+  assert.equal(await page.locator('#snapshot').count(),0);
   // The static edition saves language locally, then reloads without POST.
   await page.locator('.language-select select,select[aria-label="界面语言"],#languageSelect').first().count().then(async count=>{
    if(!count){const selector=page.locator('nav.page-links select');await selector.selectOption('en');}
    else await page.locator('.language-select select,select[aria-label="界面语言"],#languageSelect').first().selectOption('en');
   });
   await page.waitForFunction(()=>document.documentElement.lang==='en');
-  await page.goto(base);await ready(page);
+  await openFixture(page);
   assert.match(await page.locator('h1').textContent(),/Official map/);
   if(mobile){
    await page.locator('#fit').click();
@@ -189,7 +198,7 @@ async function browserChecks(){
    findings.landscape={fitScaleRatio:landscape.scale/portrait.scale,viewportHeight:landscape.viewport,mapHeight:landscape.height,zoomPreserved:true,fullScreenFillsViewport:true};
   }
   assert.deepEqual(apis,[],'No local or remote analysis API requests');assert.deepEqual(errors,[],'No browser exceptions');
-  findings[label]={sourceOrigins:sources,paintedCells:count,persistence:true,oreSwitch:true,PNG:true,JPEG:true,bilingual:true,noAnalysisAPI:true};
+  findings[label]={sourceOrigins:sources,paintedCells:count,persistence:true,oreSwitch:true,WebP:true,bilingual:true,noAnalysisAPI:true};
   await context.close();console.log('PASS '+label+' browser workflow.');
  }
  await fs.writeFile(path.join(out,'verification.json'),JSON.stringify(findings,null,2));

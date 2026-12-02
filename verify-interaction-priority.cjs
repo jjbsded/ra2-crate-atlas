@@ -6,6 +6,25 @@ const advance=ms=>{const until=time+ms;for(;;){const next=[...timers].filter(([,
 const drawFrame=()=>{const batch=[...frames.values()];frames.clear();for(const fn of batch)fn();};
 let touched=0,closed=0,allowed=true;const p=create({now:()=>time,setTimer,clearTimer,frame,cancelFrame,canWarm:()=>allowed,warm:function*(){try{for(let i=0;i<4;i++){touched++;yield;}}finally{closed++;}}});
 (async()=>{
+ const turns=new Map(),ran=[];let inputPending=false;
+ const idle=require('./interaction-priority.js').createIdleWork({
+  request:fn=>{const id=++serial;turns.set(id,fn);return id;},cancel:id=>turns.delete(id),inputPending:()=>inputPending
+ });
+ const turn=(ms=10)=>{const [id,fn]=turns.entries().next().value;turns.delete(id);fn({timeRemaining:()=>ms});};
+ const releaseLoad=idle.hold(),releaseEdit=idle.hold();
+ idle.schedule(()=>ran.push('first'));
+ let ready=false;idle.schedule(()=>ran.push('conditional'),()=>ready);
+ const dispose=idle.schedule(()=>ran.push('stale'));dispose();
+ idle.schedule(()=>ran.push('second'));
+ releaseLoad();assert.equal(turns.size,0,'An overlapping edit still owns foreground priority');
+ releaseEdit();assert.equal(turns.size,1,'The last release schedules the first idle turn immediately');
+ inputPending=true;turn();inputPending=false;turn(0);assert.deepEqual(ran,[]);
+ turn();assert.deepEqual(ran,['first']);turn();assert.deepEqual(ran,['first','second']);
+ assert.equal(turns.size,0,'A parked task must not poll when its guard fails');
+ ready=true;idle.wake();turn();assert.deepEqual(ran,['first','second','conditional']);
+ const busy=idle.hold(),ac=new AbortController(),cancelled=idle.wait(ac.signal);ac.abort();
+ await assert.rejects(cancelled,{name:'AbortError'});busy();assert.equal(turns.size,0);
+ console.log('PASS foreground overlap, first idle turn, input priority, cancellation and zero polling');
  p.leave();advance(500);assert(!p.resume());assert(!p.blocked);assert.equal(touched,0);
  p.leave();advance(1200);assert(p.resume());assert(p.blocked);assert(!p.resume(),'Duplicate focus / visibility events do not restart recovery');drawFrame();assert.equal(touched,1,'A recovery frame only touches one resident source');
  let released=false;const wait=p.wait().then(()=>released=true);assert(p.input());assert.equal(closed,1,'An immediate drag cancels remaining warmup');drawFrame();assert.equal(touched,1);

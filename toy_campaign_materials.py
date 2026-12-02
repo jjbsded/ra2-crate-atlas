@@ -10,14 +10,15 @@ import subprocess
 import tempfile
 
 from PIL import Image
-from realmap_format import ini
-from realmap_objects import ObjectPainter
+from realmap_format import ini, yes
+from realmap_objects import MissingSprite, ObjectPainter
 from realmap_parser import map_rules, object_records, tolerant_rules
 from realmap_resources import readmix, resources
 from realmap_sprites import palette, shp_frame, sprite_spec, tile_parts
 from realmap_terrain_variants import TerrainVariants
 from runtime_bootstrap import ROOT
 from toy_build_inputs import artwork_fingerprint
+from toy_live_materials import object_key
 
 
 def dumps(data):
@@ -78,9 +79,28 @@ class Frames:
         self.refs.append(value)
         return self.base['refs']+len(self.refs)-1
 
-    def pack(self, directory):
+    def atlas_images(self, indexed):
+        if not indexed:
+            return [([i],image) for i,image in enumerate(self.images)]
+        # Climate variants often share a silhouette. WebP can compress their
+        # correlated index planes together and still recover every index exactly.
+        groups = {}
+        for i,image in enumerate(self.images):
+            silhouette = image.size, image.getchannel('A').tobytes()
+            groups.setdefault(silhouette,[]).append(i)
+        images = []
+        for group in groups.values():
+            for offset in range(0,len(group),3):
+                ids = group[offset:offset+3]
+                channels = [self.images[i].getchannel('R') for i in ids]
+                channels.extend([channels[-1]]*(3-len(ids)))
+                images.append((ids,Image.merge('RGB',channels)))
+        return images
+
+    def pack(self, directory, *, indexed=False):
         edge = 512
-        sheet = Image.new('RGBA', (edge, edge))
+        mode = 'RGB' if indexed else 'RGBA'
+        sheet = Image.new(mode, (edge, edge))
         x = y = row = 0
         self.assets = [None]*len(self.images)
 
@@ -90,12 +110,12 @@ class Frames:
             page.save(out, format='WEBP', lossless=True, method=5, exact=True)
             data = out.getvalue()
             digest = hashlib.sha256(data).hexdigest()
-            name = 'campaign-'+digest[:24]+'.webp'
+            name = ('rubble-' if indexed else 'campaign-')+digest[:24]+'.webp'
             (directory/name).write_bytes(data)
             self.files[name] = digest
             self.atlases.append(dict(file=name, width=page.width, height=page.height, bytes=len(data)))
 
-        for index, image in sorted(enumerate(self.images), key=lambda v: (-v[1].height,-v[1].width,v[0])):
+        for ids, image in sorted(self.atlas_images(indexed), key=lambda v: (-v[1].height,-v[1].width,v[0][0])):
             w,h = image.size
             if max(w,h)>edge:
                 raise ValueError(f'Campaign sprite exceeds atlas size: {image.size}')
@@ -105,9 +125,11 @@ class Frames:
                 row = 0
             if y+h>edge:
                 finish(y+row)
-                sheet = Image.new('RGBA', (edge,edge))
+                sheet = Image.new(mode, (edge,edge))
                 x = y = row = 0
-            self.assets[index] = [self.base['atlases']+len(self.atlases),x,y,w,h]
+            for channel,index in enumerate(ids):
+                entry = [self.base['atlases']+len(self.atlases),x,y,w,h]
+                self.assets[index] = entry+[channel] if channel else entry
             sheet.paste(image,(x,y))
             x += w
             row = max(row,h)
@@ -223,10 +245,80 @@ def add_objects(frames, scope, base, templates, scanned, content, res, theater, 
             painter.voxels.close()
 
 
+def install_rubble_templates(directory, stock, work):
+    """Named civilian ruins also need recipes in theaters without a campaign example."""
+    if stock.get('rubbleTemplates') == 1:
+        return
+    frames = Frames({k:len(stock[k]) for k in ('atlases','assets','refs')})
+    names, rows = stock['packedScopes']['scopes']
+    palette_ids = {dumps(p):i for i,p in enumerate(stock['palettes'])}
+    ref_ids = {dumps(r):i for i,r in enumerate(stock['refs'])}
+    indices = [(i,i,i) for i in range(256)]
+
+    def palette_id(colors):
+        palette = [colors, False, False]
+        key = dumps(palette)
+        if key not in palette_ids:
+            palette_ids[key] = len(stock['palettes'])
+            stock['palettes'].append(palette)
+        return palette_ids[key]
+
+    class IndexedRubble(ObjectPainter):
+        def colors(self, art, house, default='unit', remap=True):
+            colors, _ = super().colors(art, house, default, remap=False)
+            return indices, palette_id(colors)
+
+    for column, scope in enumerate(names):
+        version, climate = scope.split('/')
+        res = resources(version)
+        theater = {**res.theater(climate), 'effectiveRules':res.rules}
+        painter = IndexedRubble(res, theater, work)
+        try:
+            for kind in dict.fromkeys(res.rules['BUILDINGTYPES'].values()):
+                cfg = res.rules.get(kind, {})
+                if not yes(cfg.get('LEAVERUBBLE','no')):
+                    continue
+                obj = dict(type=kind,category='STRUCTURES',health=0,x=0,y=0,house='',mission='Guard',facing=0,upgrades=[])
+                key = object_key(obj,res.rules,res.art,template=True)
+                if key in rows and rows[key][column] is not None:
+                    continue
+                try:
+                    parts = painter.parts(obj)
+                except MissingSprite:
+                    continue
+                refs = []
+                for part in parts:
+                    ref = frames.part(part['image'],part['x'],part['y'])
+                    if ref:
+                        opacity = part['image'].getchannel('A').getextrema()[1]
+                        refs.append([*ref,part['palette'],opacity])
+                    shadow = part.get('shadow')
+                    if shadow is not None and shadow.getbbox():
+                        mask = shadow.point(lambda a: int(a != 0))
+                        image = Image.merge('RGBA',(mask,mask,mask,shadow))
+                        ref = frames.part(image,part.get('shadowX',part['x']),part.get('shadowY',part['y']))
+                        refs.append([*ref,palette_id([(0,0,0)]*256),128,1])
+                if refs:
+                    token = dumps(refs)
+                    if token not in ref_ids:
+                        ref_ids[token] = len(stock['refs'])
+                        stock['refs'].append(refs)
+                    rows.setdefault(key,[None]*len(names))[column] = ref_ids[token]
+        finally:
+            painter.close()
+    frames.pack(directory,indexed=True)
+    stock['atlases'].extend(frames.atlases)
+    stock['assets'].extend(frames.assets)
+    stock['rubbleTemplates'] = 1
+    (directory/'index.json.gz').write_bytes(gzip.compress(dumps(stock),9,mtime=0))
+
+
 def build(live, campaigns):
     target = live/'campaign-materials.json.gz'
     lib = read(live/'materials.json.gz')
     stock = read(live/'objects/index.json.gz')
+    with tempfile.TemporaryDirectory() as temp:
+        install_rubble_templates(live/'objects',stock,Path(temp))
     fingerprint = hashlib.sha256(artwork_fingerprint(('toy_campaign_materials.py','toy-scan-campaign.cjs','toy-live/sprite-state.js','toy-live/parser.js')).encode())
     for file in (ROOT/'assets/campaign-material-sources.json',live/'objects/index.json.gz',live/'stock-ra2.json.gz',live/'stock-yr.json.gz'):
         fingerprint.update(file.read_bytes())

@@ -8,6 +8,27 @@ function harness(pixelScale=1){
  function finish(ms=16){let count=0;while(nav.active&&count++<2000)tick(ms);assert(!nav.active,'Movement must finish');assert.equal(frames.size,0);}
  return {nav,view,settings,tick,finish,frames};
 }
+{
+ const opts={rankingThreshold:480,rankingApproach:160},h=harness(2);
+ h.nav.glideTo({x:300,y:400},150,opts);
+ assert.deepEqual(h.view,{x:252,y:336,scale:1}); // 160 CSS pixels remain on the original ray.
+ h.tick(75);assert(h.view.x>252&&h.view.x<300);h.finish();assert.equal(h.view.y,400);
+ h.nav.glideTo({x:310,y:440},150,opts);assert.equal(h.view.x,300);h.finish();
+ const arrival=t=>N.focusProgress(t,250,4);
+ assert.equal(arrival(0),0);assert.equal(arrival(250),1);
+ for(let t=1;t<=250;t++)assert(arrival(t)>=arrival(t-1)&&arrival(t)<=1);
+ assert(600*(1-arrival(187.5))<1); // Less than one CSS pixel in the final quarter.
+ assert(N.focusProgress(187.5,250,0)<arrival(187.5));
+ assert.equal(N.focusProgress(125,250),.875); // Independent double-click curve.
+ assert.equal(N.rankingJumpFraction(600,{rankingThreshold:600,rankingApproach:600}),0);
+ assert.equal(N.rankingJumpFraction(1200,{rankingThreshold:600,rankingApproach:600}),.5);
+ const picks=N.doubleClickTracker(),cell={x:8,y:5};
+ const pick=(time,x=50,delay=1000)=>{picks.begin();return picks.pick(cell,{timeStamp:time,clientX:x,clientY:60,pointerType:'mouse'},delay,'map');};
+ assert.equal(pick(0),false);assert.equal(pick(900),true);assert.equal(pick(920),false);
+ assert.equal(pick(1100,50,100),false);assert.equal(pick(1120,80),false);
+ picks.begin(); // An intervening gesture that never committed a pick.
+ assert.equal(pick(1140,80),false);assert.equal(pick(1160,80),true);
+}
 function dragTo(h,x,y,ms=40){h.tick(ms);Object.assign(h.view,h.nav.drag({x,y,scale:h.view.scale},{track:true}));}
 for(const ms of [7,16,33]){
  const h=harness();h.nav.beginDrag();dragTo(h,80,-40);dragTo(h,160,-80);assert(!h.nav.active,'Dragging follows the pointer directly');

@@ -9,6 +9,11 @@ assert.equal(I.initial({stored:'zh-CN',browser:'en-US'}),'zh-CN');
 assert.equal(I.initial({stored:'zh-CN',system:'en-US'}),'en');
 assert.equal(I.initial({saved:'bogus',system:'en-US'}),'en');
 assert.throws(()=>I.setLanguage('fr'));
+const campaignSlot={version:'yr',side:'allied',number:3,training:false};
+I.setLanguage('zh-CN');
+assert.equal(I.localMapLabel({name:'集中攻擊',campaignSlot}),'[尤复][盟军][第3关] 集中攻擊');
+assert.equal(I.campaignPrefix({...campaignSlot,version:'ra2',training:true,number:1}),'[原版][盟军][训练第1关]');
+assert.equal(I.localMapLabel({name:'自定义任务'}),'自定义任务');
 for(const [source,target] of Object.entries(I.messages)){
  assert.ok(target.trim(),source);
  assert.equal(/[\u3400-\u9fff]/u.test(target),false,source+' contains untranslated text');
@@ -16,6 +21,7 @@ for(const [source,target] of Object.entries(I.messages)){
  assert.deepEqual(slots(source),slots(target),source+' has mismatched placeholders');
 }
 I.setLanguage('en');
+assert.equal(I.mapName({localMap:{label:'Power Play',campaignSlot}}),'[YR][Allied][Mission 3] Power Play');
 assert.equal(I.t`起点 (${[99,105]})`,'Origin (99,105)');
 const original={metadata:{filename:'矿石.map',displayName:'我的地图',sourceSha256:'abc',
  warnings:['地图含自定义类型列表、include、隧道或预置飞机；当前原版静态模型不支持，未输出近似概率']},

@@ -39,11 +39,17 @@ def lighting_variant(source, data, folder, use_map_lighting, progress, *, contex
         minerals_enabled=meta.get('mineralsEnabled', True), simulation=meta.get('simulationPlan'))
     meta.pop('useMapLighting', None)
     meta.pop('mineralPreviousResult', None)
+    meta.pop('sceneLighting', None)
+    if theater.get('sceneLighting'):
+        meta['sceneLighting'] = theater['sceneLighting']
     configure(theater, meta, use_map_lighting)
     cells = {(cell['x'], cell['y']): dict(cell, bridge=deepcopy(cell.get('bridge'))) for cell in report['cells']}
     refresh_overlay_art(cells, theater)
     rendering = render(cells, res, theater, tmps, folder, meta, progress)
     refresh_sprite_issues(meta, rendering)
+    if (source.parent/'range.json.gz').is_file():
+        from map_range import prepare_download
+        prepare_download(source.parent, 'csv')
     available = ('search.bin', 'search-grid.bin', 'IsoMapPack5.bin', 'OverlayPack.bin', 'OverlayDataPack.bin',
                  'cells.csv', 'rock-cells.csv', 'potential-rock-cells.csv', 'resource-audit.json')
     for name in available:
@@ -90,6 +96,10 @@ def refresh_result(path):
         _, res, theater, tmps, _ = parse_map(source.read_bytes(), path.parent, meta['version'], lambda *a: None,
             minerals_enabled=meta.get('mineralsEnabled', True), simulation=meta.get('simulationPlan'))
     cells = {(c['x'], c['y']): c for c in result['cells']}
+    if theater.get('sceneLighting'):
+        meta['sceneLighting'] = theater['sceneLighting']
+    else:
+        meta.pop('sceneLighting', None)
     refresh_overlay_art(cells, theater)
     result['rendering'] = render(cells, res, theater, tmps, path.parent, meta, lambda *a: None)
     refresh_sprite_issues(meta, result['rendering'])

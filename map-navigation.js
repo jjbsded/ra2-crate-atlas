@@ -2,6 +2,38 @@
 (function(root){
  'use strict';
  const motionDefaults=Object.freeze({smooth:true,panStep:64,chordDelay:115,firstRepeatDelay:150,repeatDelay:120,maxSpeed:1400,acceleration:3000,deceleration:4000,responseMs:300,positionEpsilon:.1,speedEpsilon:1,maxFrameStepMs:48,dragInertia:true,dragMaxSpeed:600,dragDeceleration:6000,dragVelocityScale:1,dragSampleMs:10,dragReleaseDelayMs:100,dragMinSpeed:1,prepan:true,edgeInsetX:.1,edgeInsetY:.1,edgePadding:16,lookaheadCells:1.5,prepanReserve:0,avoidMinimap:true,minimapPadding:100,pagePadding:50,boundaryResponse:20,boundaryPositionEpsilon:.08,boundaryScaleEpsilon:.0001});
+ // Finite-duration centering keeps long jumps as responsive as nearby ones.
+ function focusProgress(elapsed,duration,rankingEase){
+  const t=Math.min(1,Math.max(0,elapsed/duration));
+  if(rankingEase==null)return 1-(1-t)**3;
+  // Integrate a velocity proportional to t * (1-t)^(power-1).
+  // Both ends are at rest. More softness shifts braking earlier in the flight.
+  const power=2+rankingEase;
+  return 1-(1-t)**power*(1+power*t);
+ }
+ // Measure in CSS pixels so the approach looks the same at any map zoom.
+ function rankingJumpFraction(distance,options){
+  if(!options||distance<=options.rankingThreshold||distance<=options.rankingApproach)return 0;
+  return 1-options.rankingApproach/distance;
+ }
+ // Only a pair of consecutive completed cell picks is eligible. Native
+ // dblclick has an OS-dependent time limit and cannot honor a longer setting.
+ function doubleClickTracker(){
+  let previous=null,last=null;
+  return {
+   begin(){previous=last;last=null;},
+   clear(){previous=last=null;},
+   pick(c,event,interval,source){
+    const current={x:c.x,y:c.y,px:event.clientX,py:event.clientY,at:event.timeStamp,type:event.pointerType,source};
+    const elapsed=previous?current.at-previous.at:Infinity;
+    const matched=!!previous&&interval>0&&elapsed>=0&&elapsed<=interval&&previous.source===source&&
+     previous.type===current.type&&previous.x===c.x&&previous.y===c.y&&
+     Math.hypot(current.px-previous.px,current.py-previous.py)<=(current.type==='touch'?12:5);
+    last=matched?null:current;previous=null;
+    return matched;
+   }
+  };
+ }
  function advanceMotion(view,goal,velocity,dt,settings,pixelScale=1){
   const dx=goal.x-view.x,dy=goal.y-view.y,distance=Math.hypot(dx,dy),speed=Math.hypot(velocity.x,velocity.y),screenDistance=distance*pixelScale;
   if(screenDistance<=settings.positionEpsilon&&speed*pixelScale<=settings.speedEpsilon)return {x:goal.x,y:goal.y,vx:0,vy:0,done:true};
@@ -89,7 +121,16 @@
   const settings=()=>({...motionDefaults,...getMotionSettings()});
   function stop(){if(frame!==null)cancel(frame);frame=null;start=null;motion=null;coast=null;dragging=null;rate=null;}
   function boundedPosition(value){const b=getBounds();if(!b)return {...value};const ranges=limits(b,getArea(),getView().scale,getFitBounds?.());return {x:Math.max(ranges.x[0],Math.min(ranges.x[1],value.x)),y:Math.max(ranges.y[0],Math.min(ranges.y[1],value.y))};}
+  function glideTo(value,duration,rankingOptions){
+   stop();const view=getView(),goal=boundedPosition(value);
+   if(!(duration>0)){Object.assign(view,goal);onChange();return;}
+   const dx=goal.x-view.x,dy=goal.y-view.y;
+   const jump=rankingJumpFraction(Math.hypot(dx,dy)*getPixelScale(),rankingOptions);
+   if(jump){view.x+=dx*jump;view.y+=dy*jump;onChange();}
+   motion={goal,from:{x:view.x,y:view.y},duration,rankingEase:rankingOptions?.rankingEase,at:now()};frame=request(tick);
+  }
   function moveTo(value){
+   if(motion?.duration)stop();
    const s=getView(),opts=settings(),goal=boundedPosition(value);start=null;coast=null;dragging=null;rate=null;
    if(!opts.smooth){stop();Object.assign(s,goal);onChange();return goal;}
    if(!motion&&s.x===goal.x&&s.y===goal.y)return goal;
@@ -113,6 +154,12 @@
     Object.assign(s,{x:position.x,y:position.y});coast.vx=position.x===next.x?next.vx:0;coast.vy=position.y===next.y?next.vy:0;
     const done=next.done||Math.hypot(coast.vx,coast.vy)*getPixelScale()<=opts.speedEpsilon;
     onChange();if(done)settle();else frame=request(tick);return;
+   }
+   if(motion?.duration){
+    const {goal,from,duration,at}=motion,k=focusProgress(now()-at,duration,motion.rankingEase);
+    s.x=from.x+(goal.x-from.x)*k;s.y=from.y+(goal.y-from.y)*k;
+    if(k===1)motion=null;else frame=request(tick);
+    onChange();return;
    }
    if(motion){
     const at=now(),dt=Math.min(Math.max(0,at-motion.at),opts.maxFrameStepMs)/1000;motion.at=at;motion.goal=boundedPosition(motion.goal);
@@ -152,7 +199,7 @@
   function beginRate(profile){stop();rate={profile,target:{x:0,y:0},vx:0,vy:0,at:now(),released:false};}
   function setRate(value){if(!rate)return;rate.target={...value};if(frame===null){rate.at=now();frame=request(tick);}}
   function releaseRate(){if(!rate)return;const profile=rate.profile();if(!profile.inertia||Math.hypot(rate.vx,rate.vy)*getPixelScale()<profile.minCoastSpeed){settle();return;}rate.released=true;rate.target={x:0,y:0};if(frame===null){rate.at=now();frame=request(tick);}}
-  return {stop,settle,moveTo,beginDrag,releaseDrag,beginRate,setRate,releaseRate,panBy(delta){const base=motion?.goal||getView();return moveTo({x:base.x+delta.x,y:base.y+delta.y});},get limits(){const b=getBounds();return b?limits(b,getArea(),getView().scale,getFitBounds?.()):null;},get destination(){return motion?{...motion.goal}:null;},get velocity(){return {x:rate?.vx||motion?.vx||coast?.vx||0,y:rate?.vy||motion?.vy||coast?.vy||0};},get active(){return !!start||!!motion||!!coast||!!rate;},get coasting(){return !!coast||!!rate?.released;},drag(view,{track:tracked=false}={}){if(!tracked)stop();const b=getBounds(),value=b?input(view,b,getArea(),getFitBounds?.()):view;if(tracked)track(value);return value;},zoom(value){const b=getBounds();return b?zoomScale(value,b,getArea(),getFitBounds?.()):Math.max(.06,Math.min(6,value));},clamp(){stop();const b=getBounds();if(b)Object.assign(getView(),target(getView(),b,getArea(),getFitBounds?.()));}};
+  return {stop,settle,moveTo,glideTo,beginDrag,releaseDrag,beginRate,setRate,releaseRate,panBy(delta){const base=motion?.goal||getView();return moveTo({x:base.x+delta.x,y:base.y+delta.y});},get limits(){const b=getBounds();return b?limits(b,getArea(),getView().scale,getFitBounds?.()):null;},get destination(){return motion?{...motion.goal}:null;},get velocity(){return {x:rate?.vx||motion?.vx||coast?.vx||0,y:rate?.vy||motion?.vy||coast?.vy||0};},get active(){return !!start||!!motion||!!coast||!!rate;},get coasting(){return !!coast||!!rate?.released;},drag(view,{track:tracked=false}={}){if(!tracked)stop();const b=getBounds(),value=b?input(view,b,getArea(),getFitBounds?.()):view;if(tracked)track(value);return value;},zoom(value){const b=getBounds();return b?zoomScale(value,b,getArea(),getFitBounds?.()):Math.max(.06,Math.min(6,value));},clamp(){stop();const b=getBounds();if(b)Object.assign(getView(),target(getView(),b,getArea(),getFitBounds?.()));}};
  }
- const api={limits,minimum,target,input,zoomScale,create,motionDefaults,advanceMotion,advanceCoast,advanceRate,selectionTarget};root.CrateMapNavigation=api;if(typeof module!=='undefined')module.exports=api;
+ const api={focusProgress,rankingJumpFraction,doubleClickTracker,limits,minimum,target,input,zoomScale,create,motionDefaults,advanceMotion,advanceCoast,advanceRate,selectionTarget};root.CrateMapNavigation=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

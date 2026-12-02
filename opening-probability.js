@@ -6,6 +6,7 @@
 (function(root){
  'use strict';
  const SIDE=512,AREA=SIDE*SIDE,cache=new Map();
+ globalThis.CrateCacheDebug?.track('prob.opening',cache,513);
  const key=c=>c.y*SIDE+c.x;
  function geometric(t,n,limit=1000){return t>0?-Math.expm1(limit*Math.log1p(-t/n))/t:limit/n;}
  function search(get,x,y,maximum){const raw=[],move=get(y*SIDE+x)&8?2:1;let primary=0,radius=0;
@@ -107,7 +108,7 @@
   // initially empty Simpson interval. Tail omission is below 2e-15/cell.
   const lower=-36,upper=Math.log(Math.max(64,K*8)*total/rows[0][0]);let sums=new Float64Array(size);
   for(let a=lower;a<upper;a+=1){const b=Math.min(upper,a+1),fa=integrand(a),fm=integrand((a+b)/2),fb=integrand(b);sums=add(sums,integrate(a,b,fa,fm,fb,simpson(a,b,fa,fm,fb),2e-14/(upper-lower),18));}
-  rows.forEach(([h],i)=>out.set(h,Math.max(0,Math.min(1,sums[i]))));if(cache.size>512)cache.delete(cache.keys().next().value);cache.set(signature,out);return out;
+  rows.forEach(([h],i)=>out.set(h,Math.max(0,Math.min(1,sums[i]))));if(cache.size>512){globalThis.CrateCacheDebug?.evict('prob.opening');cache.delete(cache.keys().next().value);}cache.set(signature,out);return out;
  }
  const drain=steps=>{let p;do{p=steps.next();}while(!p.done);return p.value;};
  function fromNative(model,config){const {N,maximum,grid,statuses,radii,raw,counts,offsets,reverse}=model,targets=new Int32Array(N).fill(-1),hitCounts=new Uint32Array(AREA);let T=0;
@@ -168,7 +169,7 @@
  }
  // A coordinate is counted once. Prefer a possible landing on the origin;
  // otherwise distinguish a nearby candidate from an actual retry or ghost.
- function regularOrigins(data){
+ function regularOrigins(data,ghostCells){
   const {sampleCount:N,noCandidateOrigins}=data.probability,maximum=Math.sqrt(N);
   let retry=noCandidateOrigins,land=0,ghost=0,grid;
   function nearby(x,y){
@@ -188,28 +189,32 @@
     if(row.target!==id)continue;
     if(c.status!=='crate'&&row.raw.some(target=>target!==id))continue;
    }
-   if(c.status==='crate')land++;else if(c.status==='ghost')ghost++;else retry++;
+   if(c.status==='crate')land++;
+   else if(c.status==='ghost'){ghost++;ghostCells?.push([c.x,c.y]);}
+   else retry++;
   }
   return {total:N,retry,transfer:N-retry-land-ghost,land,ghost};
  }
 
  function openingSummary(model){
   const {targets,statuses,N,maximum,limit}=model.base;
-  const origins={total:N,retry:0,transfer:0,land:0,ghost:0};
+  const origins={total:N,retry:0,transfer:0,land:0,ghost:0},ghostCells=[];
   let ghostHits=0;
   for(let i=0;i<N;i++){
    const dest=targets[i],s=dest<0?0:statuses[dest];
    if(s===2)ghostHits++;
    if(dest<0)origins.retry++;
    else if(dest!==(Math.floor(i/maximum)+1)*SIDE+i%maximum+1)origins.transfer++;
-   else if(s===1)origins.land++;else if(s===2)origins.ghost++;else origins.retry++;
+   else if(s===1)origins.land++;
+   else if(s===2){origins.ghost++;ghostCells.push([dest&511,dest>>>9]);}
+   else origins.retry++;
   }
   // Frame zero chooses one candidate per origin. Each retry draws a new
   // origin, up to the same finite limit. Keep values smaller than Number.MIN_VALUE.
   const terminal=BigInt(model.T),denominator=BigInt(N)**BigInt(limit);
   const exhausted=BigInt(N-model.T)**BigInt(limit);
   const failure=terminal?exhausted+BigInt(ghostHits)*(denominator-exhausted)/terminal:denominator;
-  return {origins,outcome:{denominator:String(denominator),failureNumerator:String(failure)}};
+  return {origins,ghostCells,outcome:{denominator:String(denominator),failureNumerator:String(failure)}};
  }
 
  const flags=c=>(c.candidate?(+c.track|(+c.float<<1)):0)|(+c.primary<<2)|(+ (c.land===2)<<3);

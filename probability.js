@@ -10,6 +10,9 @@
  const PALETTE_NAMES={multi:_t('多色'),warm:_t('暖色'),cool:_t('冷色')};
  const MAX_MULTIPLIER=(M.MAP.w+M.MAP.h-1)**2;
  const cache=new Map(),randomCache=new Map(),exactCache=new Map(),exactForCell=new WeakMap();
+ globalThis.CrateCacheDebug?.track('prob.random',randomCache,8);
+ globalThis.CrateCacheDebug?.track('prob.regular',cache,32);
+ globalThis.CrateCacheDebug?.track('prob.exact',exactCache,32);
  const gcd=(a,b)=>b?gcd(b,a%b):a;
  function fraction(numerator,denominator){
   let a=numerator,b=denominator;while(b){const r=a%b;a=b;b=r;}
@@ -27,7 +30,7 @@
   // (N^L - F^L) / (N-F) is the integer geometric sum. Keep even tiny F^L/N^L.
   const perHitNumerator=S?(denominator-failureNumerator)/BigInt(S):0n;
   const value={denominator,perHitNumerator,failureNumerator,multiplierPerHit:perHitNumerator*BigInt(N),thresholds:new Map()};
-  if(exactCache.size>=32)exactCache.delete(exactCache.keys().next().value);exactCache.set(key,value);return value;
+  if(exactCache.size>=32){globalThis.CrateCacheDebug?.evict('prob.exact');exactCache.delete(exactCache.keys().next().value);}exactCache.set(key,value);return value;
  }
  function meetsThreshold(cell,minimum){
   if(minimum<=0)return true;
@@ -84,7 +87,7 @@
     probability:'cells[key].hits * perHitNumerator / denominator',multiplier:'cells[key].hits * perHitNumerator * sampleCount / denominator',finalFailure:'failureNumerator / denominator',
     note:'Decimal number fields are display approximations. These integer strings and hits define the exact finite-retry probabilities.'},
    scope:_t`全部 ${N} 个起点精确枚举；放箱前静态平地地图，固定逻辑帧；均匀独立起点模型；最多 ${limit} 轮；不是固定种子实机 RNG 分布`,cells,origins};
-  if(cache.size>=32)cache.delete(cache.keys().next().value);cache.set(signature,result);return result;
+  if(cache.size>=32){globalThis.CrateCacheDebug?.evict('prob.regular');cache.delete(cache.keys().next().value);}cache.set(signature,result);return result;
  }
  function computeRandom(world,limit=1000){
   if(!Number.isSafeInteger(limit)||limit<1||limit>1000)throw Error(_t('无效重试上限'));
@@ -135,7 +138,7 @@
     oneAttemptProbability:'cells[key].originFrameHits / (frameDistribution.period * sampleCount)',finalFailure:'failureNumerator / denominator',
     note:'Average fixed-frame finite-retry probabilities over all joint-period residues. Decimal fields, including hits and successCount, are display approximations / means.'},
    scope:_t`全部 ${N} 个起点 × ${period} 个等权帧余数精确平均；每次调用固定同一个帧至最多 ${limit} 轮结束；均匀独立起点、静态平地模型；不是实际游戏的时间或 PRNG 分布`,cells};
-  if(randomCache.size>=8)randomCache.delete(randomCache.keys().next().value);randomCache.set(signature,result);return result;
+  if(randomCache.size>=8){globalThis.CrateCacheDebug?.evict('prob.random');randomCache.delete(randomCache.keys().next().value);}randomCache.set(signature,result);return result;
  }
  function decorate(trace,{retryOrigin}={}){
   if(trace.probability)return trace;
@@ -162,6 +165,13 @@
    candidates:[],visits:[],start,end:start+duration,duration});
   trace.duration+=duration;return trace;
  }
+ // LandType 2 is Water and 6 is Beach. Beach is the amphibious-only
+ // surface. Synthetic off-map Buff cells have no land type.
+ function matchesSurface(land,filter){
+  if(filter==='water')return land===2;
+  if(filter==='land')return Number.isInteger(land)&&land>=0&&land!==2&&land!==6;
+  return true;
+ }
  function matches(cell,filter){return filter==='all'||cell.inside&&(filter==='water'?cell.land==='Water':cell.land!=='Water');}
  function alpha(cell,options={}){
   const {enabled,opacity,filter,minMultiplier}=settings(options);
@@ -172,8 +182,9 @@
  const paletteDefaults=Object.freeze({warmStart:'#fff080',warmMax:'#ff2e1f',coolStart:'#ebf9ff',coolMax:'#1499ff',opacityZero:.6,opacityStart:.3,opacity50:.5,opacity75:.6,opacityMax:.9,baselineFactor:1,labelMinRatio:.3,labelBase:'#fef371',labelMix:.5,labelStrokeRatio:.35});
  let paletteConfig={...paletteDefaults};
  const rgbCache=new Map(),validHex=value=>typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value);
+ globalThis.CrateCacheDebug?.track('prob.rgb',rgbCache,256);
  const paletteNumber=(configuration,key)=>{const value=configuration?.[key];return typeof value==='number'&&Number.isFinite(value)&&(key==='labelMix'||value>=0)?value:paletteDefaults[key];};
- function rgb(value){if(!rgbCache.has(value)){rgbCache.set(value,value.slice(1).match(/../g).map(v=>parseInt(v,16)));if(rgbCache.size>256)rgbCache.delete(rgbCache.keys().next().value);}return rgbCache.get(value);}
+ function rgb(value){if(!rgbCache.has(value)){rgbCache.set(value,value.slice(1).match(/../g).map(v=>parseInt(v,16)));if(rgbCache.size>256){globalThis.CrateCacheDebug?.evict('prob.rgb');rgbCache.delete(rgbCache.keys().next().value);}}return rgbCache.get(value);}
  function configurePalette(value){let changed=false;for(const key of Object.keys(paletteDefaults)){
   const raw=value?.[key],next=typeof paletteDefaults[key]==='number'?typeof raw==='number'&&Number.isFinite(raw)&&(key==='labelMix'||raw>=0)?raw:undefined:validHex(raw)?raw.toLowerCase():undefined;
   if(next!==undefined&&paletteConfig[key]!==next){paletteConfig[key]=next;changed=true;}
@@ -181,6 +192,7 @@
  const paletteSettings=()=>({...paletteConfig});
  const rangePosition=(value,maximum)=>value<=1||maximum<=1?0:Math.max(0,Math.min(1,Math.log(value)/Math.log(maximum)));
  const opacityCurves=new Map();
+ globalThis.CrateCacheDebug?.track('prob.alpha',opacityCurves,32);
  function opacityCurve(maximum,configuration=paletteConfig){
   maximum=Number.isFinite(maximum)?Math.max(0,maximum):0;
   const values=['opacityZero','opacityStart','opacity50','opacity75','opacityMax'].map(key=>paletteNumber(configuration,key));
@@ -190,7 +202,7 @@
   points.sort((a,b)=>a[0]-b[0]);for(const point of points)Object.freeze(point);Object.freeze(points);
   const slopes=points.slice(1).map((p,i)=>(p[1]-points[i][1])/(p[0]-points[i][0]));
   const curve=value=>{if(configuration?.difference)value=Math.abs(value);if(!(value>0))return points[0][1];for(let i=1;i<points.length;i++)if(value<=points[i][0])return Math.max(0,points[i-1][1]+(value-points[i-1][0])*slopes[i-1]);return points.at(-1)[1];};curve.points=points;
-  if(opacityCurves.size>=32)opacityCurves.delete(opacityCurves.keys().next().value);opacityCurves.set(key,curve);return curve;
+  if(opacityCurves.size>=32){globalThis.CrateCacheDebug?.evict('prob.alpha');opacityCurves.delete(opacityCurves.keys().next().value);}opacityCurves.set(key,curve);return curve;
  }
  const paletteOpacity=(value,maximum,configuration=paletteConfig)=>opacityCurve(maximum,configuration)(value);
  function labelSize(scale,base=12,configuration=paletteConfig){return Math.max(base,30*scale*paletteNumber(configuration,'labelMinRatio'));}
@@ -225,6 +237,6 @@
  const format=value=>value===0?'0':value>=10?value.toFixed(1):value.toFixed(2).replace(/\.?0+$/,'');
  function settings(value={}){return {enabled:value.enabled!==false,showBaselineValues:value.showBaselineValues===true,showBlocked:value.showBlocked!==false,opacity:typeof value.opacity==='number'&&Number.isFinite(value.opacity)?Math.max(0,Math.min(1,value.opacity)):.55,filter:FILTERS.includes(value.filter)?value.filter:'all',palette:PALETTES.includes(value.palette)?value.palette:'warm',minMultiplier:typeof value.minMultiplier==='number'&&Number.isFinite(value.minMultiplier)?Math.max(0,Math.min(MAX_MULTIPLIER,value.minMultiplier)):0};}
  function clearCache(){cache.clear();randomCache.clear();I.clearCache();}
- const api={compute,computeRandom,decorate,exactFraction,meetsThreshold,clearCache,matches,alpha,color,labelColor,paletteDefaults,paletteSettings,configurePalette,paletteOpacity,opacityCurve,labelSize,labelStrokeWidth,heatStyle,legend,legendValue,format,settings,FILTERS,PALETTES,PALETTE_NAMES,MAX_MULTIPLIER};
+ const api={compute,computeRandom,decorate,exactFraction,meetsThreshold,clearCache,matches,matchesSurface,alpha,color,labelColor,paletteDefaults,paletteSettings,configurePalette,paletteOpacity,opacityCurve,labelSize,labelStrokeWidth,heatStyle,legend,legendValue,format,settings,FILTERS,PALETTES,PALETTE_NAMES,MAX_MULTIPLIER};
  if(typeof module!=='undefined')module.exports=api;root.CrateProbability=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

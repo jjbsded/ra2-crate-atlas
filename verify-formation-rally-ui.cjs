@@ -9,10 +9,22 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   // Exercise the download fallback in browsers without the save picker.
   await page.addInitScript(()=>{window.showSaveFilePicker=undefined;});
   await page.addInitScript(()=>localStorage.setItem('crate-atlas.language.v1','zh-CN'));
+  await page.addInitScript(()=>{
+   const post=Worker.prototype.postMessage;
+   Worker.prototype.postMessage=function(message,...args){
+    if(message.action==='start'&&message.input?.rally&&!('finiteMs' in message)){
+     const run=window.rallyRun={quotas:message.input.rally.quotas};
+     this.addEventListener('message',({data})=>{
+      if(data.ids)Object.assign(run,{quotas:data.allocation||run.quotas,value:data.value,peak:data.peakValue,tolerance:data.tolerance});
+     });
+    }
+    return post.call(this,message,...args);
+   };
+  });
   await page.route('**/language-settings.js*',r=>r.fulfill({contentType:'application/javascript',body:'window.CrateLanguageSettings={saved:"zh-CN"};'}));
   await page.goto(process.env.SIM_BASE+'maps.html');
   await wait(()=>!!document.querySelector('#mapFile').onchange);
-  if(process.env.SIM_EDITION==='toy')await wait(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy);
+  await el('version').selectOption('yr');
   await el('mapFile').setInputFiles(process.env.SIM_FIXTURE);
   await page.waitForFunction(file=>window.CrateMapViewer?.state.data?.metadata.filename===file&&CrateMapViewer.simulation.model&&!CrateMapViewer.state.busy,path.basename(process.env.SIM_FIXTURE),{timeout:120000});
   await el('regionToggle').click();
@@ -46,25 +58,23 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
    assert(await el(id).isVisible());assert.equal(await el(id).inputValue(),n);
   }
   assert.equal(await el('formationLockCounts').locator('..').innerText(),'跨区锁定数量');
-  const verifyQuantityState=async auto=>{
-   assert.equal(await el('formationAutoAllocate').isChecked(),auto);
-   for(const suffix of ['Guard','Mobile','Reserve','Total','Tolerance']){
-    const field=el('formation'+suffix);
-    const inactive=['Total','Tolerance'].includes(suffix)?!auto:auto;
-    assert.equal(await field.isEditable(),!inactive,suffix);
-    const [labelColor,inputColor]=await field.evaluate(n=>[getComputedStyle(n.closest('label')).color,getComputedStyle(n).color]);
-    assert.equal(labelColor==='rgb(119, 138, 150)',inactive,suffix);
-    if(inactive)assert.equal(labelColor,inputColor,suffix);
+  const setAuto=async enabled=>{
+   for(const id of ['formationLockGuard','formationLockMobile']){
+    const lock=el(id);if((await lock.getAttribute('aria-pressed')==='true')===enabled)await lock.click();
    }
+  };
+  const verifyQuantityState=async auto=>{
+   for(const suffix of ['Guard','Mobile','Reserve','Total'])assert(await el('formation'+suffix).isEditable());
+   assert.equal(await el('formationTolerance').isEditable(),auto);
    const centerGap=await el('formationTotal').evaluate(n=>{
     const middle=e=>{const b=e.getBoundingClientRect();return b.top+b.height/2;};
-    return middle(n)-middle(n.closest('label').querySelector('span'));
+    return middle(n)-middle(n.labels[0]);
    });
-   assert(Math.abs(centerGap)<1,'Total label and field must share a vertical center');
+   assert(Math.abs(centerGap)<1);
   };
   await verifyQuantityState(true);
-  await el('formationAutoAllocate').uncheck();await verifyQuantityState(false);
-  assert(!(await el('formationTotal').isEditable()));assert.equal(await el('formationTotal').inputValue(),'0');
+  await setAuto(false);await verifyQuantityState(false);
+  assert.equal(await el('formationTotal').inputValue(),'0');
   await el('formationGuard').fill('1');assert.equal(await el('formationTotal').inputValue(),'1');
   async function completed(existingChoice){
    await el('formationStart').click();
@@ -89,7 +99,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   const records=JSON.parse(await read(history+'.rally')),current=records[0];
   assert(records.some(r=>r.context===reserve.context));assert.deepEqual(current.quotas,[1,3,2]);assert.deepEqual(current.roles.slice().sort(),[0,1,1,1]);assert(current.ids.every(id=>cells.includes(((id&511)*1024)+(id>>>9))));
   assert.equal(await read(history),old);
-  assert.equal(current.roleRule,'placement-order-v1');assert((await el('formationBest').getAttribute('title')).includes('2–4 号可集结'));
+  assert.equal(current.roleRule,'placement-order-v1');assert.equal(await el('formationBest').count(),0);
   async function checkNumbers(record){
    await page.waitForFunction(ids=>{
     const v=CrateMapViewer,s=v.state,old=s.selected;
@@ -216,7 +226,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
     return sum/((2*r-1)**2);
    },{cells,guardUnit});
    const value=await el('formationCurrent').innerText();
-   if(await el('formationAutoAllocate').isChecked()){
+   if(await el('formationTolerance').isEnabled()){
     assert(value.startsWith('当前格局绝对期望 '+format(expected)+'×\n(')&&value.includes('Max:'),value);
    }else{
     assert.equal(value.split('\n')[0],'当前格局绝对期望 '+format(expected)+'×');
@@ -232,8 +242,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   // differs in manual mode, while the total and surrounding board still match.
   const relabeled=structuredClone(originalPlan);relabeled.placements.find(o=>o.id===guardUnit).id='sim-'+require('node:crypto').randomUUID();
   await editPlan(relabeled);await checkCurrent(false);
-  await el('formationAutoAllocate').check();await wait(()=>document.querySelector('#formationCurrent').textContent.includes('Max:'));
-  await checkCurrent(true);await el('formationAutoAllocate').uncheck();
+  await setAuto(true);await wait(()=>document.querySelector('#formationCurrent').textContent.includes('Max:'));
+  await checkCurrent(true);await setAuto(false);
   const unrelated=structuredClone(originalPlan),outside=await page.evaluate(keys=>{
    const v=CrateMapViewer;return v.state.cells.find(c=>!keys.includes(CrateRegionStatistics.key(c))&&v.simulation.model.placement('MTNK',c.x,c.y).allowed);
   },cells);
@@ -254,8 +264,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   await inspectRegion(resizedBoard);assert(!(await el('formationCurrent').innerText()).includes('同配置历史最优'));
   await inspectRegion(snapshot);await checkCurrent(true);
   console.log('PASS manual board score, restored counts and roles, auto totals, legacy records and region/other-unit history isolation');
+  const labeledPlan=await exportPlan();await setAuto(true);
   await el('formationClearLabels').click();
   await wait(()=>document.querySelector('#formationGuard').value==='0'&&document.querySelector('#formationMobile').value==='4');
+  await el('editUndo').click();assert.deepEqual((await exportPlan()).formationLabels,labeledPlan.formationLabels);
+  await el('editRedo').click();assert.equal((await exportPlan()).formationLabels.length,0);
   for(const part of ['仅区域划分','仅模拟放置']){
    await el('regionRestore').setInputFiles({name:'labels.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(snapshot))});
    await el('mapBackupChoice').getByRole('button',{name:part}).click();
@@ -263,7 +276,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
    if(part==='仅区域划分')assert.equal((await exportPlan()).formationLabels.length,0);
    else await checkNumbers(current);
   }
-  await el('formationGuard').fill('0');await el('formationMobile').fill('4');await el('formationReserve').fill('0');await completed('fixed');
+  await el('formationGuard').fill('0');await el('formationMobile').fill('4');await el('formationReserve').fill('0');await setAuto(false);await completed('fixed');
   const pinned=JSON.parse(await read(history+'.rally'))[0];assert.deepEqual(pinned.quotas,[0,4,0]);await checkNumbers(pinned);
   const mixed=await page.evaluate(()=>{
    const m=CrateMapViewer.simulation.model,src=structuredClone(m.source);
@@ -304,21 +317,21 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   await page.evaluate(()=>{CrateMapViewer.state.selected=null;});
   await el('formationGuard').fill('100');await el('formationMobile').fill('100');await el('formationReserve').fill('25');
   await el('formationStart').click();
-  await wait(()=>document.querySelector('#formationBest').textContent.includes('预备 25')||document.querySelector('#formationStatus').textContent.includes('失败'));
+  await wait(()=>window.rallyRun?.quotas[2]===25&&Number.isFinite(rallyRun.value)||document.querySelector('#formationStatus').textContent.includes('失败'));
   async function pause(){
-   await el('formationPause').click();
+   await page.locator('#formationStart[data-searching="true"]').click();
    await wait(()=>document.querySelector('#formationStatus').textContent.includes('已暂停，已应用'));
    await wait(()=>!CrateMapViewer.simulation.waiting&&!CrateMapViewer.state.busy);
    assert.equal(await placements(),200);
   }
-  await wait(()=>CrateMapViewer.simulation.model.plan.placements.length===200&&!document.querySelector('#formationPause').disabled);
+  await wait(()=>CrateMapViewer.simulation.model.plan.placements.length===200&&document.querySelector('#formationStart').dataset.searching==='true');
   await el('formationReserve').fill('26');
   await page.waitForTimeout(2300);
-  assert((await el('formationBest').innerText()).includes('预备 25'),'A numeric draft does not interrupt the worker');
+  assert.equal(await page.evaluate(()=>rallyRun.quotas[2]),25,'A numeric draft does not interrupt the worker');
   await el('formationReserve').press('Enter');
-  await wait(()=>document.querySelector('#formationBest').textContent.includes('预备 26')&&!document.querySelector('#formationExistingDialog').open);
+  await wait(()=>rallyRun.quotas[2]===26&&Number.isFinite(rallyRun.value)&&!document.querySelector('#formationExistingDialog').open);
   await el('formationReserve').fill('25');await el('formationReserve').press('Tab');
-  await wait(()=>document.querySelector('#formationBest').textContent.includes('预备 25'));
+  await wait(()=>rallyRun.quotas[2]===25&&Number.isFinite(rallyRun.value));
   await pause();const paused=JSON.parse(await read(history+'.rally'))[0],allowed=new Set(larger);
   assert.equal(paused.roles.filter(x=>x===0).length,100);assert(paused.ids.every(id=>allowed.has((id&511)*1024+(id>>>9))));
   await page.evaluate(()=>CrateMapViewer.probabilityPolicy.setMode('opening'));
@@ -353,7 +366,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
    return [style.backgroundColor,style.border,style.padding,style.maxWidth,button.margin,button.border,button.padding];
   });
   const existingAppearance=await appearance(policy);
-  await policy.locator('[value=rearrange]').click();await wait(()=>document.querySelector('#formationBest').textContent.includes('固守 99'));
+  await policy.locator('[value=rearrange]').click();await wait(()=>rallyRun.quotas[0]===99&&Number.isFinite(rallyRun.value));
   await pause();
   const arranged=JSON.parse(await read(history+'.rally'))[0];assert.deepEqual(arranged.quotas,[99,101,25]);
   assert.equal(arranged.roles.filter(v=>!v).length,99);assert.equal(arranged.mode,'regular');
@@ -363,10 +376,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   const countValues=()=>Promise.all(['formationGuard','formationMobile','formationReserve'].map(id=>el(id).inputValue()));
   assert(!await el('formationLockCounts').isChecked());
   await el('formationLockCounts').check();await selectRegion(bRegion.id);assert.deepEqual(await countValues(),['99','101','25']);
-  await el('formationLockCounts').uncheck();assert.deepEqual(await countValues(),['0','0','0']);
+  await setAuto(true);await el('formationLockCounts').uncheck();assert.deepEqual(await countValues(),['0','0','0']);await setAuto(false);
   for(const [id,n] of [['formationGuard','1'],['formationMobile','2'],['formationReserve','1']]){await el(id).fill(n);await el(id).press('Enter');}
-  await page.waitForTimeout(2250);assert((await el('formationBest').innerText()).includes('固守 99'));
-  assert(await el('formationPause').isEnabled());assert(await el('formationStart').isEnabled());
+  await page.waitForTimeout(2250);assert.equal(await page.evaluate(()=>rallyRun.quotas[0]),99);
+  assert.equal(await el('formationStart').innerText(),'开始搜索');assert(await el('formationStart').isEnabled());
   const handoff=async action=>{
    await el('formationStart').evaluate((button,edge)=>button.scrollIntoView({block:edge}),action==='escape'?'start':'end');
    await el('formationStart').click();
@@ -380,7 +393,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
    await dialog.waitFor({state:'hidden'});
   };
   for(const action of ['cancel','escape']){
-   await handoff(action);assert(await el('formationPause').isEnabled());assert((await el('formationBest').innerText()).includes('固守 99'));
+   await handoff(action);assert.equal(await el('formationStart').innerText(),'开始搜索');assert.equal(await page.evaluate(()=>rallyRun.quotas[0]),99);
   }
   await handoff('switch');
   await wait(()=>document.querySelector('#formationStatus').textContent.includes('已穷举'));
@@ -392,7 +405,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   for(const layer of [aLabels,bLabels])assert(layer.cells.every(([id])=>positions.has(id)));
   assert.equal(adopted.formationReserves.find(r=>r.region===a.id&&r.type==='MTNK').count,25);
   assert.equal(adopted.formationReserves.find(r=>r.region===bRegion.id&&r.type==='MTNK').count,1);
-  await selectRegion(a.id);assert.deepEqual(await countValues(),['99','101','25']);
+  await setAuto(true);await selectRegion(a.id);assert.deepEqual(await countValues(),['99','101','25']);
   await el('formationType').selectOption('HYD');assert.deepEqual(await countValues(),['0','0','0']);
   await el('formationReserve').fill('7');await el('formationReserve').press('Enter');
   const withShipReserve=await exportPlan();
@@ -407,10 +420,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   await wait(()=>!document.querySelector('#regionRestore').value&&document.querySelector('#formationGuard').value==='99');
   assert.deepEqual(await countValues(),['99','101','25']);
   await selectRegion(bRegion.id);assert.deepEqual(await countValues(),['1','2','1']);
-  assert(!await el('formationAutoAllocate').isChecked());assert(await el('formationTolerance').isDisabled());
-  await el('formationAutoAllocate').check();assert.equal(await el('formationTolerance').inputValue(),'5');
+  assert(await el('formationTolerance').isEnabled());
+  await setAuto(true);assert.equal(await el('formationTolerance').inputValue(),'5');
   assert(await el('formationTotal').isEditable());assert.equal(await el('formationTotal').inputValue(),'4');
-  for(const id of ['formationGuard','formationMobile','formationReserve'])assert(!(await el(id).isEditable()));
+  for(const id of ['formationGuard','formationMobile','formationReserve'])assert(await el(id).isEditable());
   // The historical maximum can come from a different split of the same total.
   // Use distinct scores to catch the wrong comparison even when the search
   // happens to rediscover a previously tested layout on this tiny board.
@@ -419,7 +432,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   assert(matching);
   const comparisonPeak=Math.max(1000,matching.value*2);
   await page.evaluate(({key,row,peak})=>{
-   const seed={...row,context:'test-peak',roleRule:'placement-order-v1',peakValue:peak,quotas:[0,3,1]};
+   const seed={...row,context:'test-peak',roleRule:'placement-order-v1',peakValue:peak,peakPlan:{ids:row.ids,roles:row.roles},quotas:[0,3,1]};
    const rows=[seed,{...seed,board:'different-board',peakValue:peak*3},{...seed,quotas:[0,3,2],peakValue:peak*4}];
    localStorage.setItem(key,JSON.stringify(rows));
   },{key:history+'.auto',row:matching,peak:comparisonPeak});
@@ -428,8 +441,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   assert.deepEqual(await countValues(),['0','0','4']);
   assert.equal(await placements(),200);
   const chosen=JSON.parse(await read(history+'.auto'))[0];
-  const resultText=await el('formationBest').innerText();
-  assert(resultText.includes(format(chosen.value)+'×'+comparison(chosen.value,comparisonPeak)),resultText);
+  await page.waitForFunction(expected=>document.querySelector('#formationCurrent').innerText.includes(expected),
+   format(chosen.value)+'×'+comparison(chosen.value,comparisonPeak));
   await page.evaluate(({key,old})=>{
    const saved=JSON.parse(localStorage.getItem(key)).filter(r=>r.context!=='test-peak');
    localStorage.setItem(key,JSON.stringify(saved.concat(JSON.parse(old||'[]'))));
@@ -462,19 +475,19 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   assert(excludedPosts.every(id=>transit.includes(id)),'excluded vehicles provide transit lanes');
   await el('formationTolerance').fill('100');await el('formationTolerance').press('Enter');
   await wait(()=>document.querySelector('#formationReserve').value==='12'&&document.querySelector('#formationMobile').value==='0');
-  assert.deepEqual(await countValues(),['0','0','12']);assert(await el('formationPause').isEnabled());
+  assert.deepEqual(await countValues(),['0','0','12']);assert.equal(await el('formationStart').innerText(),'搜索中');
   await el('formationTotal').fill('16');await page.waitForTimeout(2150);
   assert.equal(await el('formationTotal').inputValue(),'16');assert.deepEqual(await countValues(),['0','0','12']);
   await el('formationTotal').press('Enter');
-  await wait(()=>document.querySelector('#formationBest').textContent.includes('预备 16')&&!document.querySelector('#formationExistingDialog').open);
+  await wait(()=>rallyRun.quotas[2]===16&&Number.isFinite(rallyRun.value)&&!document.querySelector('#formationExistingDialog').open);
   await el('formationTotal').fill('12');await el('formationTotal').press('Tab');
-  await wait(()=>document.querySelector('#formationBest').textContent.includes('预备 12'));
+  await wait(()=>rallyRun.quotas[2]===12&&Number.isFinite(rallyRun.value));
   await pause();await el('formationTolerance').fill('0');await el('formationTolerance').press('Tab');
-  await wait(()=>{const m=document.querySelector('#formationBest').title.match(/本次最高 ([\d,.]+)× · 容差下限 ([\d,.]+)×/);return m&&m[1]===m[2]&&document.querySelector('#formationStatus').textContent.includes('已暂停');});
+  await wait(()=>rallyRun.tolerance===0&&Math.abs(rallyRun.value-rallyRun.peak)<=1e-10&&document.querySelector('#formationStatus').textContent.includes('已暂停'));
   assert.equal((await countValues()).reduce((s,v)=>s+Number(v),0),12);
   await el('formationTotal').fill('15');await el('formationTotal').press('Enter');
   assert.equal((await countValues()).reduce((s,v)=>s+Number(v),0),15);
-  await el('formationAutoAllocate').uncheck();assert(!(await el('formationTotal').isEditable()));
+  await setAuto(false);assert(await el('formationTotal').isEditable());await setAuto(true);
   for(const id of ['formationGuard','formationMobile','formationReserve'])assert(await el(id).isEditable());
   console.log('PASS automatic allocation, editable total and tolerance, deployment removal and exported reserves');
   const loadPlan=async(data,part)=>{
@@ -502,7 +515,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   await page.mouse.click(...xy);
   await wait(()=>document.querySelector('#regionActionStatus').textContent.includes('并入'));
   const filled=await exportPlan();assert.deepEqual(filled.selection.regions.find(r=>r.id===bRegion.id).cells.slice().sort(),snapshot.selection.regions[0].cells.slice().sort());
-  await expectCounts(1,3,0);
+  await expectCounts(1,3,0);await setAuto(false);
   await el('formationGuard').fill('2');await el('formationMobile').fill('0');await completed('rearrange');
   await wait(()=>{const v=CrateMapViewer,s=v.state,saved=s.selected;try{return v.simulation.model.current().objects.filter(o=>o.placed).every(o=>{s.selected=s.lookup.get(o.x+','+o.y);return Number(v.mapOptions().selectedFormationNumber)>0;});}finally{s.selected=saved;}});
   const reduced=await exportPlan(),posts=reduced.formationLabels.flatMap(layer=>layer.cells);
@@ -520,7 +533,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   await el('formationGuard').fill('0');await el('formationStart').click();
   await wait(()=>CrateMapViewer.simulation.model.current().objects.every(o=>!o.placed)&&!CrateMapViewer.simulation.waiting);
   assert.deepEqual((await exportPlan()).formationLabels,[]);
-  console.log('PASS filled region reassignment, reduced and zero formations, placement order and legacy tag migration');
+  console.log('PASS filled region reassignment, reduced and zero formations, placement order and legacy tag migration');await setAuto(true);
   await loadPlan(snapshot,'全部导入');await expectCounts(1,3,2);
   await el('formationReserve').fill(String(Number.MAX_SAFE_INTEGER));await el('formationReserve').press('Enter');
   assert.equal(await el('formationTotal').inputValue(),'9007199254740995');
@@ -546,13 +559,17 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   await loadPlan(snapshot,'仅区域划分');await expectCounts(0,0,2);
   await el('simulationRestoreCache').click();await expectCounts(1,3,2);
   await page.evaluate(()=>{
-   const key=Object.keys(localStorage).find(k=>k.startsWith('crate-simulation-v1:')&&JSON.parse(localStorage[k]).formationLabels?.length);
+   const state=CrateMapViewer.state,key='crate-simulation-v1:'+(state.editMapSha||state.data.metadata.sourceSha256)+':'+state.data.metadata.version;
    const legacy=JSON.parse(localStorage[key]);delete legacy.formationLabels;localStorage[key]=JSON.stringify(legacy);
-   window.previousFormationModel=CrateMapViewer.simulation.model;
   });
+  await page.goto(process.env.SIM_BASE+'maps.html');
+  await wait(()=>!!document.querySelector('#mapFile').onchange);
+  await el('version').selectOption('yr');
   await el('mapFile').setInputFiles(process.env.SIM_FIXTURE);
-  await wait(()=>CrateMapViewer.simulation.model&&CrateMapViewer.simulation.model!==window.previousFormationModel&&!CrateMapViewer.state.busy);
+  await page.waitForFunction(sha=>window.CrateMapViewer?.state.data?.metadata.sourceSha256===sha&&CrateMapViewer.simulation.model&&!CrateMapViewer.state.busy,snapshot.mapSha256,{timeout:120000});
   await loadPlan(snapshot,'仅区域划分');
+  await el('regionEditorTab').click();
+  await el('formationSettings').locator('summary').click();
   await el('simulationRestoreCache').click();await expectCounts(0,4,2);
   console.log('PASS same-region edits, undo/redo, resized partitions, lock, plan import, labeled and legacy saved edits');
   assert.deepEqual(errors,[]);
@@ -560,6 +577,6 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   console.log('PASS region handoff, cancellation, both regions retain applied labels, selective plan round trip and table defaults');
   console.log('PASS '+process.env.SIM_EDITION+' 200 deployed units + 25 shared reserves, region size '+larger.length+', pause/apply and resume.');
   console.log('PASS '+process.env.SIM_EDITION+' ordinary and rally searches, shared reserve only, exact deployment counts, separate histories, native mixed-mobility identity.');
- }catch(e){console.error('UI status',await el('formationStatus').textContent({timeout:1000}).catch(()=>''));throw e;}
+ }catch(e){console.error('UI status',await el('formationStatus').textContent({timeout:1000}).catch(()=>''),await page.evaluate(()=>({run:window.rallyRun,counts:['formationGuard','formationMobile','formationReserve','formationTotal'].map(id=>document.getElementById(id)?.value)})).catch(()=>null));throw e;}
  finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

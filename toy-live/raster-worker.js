@@ -1,6 +1,6 @@
 /* Use the same pixel compositor as the UI, with an independent scene owner. */
 'use strict';
-importScripts('mixed-painter.js','../map-artwork.js');
+importScripts('../cache-debug.js','mixed-painter.js','../map-artwork.js');
 let scene=null,paint=null,buckets=null;
 self.onmessage=({data})=>{const{id}=data;try{
  if(data.scene){

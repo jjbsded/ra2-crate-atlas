@@ -5,6 +5,7 @@
   let generation=0,request=0,worker=null,workerSource=null,workerPlan=null,sourceKey=0,planKey=0,flight=null,timer=null,patches=new Map(),visualPlan=null,baseGround=null,baseObjects=null,last=null,rejectScene=null;
   const wrapped=new WeakMap(),snapshots=new WeakMap();
   const unfinished=new Map(),grounds=new Map(),groundBudget=96*1024*1024;let groundBytes=0;
+  globalThis.CrateCacheDebug?.watch('sim.ground',grounds,()=>({entries:grounds.size,bytes:groundBytes,limit:groundBudget}));
   function clearGrounds(){grounds.clear();groundBytes=0;}
   function cacheGround(key,image){
    const previous=grounds.get(key);
@@ -14,7 +15,7 @@
    grounds.set(key,{image,bytes});groundBytes+=bytes;
    while(groundBytes>groundBudget||grounds.size>512){
     const [oldest,entry]=grounds.entries().next().value;
-    groundBytes-=entry.bytes;grounds.delete(oldest);
+    globalThis.CrateCacheDebug?.evict('sim.ground',entry.bytes);groundBytes-=entry.bytes;grounds.delete(oldest);
    }
   }
   const diagnostics={decoded:0,groundHits:0,published:0,lastDecodeMs:0,lastPublishMs:0};
@@ -25,6 +26,7 @@
   // Resolve edits at native resolution before scaling or applying object opacity.
   // A small border supplies actual neighboring pixels to the zoom filter.
   const blockSize=512,border=2,blockCache=new Map(),maxBlocks=32;
+  globalThis.CrateCacheDebug?.watch('sim.blocks',blockCache,()=>({...globalThis.CrateCacheDebug.images([...blockCache.values()].map(e=>e.image)),entryLimit:maxBlocks}));
   function editedBlocks(tiles,width,height,sx,sy,sw,sh){
    const blocks=new Map();
    const viewLeft=Math.max(0,Math.floor(sx/blockSize)*blockSize),viewTop=Math.max(0,Math.floor(sy/blockSize)*blockSize);
@@ -54,7 +56,7 @@
    }
    let image=old?.image;
    if(!image&&blockCache.size>=maxBlocks){
-    const oldest=blockCache.keys().next().value;image=blockCache.get(oldest).image;blockCache.delete(oldest);
+    const oldest=blockCache.keys().next().value;image=blockCache.get(oldest).image;globalThis.CrateCacheDebug?.evict('sim.blocks',image.width*image.height*4);blockCache.delete(oldest);
    }
    image||=document.createElement('canvas');
    if(image.width!==w+2*border)image.width=w+2*border;
@@ -91,7 +93,12 @@
     for(const block of blocks.values())art.tile(ctx,rasterBlock(base,layer,block),block.x,block.y,block.w,block.h,border);
     ctx.restore();
    }
+   let preview=null;
    const result={width,height,
+    get navigationPreview(){
+     const source=base.navigationPreview;if(!source)return null;
+     return preview??=wrap(source,layer,tiles,true);
+    },
     prepareThumbnail(crop,size){
      const pending=base.prepareThumbnail?.(crop,size);if(!pending)return null;
      const selected=[...tiles.values()];
@@ -152,7 +159,7 @@
    return new Promise((resolve,reject)=>{
     rejectScene=reject;
     if(!worker){
-     const owner=new Worker(new URL('live/worker.js?v='+(root.CrateWebConfig?.liveVersion||1),document.baseURI));
+     const owner=new Worker(new URL('live/worker.js?v='+(root.CrateWebConfig?.liveVersion||1),document.baseURI));globalThis.CrateCacheDebug?.attach(owner);
      worker=owner;
      const failed=e=>{
       if(worker!==owner)return;
@@ -211,7 +218,7 @@
    return right>x&&bottom>y?[x,y,right-x,bottom-y]:null;
   }
   async function paint(){timer=null;if(flight||!last)return;const {model,url,revision,bulk,plan}=last;
-   const s=getState(),points=[...model.changesSince(visualPlan,plan)].map(key=>s.lookup.get(key)).filter(Boolean);
+   const s=getState(),points=[...model.changesSince(visualPlan,plan,true)].map(key=>s.lookup.get(key)).filter(Boolean);
    const box=bounds(points,s.data.rendering);
    // The viewport determines tile order. A completed plan covers offscreen edits too.
    const progressive=unfinished.size>0||(bulk&&points.length>24)||(box&&box[2]*box[3]>3000000);

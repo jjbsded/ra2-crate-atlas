@@ -9,22 +9,7 @@
   document.querySelector('.app-header .eyebrow').hidden=true;document.querySelector('.app-header p').hidden=true;
   $('version').value='yr';
   for(const selector of ['#dropzone .file-label','#dropzone>div','#dropzone>label','#resourcesOpen','#resourceSummary'])document.querySelector(selector)?.setAttribute('hidden','');
-  $('terrain3dRelief').closest('label').hidden=true;
-  $('terrain3dDialog').querySelector('.eyebrow').textContent=t(original?'TOY / 原版贴图 3D':'TOY / 简化 3D');
   $('terrain3dLoading').textContent=t(original?'正在生成附近的原版贴图 3D 地形…':'正在生成附近的简化 3D 地形…');
-  document.querySelector('.terrain3d-gesture').textContent=t('单指旋转 · 双指平移 / 缩放 · 轻点选格 · 滚轮缩放 · 右键平移');
-  const decorationLabel=$('terrain3dDecorations').closest('label');
-  for(const child of [...decorationLabel.childNodes])if(child.nodeType===3)child.textContent=t(original?'桥梁 / 地形对象 / 建筑单位':'桥梁 / 对象符号');
-  const scope=$('terrain3dRiskScope').nextElementSibling;
-  scope.textContent=t(original?'蓝色仅示高差条件，未标色不代表可通行；3D 几何仅作地形示意，不演示完整寻路。':'蓝色仅示高差条件，未标色不代表可通行；外观为简化符号，不演示完整寻路。');
-  // Collapsible controls/details preserve a useful viewport on narrow screens
-  // and in phone landscape; desktop keeps both expanded.
-  const compact3d=matchMedia('(max-width:760px), (pointer:coarse), (max-height:600px)').matches;
-  for(const [selector,id,label]of [['.terrain3d-controls','toy3dControls','视角与图层'],['.terrain3d-footer','toy3dDetails','格子信息与判定']]){
-   const content=document.querySelector(selector),wrapper=document.createElement('details'),summary=document.createElement('summary');
-   wrapper.id=id;wrapper.className='toy-3d-panel';wrapper.open=!compact3d;summary.textContent=t(label);content.before(wrapper);wrapper.append(summary,content);
-  }
-  document.querySelector('.terrain3d-header').after($('terrain3dError'));
   $('officialMapAnalyze').textContent=t('打开地图');
   CrateMapPlatform.catalog().then(data=>{
    if(data.scope?.completeModes&&data.scope.modes.length===2&&data.scope.modes.includes('standard')&&data.scope.modes.includes('teamgame'))document.querySelector('.official-maps-note').textContent=t('本版收录全部作战和小队联盟官方地图；其他模式未收录。');
@@ -44,10 +29,9 @@
    }
   }).catch(()=>{});
   $('mapInteractionHint').textContent=t('单指拖动平移，轻点选格；双指缩放。');
-  const toolbar=document.querySelector('.canvas-tools'),settings=document.createElement('details'),summary=document.createElement('summary');settings.id='toyDisplaySettings';summary.textContent=t('图层与显示设置');settings.append(summary);settings.open=!matchMedia('(max-width:760px), (pointer: coarse) and (max-width:1100px), (orientation:landscape) and (max-height:600px) and (max-width:1200px)').matches;
-  const children=[...$('workspace').children],start=children.indexOf($('probabilityNote')),end=children.indexOf(toolbar);
-  toolbar.before(settings);for(const child of children.slice(start,end))settings.append(child);
+  $('mapDisplaySettings').open=!matchMedia('(max-width:760px), (pointer: coarse) and (max-width:1100px), (orientation:landscape) and (max-height:600px) and (max-width:1200px)').matches;
   if(matchMedia('(pointer: coarse)').matches)$('minimap').checked=false;
+  if(matchMedia('(pointer:coarse) and (max-width:760px), (pointer:coarse) and (orientation:landscape) and (max-width:1000px) and (max-height:600px)').matches&&$('wideView').getAttribute('aria-pressed')!=='true')$('wideView').click();
  }else{
   document.title=t('箱子生成演示·Toy简略版(建议使用电脑端)');
   document.querySelector('h1').textContent=t('箱子生成演示');

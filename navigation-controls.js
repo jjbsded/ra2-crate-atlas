@@ -8,11 +8,13 @@
   const header=document.createElement('div');header.className='region-title-tuning-header';const title=document.createElement('span');title.textContent=t('调试');
   const toggle=document.createElement('button');toggle.type='button';toggle.textContent='−';toggle.setAttribute('aria-label',t('折叠面板'));toggle.setAttribute('aria-expanded','true');header.append(title,toggle);panel.append(header);
   const content=document.createElement('div');content.className='region-title-tuning-content';panel.append(content);
+  const initialValues=new Map();
   for(const [property,label] of [['--team-empty-scale','玩家队伍 × 字号倍率'],['--team-neutral-scale','玩家队伍 - 字号倍率'],['--team-letter-scale','玩家队伍字母字号倍率']]){
    const row=document.createElement('label');row.className='region-title-tuning-row';
    const caption=document.createElement('span');caption.textContent=t(label);
    const input=document.createElement('input');input.type='number';input.step='any';
    const get=()=>Number(getComputedStyle(host).getPropertyValue(property));
+   initialValues.set(input,String(get()));
    const key='crate-atlas.team-font.'+property.slice(7);
    try{const saved=Number(root.localStorage.getItem(key));if(Number.isFinite(saved)&&saved>0)host.style.setProperty(property,String(saved));}catch{}
    input.id=property.slice(2);input.value=String(get());
@@ -25,7 +27,7 @@
   header.onpointermove=e=>{if(drag?.id===e.pointerId)position(drag.left+e.clientX-drag.x,drag.top+e.clientY-drag.y);};
   for(const name of ['pointerup','pointercancel','lostpointercapture'])header.addEventListener(name,()=>{drag=null;});root.addEventListener('resize',()=>{const box=panel.getBoundingClientRect();position(box.left,box.top);});
   document.addEventListener('fullscreenchange',()=>{(document.fullscreenElement||host).append(panel);});
-  root.CrateMapDisplayControls.addCopyButton(panel);host.append(panel);return {settings,element:panel};
+  root.CrateMapDisplayControls.addPanelActions(panel,initialValues);host.append(panel);return {settings,element:panel};
  }
  root.CrateNavigationControls={create};
 })(globalThis);

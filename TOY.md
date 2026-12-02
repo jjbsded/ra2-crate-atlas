@@ -4,11 +4,11 @@
 
 当前概率模型：**用数学权重合并最多 1000 次有限重抽，统计最终生成成功与生成失败**。候选搜索继续增量复用，详见 [当前模型约定](docs/probability-model.md)。
 
-Toy 在浏览器中计算官方遭遇战地图和自定义地图的概率。包内保留官方地图逐图绘制指令，并收录原版和尤复战役地图初始场景用到的素材。战役地图由用户自行打开。原“普通版”停止维护；原“现场计算版／实验版”统一称为 Toy。`toy-live/`、`build-toy-live.py` 和清单中的 `liveAnalysisExperiment` 是兼容现有代码／数据格式的内部名称，不代表另一个产品。
+Toy 在浏览器中计算官方遭遇战地图和自定义地图的概率。官方地图从原文件和共享素材现场绘制，并收录原版和尤复战役地图初始场景用到的素材。战役地图由用户自行打开。原“普通版”停止维护；原“现场计算版／实验版”统一称为 Toy。`toy-live/`、`build-toy-live.py` 和清单中的 `liveAnalysisExperiment` 是兼容现有代码／数据格式的内部名称，不代表另一个产品。
 
 ## 使用
 
-[下载 v0.6.0 Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.6.0/CrateAtlas-v0.6.0-Toy-Web.zip) · [发布说明与校验文件](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.6.0)。
+[下载 v0.7.0 Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Toy-Web.zip) · [发布说明与校验文件](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.7.0)。
 
 工作区双击 `D:/Ra2/Work/启动箱子Toy.cmd`；源码目录的 `启动Toy网页版.cmd` 指向同一个最新包。解压发布 ZIP 后双击 `Start Toy.cmd`，使用 Windows 自带 PowerShell/.NET 启动本地静态服务，不依赖 Python、Node.js 或游戏安装。保留整个解压目录；也可以把 ZIP 部署到 Toy 或普通 HTTPS 静态站点。不要直接双击 HTML。
 
@@ -28,7 +28,7 @@ Toy 在浏览器中计算官方遭遇战地图和自定义地图的概率。包�
 
 本地发布包由 `output/latest-release.json` 指定。构建器按 50,000,000 字节检查最终 ZIP。
 
-2026-11-04 本地 Toy 包已加入地图内 rules 的底座／炮塔组合：复用 Image、移除独立炮塔、建筑更换已有炮塔及位置偏移。包位于 `output/CrateAtlas-Toy-20261104.zip`，大小为 49,369,265 字节（49.37 MB）。上面的 GitHub v0.6.0 下载文件尚不包含这些更新；范围、限制和测试见 [炮塔组合说明](docs/toy-turret-components.md)。
+Toy 支持地图内规则指定的底座与炮塔组合，包括复用 Image、移除独立炮塔、更换已有建筑炮塔及调整位置。详见[炮塔组合说明](docs/toy-turret-components.md)。
 
 该本地包同时补齐原版围墙／栅栏的连接及损坏帧，包含官方地图采样中缺少的三岔、十字交汇状态；修复地图仅设置 `GAPILL Turret=yes`、没有 `TurretAnim` 时底座变成简绘的问题。
 

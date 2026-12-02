@@ -6,10 +6,33 @@
  const gcd=(a,b)=>b?gcd(b,a%b):a,lcm=(a,b)=>a/gcd(a,b)*b,add=(m,k,n)=>m.set(k,(m.get(k)||0)+n);
  const F=root.CrateFiniteRetry||(typeof require==='function'?require('../finite-retry.js'):null),MODEL=F.MODEL;
  function sumFloat(values){let hi=0,lo=0;for(const x of values){const t=hi+x;lo+=Math.abs(hi)>=Math.abs(x)?(hi-t)+x:(x-t)+hi;hi=t;}return hi+lo;}
+ // Chessboard distance is the first square ring that can contain a candidate.
+ // Scan one halo around the origins, including cells 0 and 511 at map edges.
+ function firstRings(grid,maximum,radius,movement){
+  const side=Math.min(512,maximum+radius),stride=side+2;
+  const distances=new Uint8Array(stride*stride);
+  distances.fill(radius);
+  for(let y=0;y<side;y++){
+   for(let x=0,i=(y+1)*stride+1;x<side;x++,i++){
+    distances[i]=grid[y*512+x]&movement?0:Math.min(radius,
+     1+Math.min(distances[i-1],distances[i-stride-1],distances[i-stride],distances[i-stride+1]));
+   }
+  }
+  for(let y=side-1;y>=0;y--){
+   for(let x=side-1,i=(y+1)*stride+side;x>=0;x--,i--){
+    distances[i]=Math.min(distances[i],
+     1+Math.min(distances[i+1],distances[i+stride-1],distances[i+stride],distances[i+stride+1]));
+   }
+  }
+  return distances;
+ }
  function search(grid,maximum,progress=()=>{}){const out=new Uint32Array(maximum*maximum*25),picked=new Uint32Array(24);let at=0;
+  const radius=Math.min(maximum+1,32),stride=Math.min(512,maximum+radius)+2;
+  const land=firstRings(grid,maximum,radius,1),water=firstRings(grid,maximum,radius,2);
   for(let sy=1;sy<=maximum;sy++){for(let sx=1;sx<=maximum;sx++){let count=0,primary=0;const movement=grid[sy*512+sx]&8?2:1;
+   const first=(movement===2?water:land)[(sy+1)*stride+sx+1];
    const consider=(x,y)=>{if(x<0||y<0||x>=512||y>=512||count===24)return;const id=y*512+x;if(!(grid[id]&movement))return;picked[count++]=id;if(grid[id]&4)primary++;};
-   for(let r=0;r<Math.min(maximum+1,32);r++){for(let d=-r;d<=r&&count<24;d++){consider(sx+d,sy-r);consider(sx+d,sy+r);}for(let d=1-r;d<=r-1&&count<24;d++){consider(sx-r,sy+d);consider(sx+r,sy+d);}if(count===24||primary)break;}
+   for(let r=first;r<radius;r++){for(let d=-r;d<=r&&count<24;d++){consider(sx+d,sy-r);consider(sx+d,sy+r);}for(let d=1-r;d<=r-1&&count<24;d++){consider(sx-r,sy+d);consider(sx+r,sy+d);}if(count===24||primary)break;}
    out[at++]=primary||count;for(let i=0;i<count;i++)if(!primary||(grid[picked[i]]&4))out[at++]=picked[i];
   }if(sy%24===0)progress('附近搜索 / Searching nearby cells',30+15*sy/maximum);}return out.slice(0,at);
  }
@@ -24,7 +47,8 @@
   progress('正在计算生成概率',55);
   if(!reused){for(const key of Object.keys(cache))delete cache[key];Object.assign(cache,{key,kernel:F.kernel(terminal,originCount,limit,progress),distributions:new Map()});}
   const k=cache.kernel,{denominator,values}=k,N=BigInt(originCount),{distributions}=cache;let local=reused&&dirty!==null&&!!cache.results;
-  if(distributions.size>4096){distributions.clear();local=false;}
+  globalThis.CrateCacheDebug?.track('toy.distributions',distributions,undefined);
+  if(distributions.size>4096){globalThis.CrateCacheDebug?.evict('toy.distributions',null,distributions.size);distributions.clear();local=false;}
   const results=local?cache.results:new Map(),used=local?cache.used:new Map(),signatures=local?cache.signatures:new Map();
   for(const id of local?dirty:terms.keys()){
    if(signatures.has(id)){const old=signatures.get(id);add(used,old,-1);if(!used.get(old))used.delete(old);signatures.delete(id);}

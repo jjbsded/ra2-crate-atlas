@@ -21,6 +21,8 @@
 !/verify-demo-presentation-ui.cjs
 !/verify-ui-enhancements.cjs
 !/verify-simulation-presentation.cjs
+!/verify-ghost-lighting-ui.cjs
+!/verify-picker-footprint-ui.cjs
 !/toy_probability_refresh.py
 !/docs/probability-model.md
 !/verify-regions.cjs
@@ -71,11 +73,22 @@
 !/verify-incremental-ui.cjs
 !/realmap_render.py
 !/realmap_3d.py
+!/map_memory.py
+!/terrain3d_resources.py
 !/verify-realmap-3d.py
 !/verify-terrain3d.cjs
+!/verify-3d-streaming-preview.cjs
+!/verify-3d-workspace-ui.cjs
+!/verify-wide-scroll-ui.cjs
+!/verify-load-map-fixture.cjs
+!/verify-formation-locks-ui.cjs
+!/verify-3d-sprite-depth.cjs
 !/lib/
 !/realmap_objects.py
 !/realmap_voxel.py
+!/realmap_voxel_model.py
+!/toy_voxel_models.py
+!/verify-3d-voxel-units.cjs
 !/realmap_voxel_lighting.py
 !/realmap_voxel_normals.py
 !/realmap_voxel_light_tables.py
@@ -92,6 +105,8 @@
 !/verify-directory-resources.py
 !/original_resources.py
 !/official_maps.py
+!/campaign_menu.py
+!/local_map_preview.py
 !/directory_picker.py
 !/build-map-catalog.py
 !/official-maps/
@@ -175,6 +190,9 @@ Thumbs.db
 !/realmap_format.py
 !/realmap_resources.py
 !/realmap_parser.py
+!/realmap_scenario.py
+!/map_range.py
+!/verify-scenario.py
 !/realmap_sprites.py
 !/verify-module-boundaries.py
 !/verify-map-presentation.cjs
@@ -227,6 +245,7 @@ Thumbs.db
 !/TOY-LIVE.md
 
 !/toy_live_materials.py
+!/toy_scenery_shadows.py
 !/toy_live_search.py
 !/verify-toy-live-materials.cjs
 !/verify-toy-live-mixed-ui.cjs
@@ -258,6 +277,9 @@ Thumbs.db
 !/verify-official-precomputed.py
 !/official-precomputed/
 !/official_render_cache.py
+!/cache_diagnostics.py
+!/verify-cache-diagnostics.py
+!/verify-cache-diagnostics.cjs
 !/map_output_cache.py
 !/verify-map-output-cache.py
 !/verify-map-output-ui.cjs
@@ -422,7 +444,7 @@ Thumbs.db
 !/verify-buff-parallel-ui.cjs
 !/verify-integer-ratio.cjs
 
-# Local compressed report copies; the checked-in manifest does not use them.
+# Generated report copies stay local. Track only reports referenced by the official manifest.
 /official-precomputed/report-*.json.xz
 
 !/verify-toy-preview.cjs
@@ -521,6 +543,9 @@ Thumbs.db
 !/verify-opening-probability.cjs
 !/verify-probability-policy-ui.cjs
 !/verify-toolbar-cycles-ui.cjs
+!/terrain3d-cache.js
+!/terrain-outline.js
+!/verify-terrain-outline.cjs
 !/threshold-scale.js
 !/verify-threshold-scale.cjs
 !/verify-threshold-scale-ui.cjs

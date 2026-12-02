@@ -6,10 +6,20 @@
  const accessKey=key=>'crate-atlas.draft-access.v1:'+key;
  // A separate, tiny record avoids changing the draft or signalling an edit in another tab.
  const pendingAccess=new Map();
- function read(storage,key,decode=JSON.parse){
-  const raw=storage.getItem(key);
+ function read(storage,key,decode=JSON.parse,legacyKey=null,upgrade=null){
+  let raw=storage.getItem(key),legacy=null;
+  if(raw===null&&legacyKey&&legacyKey!==key){
+   legacy=storage.getItem(legacyKey);
+   if(legacy!==null)raw=upgrade?upgrade(legacy):legacy;
+  }
   if(raw===null){pendingAccess.delete(key);return null;}
   const value=decode(raw);
+  if(legacy!==null){
+   try{
+    storage.setItem(key,raw);
+    if(storage.getItem(legacyKey)===legacy)remove(storage,legacyKey);
+   }catch{} // Restore in memory even if the store is full.
+  }
   if(!root.CrateMapPlatform&&draft.test(key)){
    const now=Date.now();
    try{storage.setItem(accessKey(key),String(now));pendingAccess.delete(key);}
@@ -71,6 +81,7 @@
    throw error;
   }
   while(retained>budget&&evict()){}
+  for(const row of removed)globalThis.CrateCacheDebug?.evict('storage.drafts',bytes(row.key,row.previous)+(row.access===null?0:bytes(accessKey(row.key),row.access)));
  }
  const api={read,save,remove};root.CrateMapEditCache=api;
  if(typeof module!=='undefined')module.exports=api;

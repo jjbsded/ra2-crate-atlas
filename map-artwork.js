@@ -37,15 +37,79 @@
   const sx=(source.naturalWidth||source.width)/rendering.width,sy=(source.naturalHeight||source.height)/rendering.height;
   draw(ctx,source,(box.x-view.x)/view.scale*sx,(box.y-view.y)/view.scale*sy,box.w/view.scale*sx,box.h/view.scale*sy,box.x,box.y,box.w,box.h);
  }
+ // One low-resolution light field per active scenario. Values are sampled
+ // in game cells; projection and visible ground polygons follow terrain height.
+ const lightCache=new WeakMap();
+ const radiationCache=new WeakMap();
+ function radiationField(state){
+  const input=state.data?.metadata?.sceneLighting;
+  if(!input?.sites?.length||state.data?.metadata.useMapLighting===false)return null;
+  const cached=radiationCache.get(input);if(cached?.data===state.data)return cached.fields;
+  const clip=(v,lo,hi)=>Math.max(lo,Math.min(hi,v)),num=(v,def=0)=>v!=null&&Number.isFinite(Number(v))?Number(v):def;
+  const rad=input.radiation||{},maxLevel=num(rad.RADLEVELMAX,500),color=(rad.RADCOLOR||'0,255,0').split(',').map(v=>clip(num(v),0,255)/255);
+  const fields=new Map(),lookup=state.lookup||new Map(state.data.cells.map(c=>[c.x+','+c.y,c]));
+  function add(x,y,radius,intensity,tint){
+   if(!(radius>0)||(!intensity&&!tint.some(Boolean)))return;
+   const limit=Math.min(511,Math.ceil(radius));
+   for(let cy=Math.max(0,y-limit);cy<=Math.min(511,y+limit);cy++)for(let cx=Math.max(0,x-limit);cx<=Math.min(511,x+limit);cx++){
+    const falloff=1-Math.hypot(cx-x,cy-y)/radius;if(falloff<=0)continue;
+    const cell=lookup.get(cx+','+cy);if(!cell)continue;
+    let sum=fields.get(cell);if(!sum){sum=[0,0,0];fields.set(cell,sum);}
+    for(let k=0;k<3;k++)sum[k]+=falloff*(intensity+tint[k]);
+   }
+  }
+  for(const [x,y,,level,spread] of input.sites){
+   const power=clip(num(level),0,maxLevel);if(power<=0)continue;
+   add(x,y,num(spread),Math.min(2000,power*num(rad.RADLIGHTFACTOR,.1))/1000,color.map(c=>Math.min(2,c*num(rad.RADTINTFACTOR,1))));
+  }
+  radiationCache.set(input,{data:state.data,fields});return fields;
+ }
+ function lightField(state,rendering,input){
+  const cached=lightCache.get(input),[ox,oy]=rendering.origin;
+  if(cached&&cached.ox===ox&&cached.oy===oy&&cached.data===state.data)return cached;
+  const result={ox,oy,data:state.data,image:null},fields=radiationField(state);lightCache.set(input,result);
+  if(!fields)return result;
+  if(!fields.size)return result;
+  const points=[...fields.keys()].sort((a,b)=>a.x+a.y-b.x-b.y||a.x-b.x);
+  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+  const origin=c=>[ox+30*(c.x-c.y),oy+15*(c.x+c.y-c.level)];
+  for(const c of points){const [x,y]=origin(c);left=Math.min(left,x-30);right=Math.max(right,x+30);top=Math.min(top,y-45);bottom=Math.max(bottom,y+30);}
+  // Bound the canvas independently of zoom. Six by three pixels per flat
+  // half-tile also leaves enough samples for sloped and partially hidden cells.
+  const step=5,w=Math.ceil((right-left)/step),h=Math.ceil((bottom-top)/step);
+  const img=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(w,h):document.createElement('canvas');
+  img.width=w;img.height=h;const target=img.getContext('2d');
+  target.scale(1/step,1/step);target.translate(-left,-top);
+  const flat=[[[0,-15],[30,0],[0,15],[-30,0]]];
+  for(const c of points){
+   const [x,y]=origin(c),rgb=fields.get(c).map(v=>v>=0?Math.round(127.5+127.5*v/(1+v)):Math.round(127.5*Math.max(0,1+v)));
+   target.fillStyle='rgb('+rgb.join(',')+')';target.beginPath();
+   for(const part of c.visibleSurface??c.surface??flat){part.forEach(([dx,dy],i)=>i?target.lineTo(x+dx,y+dy):target.moveTo(x+dx,y+dy));target.closePath();}
+   target.fill();
+  }
+  return Object.assign(result,{image:img,left,top,w:w*step,h:h*step});
+ }
+ function lighting(ctx,state,rendering){
+  const input=state.data?.metadata?.sceneLighting;if(!input?.sites?.length)return;
+  const field=lightField(state,rendering,input);if(!field.image)return;
+  ctx.save();ctx.globalCompositeOperation='hard-light';ctx.imageSmoothingEnabled=true;
+  ctx.drawImage(field.image,state.x+field.left*state.scale,state.y+field.top*state.scale,field.w*state.scale,field.h*state.scale);ctx.restore();
+ }
  function scene(ctx,state,rendering,options,box=null){
   if(options.scene&&options.scene!=='all')return;
   // Native images retain one sampling phase under the caller's clip. A
   // fractional source crop can round differently at high zoom. Procedural
   // sources still receive the crop so they only visit the relevant tiles.
   const paint=source=>box&&typeof source?.draw==='function'?crop(ctx,source,rendering,state,box):draw(ctx,source,state.x,state.y,rendering.width*state.scale,rendering.height*state.scale);
-  if(!options.objects||!state.objectImage){paint(state.image);return;}
-  const opacity=options.objectOpacity??1;if(opacity>=1){paint(state.objectImage);return;}
-  paint(state.image);ctx.save();ctx.globalAlpha*=opacity;paint(state.objectImage);ctx.restore();
+  const opacity=options.objectOpacity??1;
+  if(!options.objects||!state.objectImage)paint(state.image);
+  else if(opacity>=1)paint(state.objectImage);
+  else{paint(state.image);ctx.save();ctx.globalAlpha*=opacity;paint(state.objectImage);ctx.restore();}
+  lighting(ctx,state,rendering);
+ }
+ function navigationScene(state,options){
+  const image=state.image?.navigationPreview,objectImage=options.objects&&state.objectImage?.navigationPreview;
+  return image&&(!options.objects||!state.objectImage||objectImage)?{...state,image,objectImage}:null;
  }
  function fallback(data){
   const r=data.rendering;if(!(r?.width>0&&r.height>0))return null;
@@ -68,5 +132,5 @@
    ctx.restore();
   },snapshot:()=>source};return source;
  }
- const api={draw,tile,tileRect,crop,scene,load,fallback};root.CrateMapArtwork=api;if(typeof module!=='undefined')module.exports=api;
+ const api={draw,tile,tileRect,crop,scene,navigationScene,lighting,radiationField,load,fallback};root.CrateMapArtwork=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

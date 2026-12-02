@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib,json,importlib
 import numpy as np
 from realmap_resources import resources,THEATERS,readmix
-from realmap_sprites import sprite_spec,shp_frame,palette
+from realmap_sprites import scenery_origin, sprite_spec,shp_frame,palette
 from realmap_format import yes
 
 ROOT=Path(__file__).resolve().parent
@@ -112,6 +112,9 @@ def object_labels(rules,chinese,english_names,strings):
    en=localized(english_names)
    if any('\u3400'<=c<='\u9fff' for c in en):en=cfg.get('NAME',kind)
    labels[kind]={'zh-CN':strings.simplified(localized(chinese)),'en':en}
+   if not any(rows and rows[0]['strings'] and rows[0]['strings'][0]['text'].strip()
+              for rows in (chinese.get(label),english_names.get(label))):
+    labels[kind]['missingLabel']=True
  return labels
 
 def build(game,tool_color_map=None):
@@ -163,18 +166,18 @@ def build(game,tool_color_map=None):
    area,height,tree,im,dy,spec=selected
    sprites={}
    for _,_,kind,image,offset,_ in (fallback,selected):
-    sprites[kind]={'0':save(image,-image.width//2,-image.height//2+offset)}
+    sprites[kind]={'0':save(image,*scenery_origin(image,offset))}
    if version=='yr' and climate=='URBAN':
-    result['menuIcons']['tree']=save(im)
+    result['menuIcons']['tree']=sprites[tree]['0']
    for kind,frames in [('GAWALL',range(16)),('TIB01',range(12))]:
     sprites[kind]={}
     for frame in frames:
      raw,pal,dy,_=sprite_spec(kind,True,frame,res,t);im=shp_frame(raw,frame,pal)
      if version=='yr' and climate=='URBAN' and kind=='TIB01' and frame==11:
-      result['menuIcons']['ore']=save(im)
+      result['menuIcons']['ore']=save(im,*scenery_origin(im,dy))
      if kind=='TIB01':
       pixels=np.array(im);v=pixels[:,:,:3].max(axis=2).astype(np.uint16);pixels[:,:,0]=v*35//255;pixels[:,:,1]=v;pixels[:,:,2]=v*70//255;from PIL import Image;im=Image.fromarray(pixels)
-     sprites[kind][str(frame)]=save(im,-im.width//2,-im.height//2+dy)
+     sprites[kind][str(frame)]=save(im,*scenery_origin(im,dy))
    allow={file:yes(t['config'][section].get('ALLOWTIBERIUM','no')) for section,file,_ in t['definitions']}
    result['scopes'][version+'/'+climate]=dict(tree=tree,legacyTrees=[fallback[2]] if tree!=fallback[2] else [],sprites=sprites,allowOre=allow,selection=dict(policy='prefer-TREE16-otherwise-smallest',fallback=fallback[2],opaquePixels=area,height=height,candidates=[dict(type=v[2],pixels=v[0],height=v[1]) for v in sorted(candidates,key=lambda v:v[:3])]))
  build_tool_icons(result,out,tool_color_map)

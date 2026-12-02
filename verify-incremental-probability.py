@@ -11,17 +11,20 @@ import time
 import runtime_bootstrap
 from incremental_probability import Store
 from realmap import ensure_tools, run, TOOLS
-from realmap_exact import calculate, read_search
+from realmap_exact import calculate, calculate_search_file, read_search
 
 ROOT = Path(__file__).resolve().parent
 QA = ROOT/'output/incremental-probability-qa'
 
 
-def full(grid, statuses, maximum, folder):
+def full(grid, statuses, maximum, folder, *, compare_file=False):
     (folder/'grid.bin').write_bytes(grid)
     run([TOOLS/'map-search.exe', folder/'grid.bin', folder/'search.bin', maximum, min(maximum+1, 32)])
     records = list(read_search(folder/'search.bin', maximum**2))
-    result = calculate(records, {i: ('crate' if s == 1 else 'ghost') for i,s in enumerate(statuses) if s}, maximum**2)
+    by_cell = {i: ('crate' if s == 1 else 'ghost') for i, s in enumerate(statuses) if s}
+    result = calculate(records, by_cell, maximum**2)
+    if compare_file:
+        assert calculate_search_file(folder/'search.bin', by_cell, maximum**2) == result
     return records, result
 
 
@@ -40,7 +43,7 @@ def main():
                 else:
                     grid[k] = randomizer.choice([0, 0, 1, 2, 3, 5, 6, 7, 10, 14]) if name == 'mixed' else 1
                     statuses[k] = randomizer.randrange(3)
-        records, original = full(grid, statuses, maximum, QA)
+        records, original = full(grid, statuses, maximum, QA, compare_file=True)
         store = Store(maximum, grid, statuses, records)
         assert store.calculate() == original
         baseline = bytes(grid), bytes(statuses)

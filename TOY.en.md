@@ -4,11 +4,11 @@
 
 Current probability model: **up to 1000 finite retries integrated with exact mathematical weights, reporting final creation success or failure**. Candidate searches remain incremental. See [the model contract](docs/probability-model.md).
 
-Toy analyzes official multiplayer and custom maps in the browser. It retains per-map drawing instructions and includes artwork from the initial scenes of RA2 and Yuri’s Revenge missions. Open campaign maps from your own files. The former precomputed-only edition is retired. The former live-analysis experiment is now simply Toy. Internal names such as `toy-live/`, `build-toy-live.py` and `liveAnalysisExperiment` remain for code/data compatibility, not as separate product editions.
+Toy analyzes official multiplayer and custom maps in the browser. It renders scenes from original map files and shared assets when opened. It includes artwork from the initial scenes of RA2 and Yuri’s Revenge missions. Open campaign maps from your own files. The former precomputed-only edition is retired. The former live-analysis experiment is now simply Toy. Internal names such as `toy-live/`, `build-toy-live.py` and `liveAnalysisExperiment` remain for code/data compatibility, not as separate product editions.
 
 ## Run
 
-[Download v0.6.0 Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.6.0/CrateAtlas-v0.6.0-Toy-Web.zip) · [Release notes and checksums](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.6.0).
+[Download v0.7.0 Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Toy-Web.zip) · [Release notes and checksums](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.7.0).
 
 Double-click `D:/Ra2/Work/启动箱子Toy.cmd`, or `启动Toy网页版.cmd` in the source project. Both select the same latest package through the `toy` key in `output/latest-release.json`. To distribute, fully extract the release ZIP and double-click `Start Toy.cmd`: it uses Windows PowerShell/.NET and needs no Python, Node.js or game installation. Alternatively deploy to Toy or an HTTPS static host. Opening HTML with file:// is unsupported.
 
@@ -24,7 +24,7 @@ Scope is stock resources and simple embedded rules. Triggers, scripts, moving un
 
 The local release is selected by `output/latest-release.json`. The builder checks the final ZIP against a 50,000,000-byte limit.
 
-The local 2026-11-04 Toy package includes component assembly for embedded map rules: Image aliases, independent turret removal, and existing building turret swaps/offsets. It is `output/CrateAtlas-Toy-20261104.zip`, at 49,369,265 bytes (49.37 MB). These changes are not in the GitHub v0.6.0 download above. See [scope and verification](docs/toy-turret-components.md); unbaked geometry such as new FireAngle values remains unsupported.
+Toy supports component assembly for embedded map rules, including Image aliases, independent turret removal, and building turret swaps and offsets. See [scope and verification](docs/toy-turret-components.md).
 
 This local package also fills missing stock wall/fence connectivity and damage frames, including T-junctions and four-way intersections absent from the official-map sample. GAPILL retains its base artwork when a map sets Turret=yes without TurretAnim.
 

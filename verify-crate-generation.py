@@ -54,7 +54,8 @@ const latest=require('./output/latest-release.json'),stock=JSON.parse(zlib.gunzi
         self.assertEqual(expected[5]['malformedActions'],['A'])
         self.assertFalse(expected[5]['disabled'],'zero reward weights do not disable spawning')
         self.assertTrue(expected[5]['zeroRewardWeights'])
-        self.assertTrue(messages(expected[1]))
+        self.assertFalse(messages(expected[1]))
+        self.assertTrue(messages(expected[2]))
 
 
 if __name__=='__main__':unittest.main()

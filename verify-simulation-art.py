@@ -19,6 +19,10 @@ class IndexedPainter(ObjectPainter):
     def colors(self, *args, **kwargs):
         return [(i, 0, 0) for i in range(256)], 'indices'
 
+    def voxel_brightness(self, obj):
+        # SHP red-channel values in this painter are indices into the palette.
+        return 31
+
     def voxel_colors(self, *args, **kwargs):
         return self.colors()
 
@@ -39,7 +43,36 @@ def fingerprint(part, shadow=False):
                 sha256=hashlib.sha256(pixels.tobytes()).hexdigest())
 
 
+def check_preset_materials():
+    from copy import copy
+    stock = resources('yr')
+    altered = copy(stock)
+    altered.art = {k: {'VOXEL': 'no', 'IMAGE': 'NONE'} for k in ('GTNK', 'HYD', 'YHVR')}
+    theater = dict(stock.theater('TEMPERATE'), mapLighting={'AMBIENT':'0.8'})
+    house = 'CRATE_ATLAS_SIMULATION'
+    rules = dict(stock.rules, COLORS={house:'stripe-3-region-80bb20'}, **{house:{'COLOR':house}})
+    modified = dict(rules, MTNK={'INVISIBLEINGAME':'yes'}, HYD={'IMAGE':'NONE'})
+    del modified['YHVR']
+    reference = ObjectPainter(stock, dict(theater, effectiveRules=rules), OUT)
+    painter = ObjectPainter(altered, dict(theater, effectiveRules=modified, missingUnitTypes=['YHVR']), OUT)
+    try:
+        painter.cells = reference.cells = {(10, 10):{'level':1, 'slope':2}}
+        for kind in ('MTNK', 'HYD', 'YHVR'):
+            obj = dict(type=kind, category='UNITS', house=house, x=10, y=10, facing=96,
+                       health=256, mission='Guard', upgrades=[])
+            original = reference.parts(obj)
+            actual = painter.parts(dict(obj, presetUnit=True))
+            assert original and [fingerprint(p) for p in actual] == [fingerprint(p) for p in original], kind
+            if kind != 'YHVR':
+                assert not painter.parts(obj), kind
+    finally:
+        reference.close()
+        painter.close()
+    print('PASS all three simulated sprites match bundled YR pixels under replaced rules and art')
+
+
 def main():
+    check_preset_materials()
     cases = []; previews = []; touched = 0
     for version, ambient in (('ra2', 1), ('yr', 1), ('yr', .2), ('yr', 1.6)):
         res = resources(version); theater = res.theater('TEMPERATE')

@@ -58,6 +58,7 @@
    if(sum!==exactNumerator(cell))throw Error(_t('来源贡献与所选地图的概率结果不一致，请重新分析地图。'));
   }
   const results=new Map();let cachedSources=0;
+  globalThis.CrateCacheDebug?.track('transfer',results,16);
   const lazy=(object,name,calculate)=>{let value;Object.defineProperty(object,name,{enumerable:true,get(){return value??=(calculate());}});};
   return {directNumerator:cell=>direct.get(key(cell))||0n,outgoing(cell,policy='regular'){
    const {x,y}=cell;if(x<1||y<1||x>maximum||y>maximum)return null;
@@ -70,7 +71,7 @@
     destinations.push({cell:cells.get(target),key:target,transferProbability:conditional(count,n,target===first,policy)});
    }
    const selfOnly=policy==='opening'?first===key(cell):hits.size===1&&hits.has(key(cell));
-   return {key:key(cell),policy,candidateCount:n,retryHere:!n||selfOnly&&cells.get(key(cell))?.status!=='crate',destinations};
+   return {key:key(cell),policy,candidateCount:n,retryHere:!n||selfOnly&&cell.status==='retry',ghostHere:selfOnly&&cell.status==='ghost',destinations};
   },get(cell,policy='regular'){
    const target=key(cell),cacheKey=target+':'+policy;if(results.has(cacheKey)){const value=results.get(cacheKey);results.delete(cacheKey);results.set(cacheKey,value);return value;}
    const entries=byDestination.get(target)||[];
@@ -97,7 +98,7 @@
     lazy(result,'contributionProbability',()=>D.ratio(sum(),denominator));lazy(result,'shareOfSelected',()=>D.ratio(sum(),exactNumerator(cell)));
    }
    results.set(cacheKey,result);cachedSources+=sources.length;
-   while(results.size>16||cachedSources>32768&&results.size>1){const first=results.keys().next().value;cachedSources-=results.get(first).sources.length;results.delete(first);}
+   while(results.size>16||cachedSources>32768&&results.size>1){const first=results.keys().next().value;globalThis.CrateCacheDebug?.evict('transfer');cachedSources-=results.get(first).sources.length;results.delete(first);}
    return result;
   }};
  }

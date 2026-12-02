@@ -145,8 +145,11 @@ def retry_kernel(terminal, origin_count, limit=ATTEMPT_LIMIT):
     powers = {t: (origin_count-t)**limit for t in overall}
     weights = {t: (base-powers[t])//t if t else limit*origin_count**(limit-1) for t in overall}
     values = {pair: sum(frames*weights[t] for t,frames in hist.items()) for pair,hist in conditional.items()}
+    # Many ranks share a coefficient. Converting one exact integer to thousands
+    # of decimal digits is expensive, and equal ranks can share the string.
+    decimal = {value: str(value) for value in set(values.values())}
     return dict(denominator=period*base, values=values,
-                coefficients=[dict(n=n,r=r,numerator=str(values[n,r])) for n,r in PAIRS],
+                coefficients=[dict(n=n,r=r,numerator=decimal[values[n,r]]) for n,r in PAIRS],
                 exhausted=sum(frames*powers[t] for t,frames in overall.items()),
                 period=period, weightPeriod=reduced, method=method,
                 terminalCountRange=[min(overall),max(overall)], overall=overall, conditional=conditional)
@@ -167,8 +170,63 @@ def calculate(selections, statuses, origin_count, progress=lambda *args: None, l
     return evaluate_aggregates(terms,ghost_terms,counts,origin_count,counts[0],progress,terminal=terminal,limit=limit)
 
 
+def calculate_search_file(path, statuses, origin_count, progress=lambda *args: None, limit=ATTEMPT_LIMIT):
+    """Count equal destinations in each (candidate count, rank) column."""
+    import numpy as np
+    with open(path, 'rb') as stream:
+        words = np.frombuffer(stream.read(), dtype='<u4')
+    counts = np.empty(origin_count, dtype=np.uint8)
+    starts = np.empty(origin_count, dtype=np.intp)
+    at = 0
+    for i in range(origin_count):
+        if at >= len(words):
+            raise ValueError('Incomplete search records')
+        n = int(words[at])
+        if n > 24:
+            raise ValueError('Invalid candidate count')
+        counts[i] = n
+        starts[i] = at + 1
+        at += n + 1
+    if at != len(words):
+        raise ValueError('Invalid search record length')
+    histogram = np.bincount(counts, minlength=25).tolist()
+    terms = defaultdict(dict)
+    ghost, terminal = Counter(), Counter()
+    for n in range(1, 25):
+        if not histogram[n]:
+            continue
+        origins = starts[counts == n]
+        for r in range(n):
+            keys, hits = np.unique(words[origins + r], return_counts=True)
+            pair = n, r
+            for key, count in zip(keys.tolist(), hits.tolist()):
+                status = statuses.get(key)
+                if status == 'crate':
+                    terms[key][pair] = count
+                elif status == 'ghost':
+                    ghost[pair] += count
+                else:
+                    continue
+                terminal[pair] += count
+    return evaluate_aggregates(terms, ghost, dict(enumerate(histogram)), origin_count,
+                               histogram[0], progress, terminal=terminal, limit=limit)
+
+
+def distribution_result(signature, values, origin_count, denominator):
+    numerator = sum(count*values[pair] for pair, count in signature)
+    return numerator, dict(probability=numerator/denominator, multiplier=numerator*origin_count/denominator,
+        terms=[[IDS[pair], count] for pair, count in signature],
+        oneAttemptProbability=sum(count/pair[0] for pair, count in signature)/origin_count)
+
+
+def distribution_cells(signatures, distributions, keys):
+    if keys is None:
+        return {key:dict(distributions[sig][1]) for key, sig in signatures.items()}
+    return {key:dict(distributions[signatures[key]][1]) for key in keys if key in signatures}
+
+
 def evaluate_aggregates(terms, ghost_terms, candidate_counts, origin_count, no_candidate,
-                        progress=lambda *args: None, cache=None, dirty=None, terminal=None, limit=ATTEMPT_LIMIT):
+                        progress=lambda *args: None, cache=None, dirty=None, terminal=None, limit=ATTEMPT_LIMIT, result_keys=None):
     if origin_count<=0: raise ValueError('Invalid origin count')
     progress('正在计算生成概率',64)
     if terminal is None:
@@ -186,46 +244,48 @@ def evaluate_aggregates(terms, ghost_terms, candidate_counts, origin_count, no_c
             return value if value is not None else retry_kernel(terminal,origin_count,limit)
         kernel,kernel_hit=exact_kernel(history_key,build_kernel)
         if cache is not None:
-            cache.clear();cache.update(weightKey=weight_key,kernel=kernel,distributions={},kernelCacheHit=kernel_hit)
+            cache.update(weightKey=weight_key,kernel=kernel,distributions={},kernelCacheHit=kernel_hit)
     else: kernel=cache['kernel']
     denominator=kernel['denominator']; values=kernel['values']
-    distributions=cache.setdefault('distributions',{}) if cache is not None else {}
-    local=reused and dirty is not None and 'cellResults' in cache
-    if len(distributions)>4096: distributions.clear();local=False
-    cell_results=cache['cellResults'] if local else {}
-    used=cache['usedDistributions'] if local else Counter()
-    signatures=cache['signatures'] if local else {}
+    distributions=cache.get('distributions', {}) if cache is not None else {}
+    # Incidence depends on the search records. A new retry kernel changes its
+    # weights globally, but only touched landing cells can change signatures.
+    local = cache is not None and dirty is not None and 'signatures' in cache
+    used = cache['usedDistributions'] if local else Counter()
+    signatures = cache['signatures'] if local else {}
     for key in dirty if local else terms:
-        if key in signatures:
-            previous=signatures.pop(key);used[previous]-=1
-            if not used[previous]: del used[previous]
-        hits=terms.get(key)
-        if not hits: cell_results.pop(key,None);continue
-        signature=tuple(sorted(hits.items()))
+        previous = signatures.pop(key, None)
+        if previous is not None:
+            used[previous] -= 1
+            if not used[previous]:
+                del used[previous]
+        hits = terms.get(key)
+        if hits:
+            signature = tuple(sorted(hits.items()))
+            used[signature] += 1
+            signatures[key] = signature
+    if len(distributions) > 4096:
+        distributions = {s:distributions[s] for s in used if s in distributions}
+    for signature in used:
         if signature not in distributions:
-            numerator=sum(count*values[pair] for pair,count in signature)
-            distributions[signature]=(numerator,dict(probability=numerator/denominator,
-                multiplier=numerator*origin_count/denominator,
-                terms=[[IDS[pair],count] for pair,count in signature],
-                oneAttemptProbability=sum(count/pair[0] for pair,count in signature)/origin_count))
-        _,result=distributions[signature];used[signature]+=1;signatures[key]=signature;cell_results[key]=dict(result)
+            distributions[signature] = distribution_result(signature, values, origin_count, denominator)
     total=sum(distributions[s][0]*count for s,count in used.items())
     ghost=sum(hits*values[pair] for pair,hits in ghost_terms.items())
     exhausted=kernel['exhausted'];failure=ghost+exhausted
     assert total+failure==denominator,'Exact retry probability conservation failed'
     if cache is not None:
-        cache.update(cellResults=cell_results,usedDistributions=used,signatures=signatures,
+        cache.update(distributions=distributions,usedDistributions=used,signatures=signatures,
                      coefficientsReused=reused,evaluatedDestinations=len(dirty if local else terms))
     counts=sorted(n for n,count in candidate_counts.items() if n and count)
     return dict(model=MODEL,sampleCount=origin_count,attemptLimit=limit,framePolicy='uniform-cycle',
         period=math.lcm(*counts),coefficientPeriod=COEFFICIENT_PERIOD,
         weightPeriod=kernel['weightPeriod'],method=kernel['method'],candidateCounts=counts,
         terminalCountRange=kernel['terminalCountRange'],noCandidateOrigins=no_candidate,
-        positiveCellCount=len(cell_results),sharedDistributionCount=len(used),
+        positiveCellCount=len(signatures),sharedDistributionCount=len(used),
         maxMultiplier=max((distributions[s][1]['multiplier'] for s in used),default=0),
         finalSuccess=total/denominator,finalFailure=failure/denominator,
         exact=dict(representation='shared-residue-coefficients',denominator=str(denominator),
             coefficients=kernel['coefficients'],failureNumerator=str(failure),ghostNumerator=str(ghost),
             exhaustedNumerator=str(exhausted),
             formula='P(cell)=sum(count*coefficients[id].numerator for id,count in cell.terms)/denominator',
-            conservationVerified=True),cells=dict(cell_results))
+            conservationVerified=True),cells=distribution_cells(signatures, distributions, result_keys))

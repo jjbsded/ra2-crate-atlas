@@ -68,7 +68,7 @@ class OfficialMapChecks(unittest.TestCase):
     def test_ice_variants_and_original_version_selection(self):
         ice = [e for e in self.catalog['maps'] if e['name'] == '冰天雪地']
         self.assertEqual({e['label'] for e in ice}, {
-            '冰天雪地[作战]', '冰天雪地[原版][巨富]', '冰天雪地[尤里][巨富]',
+            '冰天雪地[作战]', '冰天雪地[原版][巨富]', '冰天雪地[尤复][巨富]',
             '冰天雪地[抢地盘]'})
         shared = next(e for e in ice if e['mode'] == 'standard')
         ra2, ra2_file, info = maps.select(shared['id'], 'ra2')

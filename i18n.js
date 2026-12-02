@@ -29,6 +29,11 @@
    const ids=[],parts=source.split(/(\{\d+\})/g),literal=parts.filter(p=>!/^\{\d+\}$/.test(p)).join('');
    return {target,ids,literalLength:literal.length,regex:new RegExp('^'+parts.map(p=>/^\{\d+\}$/.test(p)?(ids.push(Number(p.slice(1,-1))),'([\\s\\S]*?)'):escape(p)).join('')+'$')};
   }).sort((a,b)=>b.literalLength-a.literalLength);
+  const diagnostic=/^([^：]+)：((?:单位未注册|缺少规则段 |规则段 \[|缺少 art 段 |art 段 \[|未支持的地形物基础 ).*)$/u.exec(value);
+  if(diagnostic&&depth<5){
+   const sentences=diagnostic[2].split('。').filter(Boolean).map(s=>s.split('，').map(part=>message(part,depth+1)).join(', '));
+   return diagnostic[1]+': '+sentences.join('. ')+(value.endsWith('。')?'.':'');
+  }
   let result=value;
   if(depth<5)for(const p of patterns){const match=p.regex.exec(value);if(!match)continue;
    const args=new Map(p.ids.map((id,i)=>[id,message(match[i+1],depth+1)]));
@@ -49,12 +54,31 @@
  function setLanguage(value){if(!['zh-CN','en'].includes(value))throw Error('Unsupported language');language=value;cache.clear();}
  function officialLabel(entry){
   if(!entry)return '';
-  if(language!=='en')return entry.label;
+  if(language!=='en'){
+   // Older saved reports keep their original catalog label.
+   const prefix=entry.name+'[尤里]';
+   return entry.label?.startsWith(prefix)?entry.name+'[尤复]'+entry.label.slice(prefix.length):entry.label;
+  }
   const menu=entry.menuVersions;
   const version=menu?.length?(menu.length===2?'':`[${menu[0]==='ra2'?'RA2':'YR'}]`):entry.shared?'':`[${entry.version==='ra2'||entry.variants?.ra2?'RA2':'YR'}]`;
   return t(entry.name)+version+(entry.modeNames||[entry.modeName]).map(name=>'['+t(name)+']').join('');
  }
- function mapName(metadata){return metadata.officialMap?officialLabel(metadata.officialMap):metadata.displayName||metadata.filename;}
+ function campaignPrefix(slot){
+  if(!slot)return '';
+  if(slot.mod)return [slot.mod,slot.side,slot.chapter,t`第${slot.number}关`].filter(Boolean).map(part=>'['+part+']').join('');
+  const version=t(slot.version==='yr'?'尤复':'原版'),side=t(slot.side==='soviet'?'苏联':'盟军');
+  const mission=slot.training?t`训练第${slot.number}关`:t`第${slot.number}关`;
+  return `[${version}][${side}][${mission}]`;
+ }
+ function localMapLabel(entry){
+  const name=entry.name||entry.label,prefix=campaignPrefix(entry.campaignSlot);
+  return prefix?prefix+' '+name:name;
+ }
+ function mapName(metadata){
+  if(metadata.officialMap)return officialLabel(metadata.officialMap);
+  if(metadata.localMap?.campaignSlot)return localMapLabel(metadata.localMap);
+  return metadata.displayName||metadata.filename;
+ }
  function diagnostics(value){
   if(language!=='en'||!value||typeof value!=='object')return value;
   // Translate known human-readable fields only. Do not recurse through numeric
@@ -110,6 +134,6 @@
   toggle.onclick=()=>changeLanguage(language==='en'?'zh-CN':'en');
   syncBusy();
  }
- const api={t,message,diagnostics,officialLabel,mapName,initial,normalize,setLanguage,mount,setBusy,get language(){return language;},messages};
+ const api={t,message,diagnostics,officialLabel,localMapLabel,campaignPrefix,mapName,initial,normalize,setLanguage,mount,setBusy,get language(){return language;},messages};
  root.CrateI18n=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -31,7 +31,39 @@ def is_tree(kind, cfg):
     return bool(re.search(r'\b(tree|trees|palm|palms)\b|树|樹', name, re.I))
 
 
-def object_records(m, on_error=None):
+UNIT_REGISTRIES = {'INFANTRY':'INFANTRYTYPES', 'UNITS':'VEHICLETYPES', 'AIRCRAFT':'AIRCRAFTTYPES'}
+
+
+def missing_stock_units(m, rules):
+    if m.get('#INCLUDE'):
+        return frozenset()
+    registered = {value.strip().upper() for table in (*UNIT_REGISTRIES.values(), 'BUILDINGTYPES')
+                  for layer in (rules, m) for value in layer.get(table, {}).values()}
+    return frozenset(fields[1].strip().upper() for section, table in UNIT_REGISTRIES.items()
+                     if table in rules for row in m.get(section, {}).values()
+                     if len(fields := row.split(',', 5)) >= 5) - registered
+
+
+def definition_gaps(kind, cfg, rules, art, image):
+    gaps = []
+    if not cfg:
+        gaps.append(f'规则段 [{kind}] 为空' if kind in rules else f'缺少规则段 [{kind}]')
+    if not art.get(image):
+        gaps.append(f'art 段 [{image}] 为空' if image in art else f'缺少 art 段 [{image}]')
+    return gaps
+
+
+def unit_rank(section, fields):
+    index = {'INFANTRY': 9, 'UNITS': 8, 'AIRCRAFT': 8}.get(section)
+    if index is None or len(fields) <= index:
+        return 0
+    try:
+        return max(0, min(2, ini_integer(fields[index])))
+    except ValueError:
+        return 0
+
+
+def object_records(m, on_error=None, *, presets=()):
     result = []
     for section in ('STRUCTURES', 'INFANTRY', 'UNITS', 'AIRCRAFT'):
         for key, value in m.get(section, {}).items():
@@ -49,9 +81,10 @@ def object_records(m, on_error=None):
                 health=ini_integer(f[2]), x=ini_integer(f[3]), y=ini_integer(f[4]),
                 facing=ini_integer(f[facing_index] if len(f)>facing_index else '0') % 256,
                 subcell=ini_integer(f[5]) if section == 'INFANTRY' and len(f)>5 else 0,
-                mission=f[6] if section != 'STRUCTURES' and len(f)>6 else '',
+                mission=f[6] if section != 'STRUCTURES' and len(f)>6 else '', rank=unit_rank(section, f),
                 aboveGround=above_ground(section, f),
-                upgrades=f[12:15] if section == 'STRUCTURES' else []))
+                upgrades=f[12:15] if section == 'STRUCTURES' else [],
+                **({'presetUnit': True} if section == 'UNITS' and key in presets else {})))
     return result
 
 
@@ -207,6 +240,9 @@ def parse_map(data, folder, version, progress=lambda *args: None, mix_paths=None
         raise ValueError('需要原版 Size=0,0,W,H，W/H 为 8～256 且 W+H≤511')
     if local[2] <= 0 or local[3] <= 0:
         raise ValueError('LocalSize 无效')
+    from realmap_scenario import view_ranges
+    choices, selected_range = view_ranges(m, size, local, clipped_rect, data)
+    local = choices[selected_range]["rect"]
     rect = clipped_rect(size, local)
     if rect[2] <= 0 or rect[3] <= 0:
         raise ValueError('引擎裁剪后无有效可用区域')
@@ -346,19 +382,19 @@ def parse_map(data, folder, version, progress=lambda *args: None, mix_paths=None
                 raise ValueError(f'({x},{y}) 在复杂坡面预放矿石；覆盖物加载失败后的状态尚未支持')
             cells[x, y] = dict(x=x, y=y, level=level, slope=slope, tileIndex=tile, subTile=sub,
                 file=filename, rawLand=land, overlay=ov, overlayName=ovname, overlayData=overlay_data[x+y*512] if ov != 255 else 0,
-                objects=[], objectsGround=[], objectsDeck=[], removable=[], terrain=None,
-                occupied=False, occupiedGround=False, occupiedDeck=False, higher=[], usable=False)
+                terrain=None, occupied=False, occupiedGround=False, occupiedDeck=False, usable=False)
             if terrain_error:
                 cells[x, y]['terrainError'] = terrain_error
             if 'OverlayPack' in unreadable_packs:
                 cells[x, y]['overlayUnknown'] = True
             if visual_only:
-                cells[x, y].update(knownOccupiedGround=False, knownOccupiedDeck=False, unknownObjects=[])
+                cells[x, y].update(knownOccupiedGround=False, knownOccupiedDeck=False)
             if cfg and yes(cfg.get('TIBERIUM', 'no')):
-                cells[x, y]['removable'].append(dict(category='mineral', type=ovname))
-    prepared = dict(data=data, m=m, cells=cells, theater=theater, tmp_cache=tmp_cache, art=res.art,
+                cells[x, y]['mineral'] = ovname
+    missing_units = res.missing_units if hasattr(res, 'missing_units') else missing_stock_units(m, res.rules)
+    prepared = dict(data=data, m=m, cells=cells, theater=theater, tmp_cache=tmp_cache, art=res.art, missing_units=missing_units,
         version=version, visual_only=visual_only, minerals_enabled=minerals_enabled, has_resource_context=resource_context is not None,
-        size=size, local=local, rect=rect, warnings=warnings, issues=issues,
+        size=size, local=local, rect=rect, viewRanges=choices, viewRangeIndex=selected_range, warnings=warnings, issues=issues,
         cliff_mode=cliff_mode, crate_minimum=crate_minimum, crate_maximum=crate_maximum,
         crate_names=crate_names, rules=rules, additions=additions, decoded_records=len(records), ignored_terrain=ignored_terrain,
         irrelevant_duplicates=irrelevant_duplicates, removed_minerals=removed_minerals, removed_trees=removed_trees)
@@ -391,18 +427,28 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
     cliff_mode = prepared['cliff_mode']; crate_minimum = prepared['crate_minimum']; crate_maximum = prepared['crate_maximum']
     crate_names = prepared['crate_names']; additions = prepared['additions']; decoded_records = prepared['decoded_records']
     irrelevant_duplicates = prepared['irrelevant_duplicates']; removed_minerals = prepared['removed_minerals']; removed_trees = prepared['removed_trees']
-    from realmap_simulation import changed_points, structure_overlay_art
+    from realmap_simulation import changed_points, structure_overlay_art, preset_ids
     previous = prepared.get('previous') if incremental else None
     dirty = changed_points(prepared, simulation, previous[0]) if previous else set(prepared['cells'])
-    # Fresh dictionaries for each result; nested immutable geometry is shared.
+    # Decode once. Occupancy and projection lists belong to each edited cell.
     cells = dict(previous[1]) if previous else dict.fromkeys(prepared['cells'])
     for p in dirty:
-        cells[p] = deepcopy(prepared['cells'][p])
+        base = prepared['cells'][p]
+        cell = base.copy()
+        mineral = cell.pop('mineral', None)
+        cell.update(objects=[], objectsGround=[], objectsDeck=[], higher=[],
+                    removable=[dict(category='mineral', type=mineral)] if mineral else [])
+        if visual_only:
+            cell['unknownObjects'] = []
+        cells[p] = cell
     simulation_rubble = []
+    presets = set()
     if simulation is not None:
         from realmap_simulation import validate, apply
         simulation = validate(simulation, data, 'directory' if hasattr(res, 'discovery') else version)
         simulation_rubble = apply(simulation, m, cells, rules, res.art, dirty=dirty)
+        presets = preset_ids(simulation)
+        stock = resources('yr') if presets else None
     initialize_bridges(cells, strict=not visual_only, dirty=dirty)
     progress('重建格子属性、占用和高度投影', 35)
     for key, kind in m.get('TERRAIN', {}).items():
@@ -429,8 +475,10 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
         bits = (ini_integer if visual_only else int)(cfg.get('SNOWOCCUPATIONBITS' if theater['name'] == 'SNOW' else 'TEMPERATEOCCUPATIONBITS', '7'))
         unknown_terrain = not cfg or art.get('FOUNDATION', '1x1').lower() != '1x1'
         if visual_only and unknown_terrain:
-            issue('地形物缺少规则或 art 定义：'+kind, p)
-            cells[p]['occupancyUnknown'] = True
+            gaps = definition_gaps(kind, cfg, rules, res.art, cfg.get('IMAGE', kind).upper())
+            if art.get('FOUNDATION', '1x1').lower() != '1x1':
+                gaps.append('未支持的地形物基础 '+art['FOUNDATION'])
+            issue(kind+'：'+'，'.join(gaps), p)
         if p not in dirty:
             continue
         c = cells[p]
@@ -439,6 +487,7 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
         c['occupiedGround'] |= bool(bits & 7)
         if visual_only:
             if unknown_terrain:
+                c['occupancyUnknown'] = True
                 c['unknownObjects'].append(kind)
             else:
                 c['knownOccupiedGround'] |= bool(bits & 7)
@@ -475,21 +524,32 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
                 empty_foundation_objects.append(dict(id=section+'/'+record_key, type=kind,
                     x=p[0], y=p[1], health=ini_integer(fields[2]), reason='registered-empty-foundation'))
                 continue
-            if not visual_only and kind not in rules:
-                raise ValueError(f'[{section}] 缺少类型规则定义：{kind} {p}；未猜测引擎默认对象状态')
             if p not in cells:
                 if visual_only:
                     issue(f'[{section}] 对象坐标不在地图内：{kind} {p}'); continue
                 raise ValueError(f'[{section}] 对象坐标不在地图内：{kind} {p}')
-            cfg = rules.get(kind, {})
-            art = res.art.get(cfg.get('IMAGE', kind).upper(), {})
+            preset = section == 'UNITS' and record_key in presets
+            unit_rules, unit_art = (stock.rules, stock.art) if preset else (rules, res.art)
+            cfg = unit_rules.get(kind, {})
+            image = cfg.get('IMAGE', kind).upper()
+            art = unit_art.get(image, {})
+            if not preset and section in UNIT_REGISTRIES and kind in prepared['missing_units']:
+                gaps = ['单位未注册', *definition_gaps(kind, cfg, rules, res.art, image)]
+                issue(kind+'：'+'，'.join(gaps)+'。放箱忽略此单位。', p)
+                if p in dirty:
+                    c = cells[p]
+                    layer = 'Deck' if elevated(c) and above_ground(section, fields) else 'Ground'
+                    c['objects'+layer].append(kind)
+                    c['objects'].append(kind)
+                continue
+            if not visual_only and kind not in unit_rules:
+                raise ValueError(f'[{section}] 缺少类型规则定义：{kind} {p}；未猜测引擎默认对象状态')
             if not visual_only and section == 'STRUCTURES' and not art:
                 raise ValueError('建筑缺少有效的原版 art 基础定义：'+kind)
             foundation = art.get('FOUNDATION', '1x1') if section == 'STRUCTURES' else '1x1'
             unknown_object = not cfg or section == 'STRUCTURES' and not art or (version == 'ra2' and section == 'AIRCRAFT')
             if visual_only and (not cfg or not art):
-                issue(f'{kind} 缺少规则或 Image={cfg.get("IMAGE", kind)} 的 art 定义；保留对象位置，占用未验证。', p)
-                if unknown_object: cells[p]['occupancyUnknown'] = True
+                issue(kind+'：'+'，'.join(definition_gaps(kind, cfg, rules, res.art, image)), p)
             match = re.fullmatch(r'(\d+)x(\d+)', foundation, re.I)
             if visual_only and not match:
                 unknown_object = True
@@ -570,7 +630,8 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
     bridge_counts = Counter(c['bridge']['kind'] for c in cells.values() if c['bridge'])
     if bridge_counts and not visual_only:
         warnings.append('已分别计入高桥的桥面与桥下占用；放箱搜索检查桥面层，桥下对象不会误算成桥面阻挡。箱子覆盖物绘制在桥下地面，同坐标的桥面／桥下单位均可触发拾取，前提是实际路线可达；未模拟炸桥、修桥或单位移动。')
-    if not visual_only and any(yes(rules.get(kind, {}).get('GATE', 'no')) for c in cells.values() for kind in c['objects']):
+    if not visual_only and any(yes(rules.get(kind, {}).get('GATE', 'no')) for c in cells.values()
+                               for kind in c['objects'] if kind not in prepared['missing_units']):
         warnings.append('闸门按地图初始关闭状态的建筑基础占用计算；不推进开门、关门或通行请求。')
     if not minerals_enabled:
         warnings.append(f'矿石/树木：关。已移除地图预置的矿石／宝石（{removed_minerals} 格）和树木（{removed_trees} 棵）；保留矿石钻井、建筑、单位和其他地形物，不模拟后续生长。')
@@ -580,7 +641,7 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
                      'Rock 标记描述落箱后属性改变，不把普通孤立高原或单纯寻路不通标为异常。'])
     theater['effectiveRules'] = rules
     theater['mapLighting'] = dict(m.get('LIGHTING', {}))
-    theater['mapObjects'] = object_records(m, on_error=issue if visual_only else None)
+    theater['mapObjects'] = object_records(m, on_error=issue if visual_only else None, presets=presets)
     if simulation_rubble:
         theater['mapObjects'].extend(object_records({'STRUCTURES': dict(simulation_rubble)}))
     wall_art, converted = structure_overlay_art(cells, theater['mapObjects'], rules, res.art)
@@ -599,9 +660,10 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
     prepared['wallArt'] = wall_art
     theater['wallArt'] = wall_art
     theater['overlayStructureIds'] = converted
+    theater['missingUnitTypes'] = prepared['missing_units']
     theater['emptyFoundationObjectIds'] = [o['id'] for o in empty_foundation_objects]
     theater['mapHouses'] = {o['house']: m[o['house']] for o in theater['mapObjects'] if o['house'] in m}
-    meta = dict(size=size, localSize=local, visibleRect=rect,
+    meta = dict(size=size, localSize=local, visibleRect=rect, missingUnitTypes=sorted(prepared['missing_units']),
         theater=theater['name'], version=version, cliffBackImpassability=cliff_mode, bridgeModelVersion=2,
         mapLoadingModelVersion=1,
         mineralsEnabled=bool(minerals_enabled), treesEnabled=bool(minerals_enabled), terrainRemovalVersion=1,
@@ -614,6 +676,21 @@ def rebuild_layout(prepared, res, simulation, progress, *, incremental=False):
         **({'simulationPlan': simulation} if simulation is not None else {}),
         name=m.get('BASIC', {}).get('NAME', '导入地图'), waypoints=m.get('WAYPOINTS', {}),
         multiplayerOnly=m.get('BASIC', {}).get('MULTIPLAYERONLY', 'yes').lower() in ('yes', 'true', '1'))
+    from realmap_scenario import lighting_input, range_bytes
+    meta['scenarioVersion'] = 1
+    if len(prepared['viewRanges']) > 1:
+        meta.update(viewRanges=prepared['viewRanges'], viewRangeIndex=prepared['viewRangeIndex'],
+                    rangeFamilySha256=sha(range_bytes(data, 0)))
+    structures = m.get('STRUCTURES', {})
+    cached_lighting = prepared.get('scenarioLightingCache')
+    if cached_lighting is not None and cached_lighting[0] == structures:
+        scene_lighting = cached_lighting[1]
+    else:
+        scene_lighting = lighting_input(m, rules, cells)
+        prepared['scenarioLightingCache'] = structures, scene_lighting
+    theater['sceneLighting'] = scene_lighting
+    if scene_lighting:
+        meta['sceneLighting'] = scene_lighting
     meta['layoutUpdate'] = dict(decodedReused=bool(incremental), rebuiltCells=len(dirty), totalCells=len(cells),
                                 seconds=time.perf_counter()-started)
     if prepared.get('modRuleDuplicates'):meta['modRuleDuplicates']=prepared['modRuleDuplicates']

@@ -31,6 +31,53 @@ class DiscoveryTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    def test_map_unit_registry_is_additive_and_orphan_art_is_not_a_registration(self):
+        self.write('rulesmd.ini', b'[InfantryTypes]\n1=BASE\n2=NOART\n[BASE]\nSpeedType=Foot')
+        self.write('artmd.ini', b'[ORPHAN]\nImage=ORPHAN')
+        self.write('mission.map', b'[Map]\nTheater=TEMPERATE\n[IsoMapPack5]\n[InfantryTypes]\n1=LOCAL\n'
+                   b'[Infantry]\n0=Neutral,BASE,256,1,1,2\n1=Neutral,LOCAL,256,2,2,2\n'
+                   b'2=Neutral,NOART,256,3,3,2\n3=Neutral,ORPHAN,256,4,4,2')
+        res = mod.ModResources(self.root, self.root/'mission.map')
+        self.assertEqual(set(res.rules['INFANTRYTYPES'].values()), {'BASE', 'LOCAL', 'NOART'})
+        self.assertEqual(res.missing_units, {'ORPHAN'})
+
+    def test_missing_unit_is_inspectable_but_has_no_crate_or_route_occupancy(self):
+        from map_test_fixtures import fixture
+        from realmap_approx import prepare
+        from realmap_parser import parse_map
+        from realmap_resources import resources
+        from region_navigation import build
+
+        res = resources('yr')
+        def analyze(records):
+            cells, _, theater, _, meta = parse_map(fixture(extra=records), self.root, 'yr', visual_only=True)
+            prepare(cells, res, theater, meta)
+            cell = cells[20, 20]
+            flags = build({'cells':[cell], 'metadata':meta}, theater['effectiveRules'])['flags']
+            return cell, flags, meta
+
+        empty, empty_route, _ = analyze('')
+        record = '0=Neutral,QAGONE,256,20,20,2,Guard\n'
+        missing, route, meta = analyze('[Infantry]\n'+record)
+        self.assertIn('QAGONE', missing['objects'])
+        self.assertIn('QAGONE', meta['missingUnitTypes'])
+        warning = next(item for item in meta['loadIssues'] if 'QAGONE' in item['message'])
+        self.assertIn('缺少规则段 [QAGONE]，缺少 art 段 [QAGONE]', warning['message'])
+        self.assertEqual(warning['cells'], [[20, 20]])
+        self.assertEqual(route, empty_route)
+        for key in ('candidate', 'occupied', 'assumedRetry', 'primary', 'status', 'track', 'float'):
+            self.assertEqual(missing.get(key), empty.get(key), key)
+        shared, _, _ = analyze('[Infantry]\n'+record+'1=Neutral,E1,256,20,20,3,Guard\n')
+        self.assertTrue(shared['occupied'])
+        self.assertFalse(shared['candidate'])
+
+        art_only, _, meta = analyze('[InfantryTypes]\n1=QAEXISTS\n[QAEXISTS]\nImage=QANOART\n'
+                                    '[Infantry]\n0=Neutral,QAEXISTS,256,20,20,2,Guard\n')
+        self.assertNotIn('QAEXISTS', meta['missingUnitTypes'])
+        self.assertTrue(art_only['occupied'])
+        warning = next(item for item in meta['loadIssues'] if 'QAEXISTS' in item['message'])
+        self.assertEqual(warning['message'], 'QAEXISTS：缺少 art 段 [QANOART]')
+
     def test_priority_includes_and_live_changes(self):
         self.write('ra2md.mix', mix({'localmd.mix': mix({'rulesmd.ini': b'[BASE]\nValue=base'})}))
         self.write('expandmd01.mix', mix({'rulesmd.ini': b'[ONE]\nValue=one'}))

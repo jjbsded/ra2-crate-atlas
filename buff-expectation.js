@@ -28,7 +28,7 @@
   const weight=t=>{if(!geometric.has(t))geometric.set(t,t?-Math.expm1(limit*Math.log1p(-t/N))/t:limit/N);return geometric.get(t);};
   let baseline=0;for(const[t,n]of hist.overall)baseline+=n*weight(t);const out=new Float64Array(800);
   for(const[pair,terms]of hist.conditional){let value=0;for(const[t,n]of terms)value+=n*weight(t);out[pair]=absolute?value*N/hist.period:baseline?value/baseline:0;}
-  return out;
+  out.absoluteScale=absolute?1:N*baseline/hist.period;return out;
  }
  function* prepare(data){
   const maximum=data.metadata.size[2]+data.metadata.size[3]-1,N=maximum**2,grid=new Uint8Array(AREA),statuses=new Uint8Array(AREA),cells=new Map(),raw=new Uint32Array(N*24),counts=new Uint8Array(N),radii=new Uint8Array(N),reverseCounts=new Uint32Array(AREA),terminal=new Map(),terms=new Map();let work=0;
@@ -49,12 +49,15 @@
   const absolute=data.multiplierBasis==='absolute';
   const scale=absolute?BigInt(N):1n,denominator=absolute?BigInt(exact.denominator):base;
   for(let i=0;i<coeff.length;i++){const c=exact.coefficients[i];baseWeights[c.n*32+c.r]=denominator?F.ratio(coeff[i]*scale,denominator):0;}
+  baseWeights.absoluteScale=absolute?1:F.ratio(BigInt(N)*base,BigInt(exact.denominator));
   const sameWeights=previous&&baseWeights.every((v,i)=>v===previous.baseWeights[i]),values=sameWeights?previous.values.slice():new Float64Array(AREA),hits=sameWeights?previous.hits.slice():new Uint32Array(AREA),prefix=new Float64Array(513*513),prefixHits=new Uint32Array(513*513);
   for(const id of sameWeights?dirty:terms.keys()){let value=0,count=0;for(const[pair,n]of terms.get(id)||[]){value+=baseWeights[pair]*n;count+=n;}values[id]=value;hits[id]=count;}
   for(let y=0;y<SIZE;y++){let sum=0,count=0;for(let x=0;x<SIZE;x++){sum+=values[y*SIZE+x];count+=hits[y*SIZE+x];prefix[(y+1)*513+x+1]=prefix[y*513+x+1]+sum;prefixHits[(y+1)*513+x+1]=prefixHits[y*513+x+1]+count;}if(y%16===0)yield;}
   let retryCandidates=0;for(const id of cells.keys())if((grid[id]&3)&&!statuses[id])retryCandidates++;
   const sameTerminal=previous&&previous.data.multiplierBasis===data.multiplierBasis&&(previous.data.probability.attemptLimit||1000)===(data.probability.attemptLimit||1000)&&signature(terminal)===signature(previous.terminal),kernels=sameTerminal?new Map(previous.kernels):new Map(),kernelBytes=sameTerminal?previous.kernelBytes:0;
-  return {data,...state,baseWeights,values,hits,prefix,prefixHits,kernels,kernelBytes,...(sameTerminal&&previous.weightKernel!==undefined?{weightKernel:previous.weightKernel}:{}),diagnostics:{origins:N,retryCandidates,scenarios:0,searchedOrigins:0,kernels:0,reusedKernels:0,kernelCacheBytes:kernelBytes,kernelCacheBudget:kernelBudget,kernelEvictions:0,...preparation}};
+  const model={data,...state,baseWeights,values,hits,prefix,prefixHits,kernels,kernelBytes,...(sameTerminal&&previous.weightKernel!==undefined?{weightKernel:previous.weightKernel}:{}),diagnostics:{origins:N,retryCandidates,scenarios:0,searchedOrigins:0,kernels:0,reusedKernels:0,kernelCacheBytes:kernelBytes,kernelCacheBudget:kernelBudget,kernelEvictions:0,...preparation}};
+  globalThis.CrateCacheDebug?.watch('buff.kernels',model,()=>({entries:kernels.size,bytes:model.kernelBytes,limit:kernelBudget}));
+  return model;
  }
  function* update(previous,data){
   const maximum=data.metadata.size[2]+data.metadata.size[3]-1,N=maximum**2;
@@ -115,7 +118,7 @@
   if(!weighted){const terminal=new Map(model.terminal);for(const[pair,n]of delta)add(terminal,pair,n);weighted=weights(terminal,model.N,limit,false,model.data.multiplierBasis==='absolute');requested=0x1fffffe;}weighted.requested=requested;return weighted;
  }
  function rememberKernel(model,sig,weighted,requested=weighted.requested){const cached=model.kernels.get(sig);weighted.requested=requested;model.kernels.delete(sig);model.kernels.set(sig,weighted);model.diagnostics.kernels++;if(!cached)model.kernelBytes+=weighted.byteLength+sig.length*2+128;
-  while(model.kernelBytes>kernelBudget&&model.kernels.size>1){const key=model.kernels.keys().next().value;model.kernelBytes-=model.kernels.get(key).byteLength+key.length*2+128;model.kernels.delete(key);model.diagnostics.kernelEvictions++;}model.diagnostics.kernelCacheBytes=model.kernelBytes;return weighted;
+  while(model.kernelBytes>kernelBudget&&model.kernels.size>1){const key=model.kernels.keys().next().value;globalThis.CrateCacheDebug?.evict('buff.kernels',model.kernels.get(key).byteLength+key.length*2+128);model.kernelBytes-=model.kernels.get(key).byteLength+key.length*2+128;model.kernels.delete(key);model.diagnostics.kernelEvictions++;}model.diagnostics.kernelCacheBytes=model.kernelBytes;return weighted;
  }
  function complete(model,s,weighted=model.baseWeights){let {baseValue}=s;const {x,y,r,terrain,window,windowDelta}=s;
   if(window){baseValue=0;for(const[pair,n]of window)baseValue+=weighted[pair]*n;}
@@ -124,7 +127,7 @@
   model.diagnostics.scenarios++;
   return Math.max(0,baseValue)/reference.baseline(r);
  }
- function value(model,x,y,r,terrain='all'){const s=scenario(model,x,y,r,terrain);if(typeof s==='number')return s;let weighted=model.baseWeights;if(s.window){weighted=cachedKernel(model,s.sig,s.requested);if(!weighted)weighted=rememberKernel(model,s.sig,calculateKernel(model,s.delta,s.requested|(model.kernels.get(s.sig)?.requested||0)));}return complete(model,s,weighted);}
+ function value(model,x,y,r,terrain='all',scaleOut=null){const s=scenario(model,x,y,r,terrain);let weighted=model.baseWeights;if(typeof s==='number'){if(scaleOut)scaleOut.scale=weighted.absoluteScale;return s;}if(s.window){weighted=cachedKernel(model,s.sig,s.requested);if(!weighted)weighted=rememberKernel(model,s.sig,calculateKernel(model,s.delta,s.requested|(model.kernels.get(s.sig)?.requested||0)));}if(scaleOut)scaleOut.scale=weighted.absoluteScale;return complete(model,s,weighted);}
  function bounds(model,r){let left=511,top=511,right=0,bottom=0;for(const c of model.cells.values()){left=Math.min(left,c.x);top=Math.min(top,c.y);right=Math.max(right,c.x);bottom=Math.max(bottom,c.y);}return {left:Math.max(0,left-r+1),top:Math.max(0,top-r+1),right:Math.min(511,right+r-1),bottom:Math.min(511,bottom+r-1)};}
  const api={search,signature,weights,prepare,update,value,bounds,scenario,complete,cachedKernel,calculateKernel,rememberKernel};root.CrateBuffExpectation=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

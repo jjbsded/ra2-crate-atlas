@@ -88,6 +88,9 @@ class VoxelRenderer:
         self.scratch = TemporaryDirectory(prefix='worker-', dir=cache)
         self.folder = Path(self.scratch.name)
         self.cache = {}
+        self.cache_bytes = 0
+        from cache_diagnostics import watch
+        watch("service.voxels", self, lambda v: dict(entries=len(v.cache),bytes=v.cache_bytes))
         exe = ensure_worker()
         vp = self.folder/'voxels.vpl'; vp.write_bytes(identity_vpl(vpl))
         self.process = subprocess.Popen([str(exe), str(dll.parent), str(vp)], stdin=subprocess.PIPE,
@@ -173,6 +176,7 @@ class VoxelRenderer:
             # RA2/YR instead selects one section and its own bottom face.
             shadow, sx, sy = footprint(vxl, hva, facing, offsets, angle, shadow_section, shadow_scale, tilt=tilt, direction=direction)
             # The DLL uses a 256 x 256 virtual canvas, coordinates relative to its centre.
+            self.cache_bytes += body.nbytes + (shadow.width * shadow.height if shadow is not None else 0)
             self.cache[key] = body, shadow, x-128, y-128, sx, sy
         body,shadow,x,y,sx,sy = self.cache[key]
         rgba = np.zeros((*body.shape,4), dtype=np.uint8)

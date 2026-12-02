@@ -101,6 +101,36 @@ assert.equal(JSON.stringify(source.map),originals);
 }
 console.log('PASS unit exchanges, multi-object foundations, illegal return paths, scope, packed overlays, infantry targeting, forced overlap and atomic undo/import.');
 {
+ const data=structuredClone(source),row=(x,slot)=>'Russians,E2,256,'+x+',33,'+slot+',Guard,64,None,0,-1,0,0';
+ data.map.INFANTRY={left:row(36,3),bottom:row(36,4),center:row(36,0),occupied:row(38,3)};
+ const m=M.create(data),get=id=>m.current().objects.find(o=>o.id==='INFANTRY/'+id);
+ const at=(x,y)=>m.copySelection({x,y},{x,y}),src=at(36,33);
+ const paste=(x,ignore,alternate)=>m.pasteCheck(src,x,33,null,ignore,{tryOtherSlots:alternate});
+ const slots=result=>Object.fromEntries(result.pieces.map(p=>[p.template.split('/')[1],p.subcell]));
+ assert.deepEqual(slots(paste(38,false,false)),{bottom:1,center:3});
+ const available=paste(38,false,true);
+ assert.deepEqual(slots(available),{left:2,bottom:1,center:3},'Exact matches take priority over alternative slots');
+ assert.equal(available.infantryPreview.get(get('left')).subcell,2);
+ assert.deepEqual(slots(paste(38,true,false)),{left:0,bottom:1,center:3});
+ assert(m.pasteObjects(src,38,33,null,false,null,true));
+ const copied=m.plan.placements;assert(copied.every(p=>!p.ignoreObstacles));
+ assert.equal(m.current().occupants.get('38,33').length,4);
+ assert(M.create(data).import(m.plan));const material=M.materialize(data,m.plan).map.INFANTRY;
+ assert.equal(material[copied.find(o=>o.template.endsWith('/center')).id].split(',')[5],'0');
+ assert(m.undo());assert(!m.moveObject(get('left'),36,33,null,false,null,0));
+ assert(m.moveObject(get('left'),36,33,null,false,null,2));assert.equal(get('left').fields[5],'2');
+ assert(m.moveCheck(get('left'),36,33,null,false,null,1).exchange);
+ assert(m.moveObject(get('left'),36,33,null,false,null,1));
+ assert.equal(get('left').fields[5],'4');assert.equal(get('bottom').fields[5],'2');
+ assert(M.create(data).import(m.plan));assert(m.undo());
+ assert(m.moveObject(get('left'),38,33,null,false,null,1));assert.equal(get('left').fields[5],'4');
+ assert(m.moveObject(get('left'),39,33,null,true,null,3));assert.equal(get('left').fields[5],'0');
+ assert(m.moveObject(get('left'),40,33,null,false,null,-1));assert.notEqual(get('left').fields[5],'0');
+ assert.equal(M.infantryAimSlot({x:0,y:0},true),3);
+ assert.equal(M.infantryAimSlot({x:0,y:-12},false),-1);
+ console.log('PASS exact move/drop/swap stations; original centre preserved on region paste, fallback reservation, ignore obstacles, four-slot roundtrip');
+}
+{
  const m=M.create(source),building=m.current().objects.find(o=>o.id==='STRUCTURES/0');
  const [dx,dy]=building.footprint.at(-1),edge=(building.x+dx)+','+(building.y+dy);
  const scope={allows:p=>p===edge||p===(40+dx)+','+(32+dy)};
@@ -185,16 +215,27 @@ console.log('PASS native and simulated relocation, overlapping foundation, bridg
  s.map.INFANTRY['0']=s.map.INFANTRY['0'].replace(/,0$/,',1');
  s.map.INFANTRY.deck='Russians,E2,256,30,39,3,Guard,64,None,0,-1,0,-1';
  const rock=s.cells.find(c=>c.x===32&&c.y===36);
- rock.overlay=Number(Object.entries(s.rules.OVERLAYTYPES).find(([,v])=>v==='SROCK01')[0]);rock.overlayName='SROCK01';
+ rock.overlay=Object.values(s.rules.OVERLAYTYPES).indexOf('SROCK01');rock.overlayName='SROCK01';
  const m=M.create(s),get=id=>m.current().objects.find(o=>o.id===id),base=m.plan;
  assert.equal(get('INFANTRY/0').onBridge,false);
  assert.equal(get('INFANTRY/deck').onBridge,true);
  assert.equal(M.infantryHitDistance(get('INFANTRY/0'),0,0),0);
  assert.equal(M.infantryHitDistance(get('INFANTRY/deck'),-15,-60),0);
- for(const fixed of [get('STRUCTURES/lamp'),m.overlayAt(32,36)]){
-  assert(!m.movable(fixed));assert(!m.moveCheck(fixed,37,32,null,true).allowed);
-  assert(!m.moveObject(fixed,37,32,null,true));assert(!m.moveCheck(get('UNITS/0'),fixed.x,fixed.y).exchange);
- }
+ const stone=m.overlayAt(32,36);
+ assert(m.movable(stone));assert(m.moveObject(stone,37,32,null,true));
+ assert.equal(m.overlayAt(37,32).type,stone.type);assert(!m.overlayAt(32,36));
+ assert(M.create(s).import(m.plan));assert(m.undo());
+ const only=(x,y,category)=>m.copySelection({x,y},{x,y},null,new Set([category])).items.map(o=>o.type);
+ assert.deepEqual(only(32,36,'rocks'),['SROCK01']);assert.deepEqual(only(32,36,'buildings'),[]);
+ assert.deepEqual(only(23,28,'rubble'),['GAPOWR']);assert.deepEqual(only(22,28,'trees'),['TREE01']);
+ assert(!m.paint(['22,28'],'chrono',null,new Set(['units'])));
+ assert(m.paint(['22,28'],'chrono',null,new Set(['trees'])));
+ assert(!m.paint(['22,28'],'restore',null,new Set(['rocks'])));
+ assert(m.paint(['22,28'],'restore',null,new Set(['trees'])));assert.deepEqual(m.plan,base);
+ const lamp=get('STRUCTURES/lamp');assert(m.movable(lamp));
+ assert(m.moveObject(lamp,37,32));assert(M.create(s).import(m.plan));
+ assert(m.changesSince(base,m.plan,true).has('32,33'));assert(!m.changesSince(base).has('32,33'));
+ assert(m.undo());assert.deepEqual(m.plan,base);
  const box=m.copySelection({x:22,y:28},{x:23,y:28});
  assert.deepEqual(box.items.map(o=>o.type).sort(),['GAPOWR','TREE01']);
  assert(m.deleteSelection(box));assert(!get('TERRAIN/28022')&&!get('STRUCTURES/ruin'));
@@ -211,5 +252,5 @@ console.log('PASS native and simulated relocation, overlapping foundation, bridg
  assert(m.deleteSelection(destroyed));assert(m.pasteObjects(destroyed,38,32));
  assert([...M.materialize(s,m.plan).rubble].some(id=>id.startsWith('STRUCTURES/sim-')));
  const tree=get('TERRAIN/28022');assert(m.moveObject(tree,36,29));assert.equal(M.materialize(s,m.plan).map.TERRAIN[29036],'TREE01');
- console.log('PASS native and demolished rubble, tree cut/paste, fixed rocks and lights, land and deck infantry');
+ console.log('PASS native and demolished rubble, tree cut/paste, movable rocks and lamps, object filters, land and deck infantry');
 }

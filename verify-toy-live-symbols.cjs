@@ -25,7 +25,15 @@ for(const version of ['ra2','yr']){
   assert.equal(result.objects[0][3],expected,`${version} ${type} ${rules}`);
   assert.ok(result.cells.find(c=>c.x===20&&c.y===20).objects.includes(type));
  }
+ for(const [overrides,reason] of [['InvisibleInGame=yes','InvisibleInGame=yes'],['InvisibleInGame=no',''],['Image=<none>','Image=None']]){
+  const text=base+'\n[BuildingTypes]\n999=TestLamp\n[TestLamp]\nImage=GALITE\n'+overrides+'\n[Structures]\n0=Neutral,TestLamp,256,20,20,0,None\n';
+  const parsed=parse(new TextEncoder().encode(text),stock,version);
+  assert.equal(parsed.hiddenObjects.find(o=>o.type==='TESTLAMP')?.reason||'',reason);
+  assert.equal(parsed.visualObjects.some(o=>o.type==='TESTLAMP'),!reason);
+  assert.equal(parsed.visualObjects.length,parsed.objects.length);
+  assert(parsed.cells.find(c=>c.x===20&&c.y===20).objects.includes('TESTLAMP'));
+ }
  const text=base+'\n[HTNK]\nNatural=yes\nAnimal=yes\nCivilian=yes\n[Units]\n0=Neutral,HTNK,256,20,20,0,Guard\n';
  assert.equal(parse(new TextEncoder().encode(text),stock,version).objects[0][3],'vehicle');
 }
-console.log('PASS 24 visual classification cases: stock identities, gameplay overrides, Image aliases and unknown artwork');
+console.log('PASS stock visual identities, gameplay and visibility overrides, Image aliases, hidden occupancy and unknown artwork');

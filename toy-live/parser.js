@@ -4,6 +4,7 @@
  'use strict';
  const D=root.CrateLiveDiagnostics||(typeof require==='function'?require('./diagnostics.js'):null);
  const F=root.CrateLiveFormat||(typeof require==='function'?require('./format.js'):null),{integer,yes,number}=F;
+ const assets=root.CrateSimulationAssets||(typeof require==='function'&&require('../simulation-assets.js'));
  const LANDS=['Clear','Road','Water','Rock','Wall','Tiberium','Beach','Rough','Ice','Railroad','Tunnel'],CLIFF=[[0,-1],[-1,0],[2,2],[1,1],[-1,1],[1,-1]],HIGH={24:['BRIDGE1',0,-1],25:['BRIDGE2',-1,0],237:['BRIDGEB1',0,-1],238:['BRIDGEB2',-1,0]};
  const at=(lookup,x,y)=>Number.isInteger(x)&&Number.isInteger(y)&&x>0&&x<512&&y>0&&y<512?lookup.get(key(x,y)):undefined;
  const key=(x,y)=>y*512+x,high=c=>c?.bridge?.kind==='high',title=s=>s[0].toUpperCase()+s.slice(1).toLowerCase();
@@ -13,6 +14,18 @@
   const context=JSON.stringify([source.version,source.sourceSha256,source.simulationAssets,source.allowOre]),old=materializers.get(source.cells);
   if(old&&old.map===source.map&&old.rules===source.rules&&old.art===source.art&&old.context===context)return old.model;
   const model=api.create(source);materializers.set(source.cells,{map:source.map,rules:source.rules,art:source.art,context,model});return model;
+ }
+ // Visual pivots also use foundations that this analyser cannot model for movement.
+ function artCenter(art){
+  const shape=String(art?.FOUNDATION||'1x1').toUpperCase();
+  if(shape==='1X1')return;
+  if(shape==='CUSTOM'){
+   const points=Object.entries(art).filter(([k,v])=>/^FOUNDATION\.\d+$/.test(k)&&/^\s*-?\d+\s*,\s*-?\d+\s*$/.test(v)).map(([,v])=>v.split(',').map(Number));
+   if(points.length)return [0,1].map(i=>.5+points.reduce((n,p)=>n+p[i],0)/points.length);
+   return ['FOUNDATION.X','FOUNDATION.Y'].map(axis=>Math.max(1,integer(art[axis]))/2);
+  }
+  const rect=/^(\d+)X(\d+)$/.exec(shape);
+  if(rect&&+rect[1]>0&&+rect[2]>0)return [+rect[1]/2,+rect[2]/2];
  }
  function tree(kind,cfg){if(['SPAWNSTIBERIUM','ISVEINHOLE','WATERBOUND'].some(k=>yes(cfg[k]))||/^(TIBTRE|VEINTREE)/i.test(kind))return false;return /^TREE\d+$/i.test(cfg.IMAGE||kind)||/\b(tree|trees|palm|palms)\b|树|樹/i.test(cfg.NAME||'');}
  function landAfter(land,slope,cfg,higher,mode){let branch=false;const original=land;if(cfg){const name=title(cfg.LAND||'Clear');land=LANDS.indexOf(name);if(land<0)throw Error('未知地面类型 / Unknown LandType: '+name);if(yes(cfg.TIBERIUM)&&land===0)land=5;branch=[4,9].includes(land)||yes(cfg.NOUSETILELANDTYPE??'yes');if(!branch)land=original;}return mode===2&&higher.length&&(branch||[0,2,6,8].includes(land))?3:land;}
@@ -38,7 +51,11 @@
   if(!simulation.source&&(!bytes.length||bytes.length>16*1024*1024||bytes.includes(0)))throw Error('请选择 16 MB 以内文本地图 / Select a text map under 16 MB');
   const conflicts=[],map=simulation.source?structuredClone(simulation.source.map):F.ini(F.text(bytes),item=>conflicts.push(item)),m=map.MAP;if(!m||!m.SIZE||!m.LOCALSIZE||!m.THEATER)throw Error('缺少 Map/Size/LocalSize/Theater / Missing map header');
   const size=m.SIZE.split(',').map(Number),local=m.LOCALSIZE.split(',').map(Number);if(size.length!==4||local.length!==4||[...size,...local].some(n=>!Number.isInteger(n))||size[0]||size[1]||size.slice(2).some(n=>n<8||n>256)||size[2]+size[3]>511||local[2]<=0||local[3]<=0)throw D.context(Error('地图尺寸无效 / Invalid map dimensions'),{section:'Map',Size:m.SIZE,LocalSize:m.LOCALSIZE});
-  const visible=rect(size,local);if(visible[2]<=0||visible[3]<=0)throw Error('地图没有可用区域 / Empty usable area');const theater=stock.theaters[m.THEATER.toUpperCase()];if(!theater)throw D.context(Error('所选版本不支持此气候 / Theater unavailable for selected game'),{section:'Map',Theater:m.THEATER,version});
+  const scenario=root.CrateLiveScenario||(typeof require==='function'&&require('./scenario.js'));
+  const viewRanges=scenario.ranges(map,size,local,rect);
+  const marker=simulation.source?.viewRangeIndex??Number(bytes&&new TextDecoder().decode(bytes.subarray(-40)).match(/\r\n;CrateAtlas-View=(\d{1,5})\r\n$/)?.[1]);
+  const viewRangeIndex=Number.isInteger(marker)&&viewRanges[marker]?marker:0,activeLocal=viewRanges[viewRangeIndex].rect;
+  const visible=rect(size,activeLocal);if(visible[2]<=0||visible[3]<=0)throw Error('地图没有可用区域 / Empty usable area');const theater=stock.theaters[m.THEATER.toUpperCase()];if(!theater)throw D.context(Error('所选版本不支持此气候 / Theater unavailable for selected game'),{section:'Map',Theater:m.THEATER,version});
   const warnings=[...(simulation.source?.approximate?simulation.source.warnings||[]:[])],diagnostics=D.collect(),issues=diagnostics.issues;let approximate=!!simulation.source?.approximate;const issue=(...args)=>{approximate=true;return diagnostics.issue(...args);};
   // Definition-only fields proven unread by this static model. Never exempt
   // the same names when they identify object records or packed-data entries.
@@ -83,26 +100,52 @@
   // sufficient for both numerical analysis and preview workers.
   if(terrainKey&&issues.length===terrainIssueStart&&!overlayUnknown)terrainTemplates.set(terrainKey,{map:simulation.source.map,rules:simulation.source.rules,theater,context:terrainContext,cells:cells.map(c=>({...c,removable:c.removable.slice()})),removedMinerals,decodedRecords});
   }
-  const source=simulation.reuseSource&&simulation.source||{simulationAssets:simulation.source?.simulationAssets,allowOre:simulation.source?.allowOre,schema:1,sourceSha256:simulation.sourceSha256||simulation.source?.sourceSha256||'',version,map:structuredClone(map),rules:structuredClone(rules),art:stock.art,cells:structuredClone(cells)};let simulationRubble=new Set();
+  const unitLists={UNITS:'VEHICLETYPES',INFANTRY:'INFANTRYTYPES',AIRCRAFT:'AIRCRAFTTYPES'},missingUnits=new Set();
+  if(!Object.keys(map['#INCLUDE']||{}).length){
+   const registered=new Set(Object.values({...unitLists,STRUCTURES:'BUILDINGTYPES'}).flatMap(table=>
+    [stock.rules,map].flatMap(layer=>Object.values(layer[table]||{}).map(v=>v.trim().toUpperCase()))));
+   for(const [section,table] of Object.entries(unitLists)){
+    if(!stock.rules[table])continue;
+    for(const record of Object.values(map[section]||{})){
+     const fields=record.split(',',5),type=fields[1]?.trim().toUpperCase();
+     if(fields.length===5&&type&&!registered.has(type))missingUnits.add(type);
+    }
+   }
+  }
+  const source=simulation.reuseSource&&simulation.source||{viewRangeIndex,missingUnitTypes:[...missingUnits],simulationAssets:simulation.source?.simulationAssets,allowOre:simulation.source?.allowOre,schema:1,sourceSha256:simulation.sourceSha256||simulation.source?.sourceSha256||'',version,map:structuredClone(map),rules:structuredClone(rules),art:stock.art,cells:structuredClone(cells)};
+  if(viewRanges.length>1&&source!==simulation.source){
+   const bounds=viewRanges.map(entry=>rect(size,entry.rect));
+   for(const c of source.cells)c.rangeUsable=bounds.some(r=>usable(c,w,r));
+  }
+  let simulationRubble=new Set();
   if(!cachedDefinitions||cachedDefinitions.map!==source.map)definitions.set(source.rules,{map:source.map,additions,approximate:loaded.approximate,warnings:definitionWarnings,issues:definitionIssues});
-  if(simulation.plan){if(simulation.source){const base=new Map(simulation.source.cells.map(c=>[key(c.x,c.y),c]));for(const c of source.cells)c.tileLand=base.get(key(c.x,c.y))?.tileLand;}const model=root.CrateSimulationModel||(typeof require==='function'?require('../simulation-model.js'):null),applied=model.materialize(source,simulation.plan,simulation.reuseSource?materializer(source,model):undefined);Object.assign(map,applied.map);rules.COLORS={...rules.COLORS,...applied.map.COLORS};simulationRubble=applied.rubble;for(const c of applied.cells){const target=lookup.get(key(c.x,c.y));Object.assign(target,{overlay:c.overlay,overlayData:c.overlayData,overlayName:c.overlayName,simulationOverlay:c.simulationOverlay,simulationTerrain:c.simulationTerrain,removable:yes(rules[c.overlayName]?.TIBERIUM)?[{category:'mineral',type:c.overlayName}]:[]});}bridges(cells,lookup,issue);}
+  const simModel=root.CrateSimulationModel||(simulation.plan&&typeof require==='function'?require('../simulation-model.js'):null);
+  const presets=new Map((simulation.plan?.placements||[]).filter(o=>simModel.presetUnit(o)).map(o=>[o.id,simModel.presetUnit(o)]));
+  if(simulation.plan){if(simulation.source){const base=new Map(simulation.source.cells.map(c=>[key(c.x,c.y),c]));for(const c of source.cells)c.tileLand=base.get(key(c.x,c.y))?.tileLand;}const applied=simModel.materialize(source,simulation.plan,simulation.reuseSource?materializer(source,simModel):undefined);Object.assign(map,applied.map);rules.COLORS={...rules.COLORS,...applied.map.COLORS};simulationRubble=applied.rubble;for(const c of applied.cells){const target=lookup.get(key(c.x,c.y));Object.assign(target,{overlay:c.overlay,overlayData:c.overlayData,overlayName:c.overlayName,simulationOverlay:c.simulationOverlay,simulationTerrain:c.simulationTerrain,removable:yes(rules[c.overlayName]?.TIBERIUM)?[{category:'mineral',type:c.overlayName}]:[]});}bridges(cells,lookup,issue);}
   progress('读取地形物 / Reading scenery',21);
   for(const[position,v]of Object.entries(map.TERRAIN||{})){const n=Number(position),c=at(lookup,n%1000,Math.floor(n/1000)),kind=v.toUpperCase(),cfg=rules[kind]||{},art=stock.art[(cfg.IMAGE||kind).toUpperCase()]||{};if(!Number.isInteger(n)||!c){issue('无效地形物坐标 / Invalid scenery coordinate',null,{section:'Terrain',entry:position,type:kind,action:'跳过此对象 / Object skipped'});continue;}if(!minerals&&tree(kind,cfg)){removedTrees++;continue;}const unknownTerrain=!rules[kind]||(art.FOUNDATION||'1x1').toLowerCase()!=='1x1';if(unknownTerrain)issue('未知地形物或不支持的基础 / Unknown scenery or unsupported foundation',c,{section:'Terrain',type:kind,foundation:art.FOUNDATION||'1x1',action:'仅保留原点；选中后放置失败 / Origin only; placement fails on landing'});const bits=integer(cfg[m.THEATER.toUpperCase()==='SNOW'?'SNOWOCCUPATIONBITS':'TEMPERATEOCCUPATIONBITS']??'7');c.terrain=kind;c.occupiedGround||=!!(bits&7)&&!unknownTerrain;c.objects.push(kind);c.objectsGround.push(kind);c.removable.push({category:'terrain',type:kind});}
   progress('读取建筑与单位 / Reading buildings and units',24);
-  const objects=[],visualObjects=[],empty=[],convertedOverlays=[],placedOverlays=new Map();
+  const objects=[],visualObjects=[],empty=[],hiddenObjects=[],convertedOverlays=[],placedOverlays=new Map();
   const registered=new Set(Object.values(stock.rules.BUILDINGTYPES||{}).map(v=>v.toUpperCase())),registeredOverlays=new Set(overlayTypes);
-  for(const section of ['STRUCTURES','UNITS','INFANTRY','AIRCRAFT'])for(const[id,record]of Object.entries(map[section]||{})){const f=record.split(',').map(s=>s.trim());if(f.length<5||!/^[-+]?\d+$/.test(f[3])||!/^[-+]?\d+$/.test(f[4])){issue('对象记录无效 / Invalid object record',null,{section,entry:id,value:record,action:'无法定位，跳过此对象 / Unlocatable object skipped'});continue;}const kind=f[1].toUpperCase()||'UNKNOWN',x=Number(f[3]),y=Number(f[4]),c=at(lookup,x,y),cfg=rules[kind]||{},art=stock.art[(cfg.IMAGE||kind).toUpperCase()]||{};if(!c){issue('对象在地图之外 / Object outside map',null,{section,entry:id,type:kind,x,y,action:'跳过此对象 / Object skipped'});continue;}if(version==='yr'&&section==='STRUCTURES'&&registered.has(kind)&&!rules[kind]&&!map[kind]&&!stock.art[kind]){empty.push({id:section+'/'+id,type:kind,x,y,health:integer(f[2]),reason:'registered-empty-foundation'});continue;}
-   let match=/^(\d+)x(\d+)$/i.exec(section==='STRUCTURES'?(art.FOUNDATION||'1x1'):'1x1');const badFoundation=!match||match.slice(1).some(n=>+n<1||+n>10);if(badFoundation){issue('未支持的建筑基础 / Unsupported foundation',c,{section,entry:id,type:kind,foundation:art.FOUNDATION,action:'仅保留原点一格；选中后放置失败 / Origin cell only; placement fails on landing'});match=['1x1','1','1'];}const unknown=badFoundation||!rules[kind]||(section==='STRUCTURES'&&!Object.keys(art).length)||(section==='AIRCRAFT'&&version==='ra2')||yes(cfg.ISVEINHOLE);
-   const unknownReason=unknown?issue('未知对象按选中后放置失败处理 / Unknown object',c,{section,type:kind,image:cfg.IMAGE||kind}):null;
+  for(const section of ['STRUCTURES','UNITS','INFANTRY','AIRCRAFT'])for(const[id,record]of Object.entries(map[section]||{})){const f=record.split(',').map(s=>s.trim());if(f.length<5||!/^[-+]?\d+$/.test(f[3])||!/^[-+]?\d+$/.test(f[4])){issue('对象记录无效 / Invalid object record',null,{section,entry:id,value:record,action:'无法定位，跳过此对象 / Unlocatable object skipped'});continue;}const kind=f[1].toUpperCase()||'UNKNOWN',x=Number(f[3]),y=Number(f[4]),c=at(lookup,x,y),preset=section==='UNITS'&&presets.get(id),cfg=preset?.rules||rules[kind]||{},art=preset?{VOXEL:'yes'}:stock.art[(cfg.IMAGE||kind).toUpperCase()]||{};if(!c){issue('对象在地图之外 / Object outside map',null,{section,entry:id,type:kind,x,y,action:'跳过此对象 / Object skipped'});continue;}if(version==='yr'&&section==='STRUCTURES'&&registered.has(kind)&&!rules[kind]&&!map[kind]&&!stock.art[kind]){empty.push({id:section+'/'+id,type:kind,x,y,health:integer(f[2]),reason:'registered-empty-foundation'});continue;}
+   let match=/^(\d+)x(\d+)$/i.exec(section==='STRUCTURES'?(art.FOUNDATION||'1x1'):'1x1');const badFoundation=!match||match.slice(1).some(n=>+n<1||+n>10);if(badFoundation){issue('未支持的建筑基础 / Unsupported foundation',c,{section,entry:id,type:kind,foundation:art.FOUNDATION,action:'仅保留原点一格；选中后放置失败 / Origin cell only; placement fails on landing'});match=['1x1','1','1'];}const unknown=badFoundation||!Object.keys(cfg).length||(section==='STRUCTURES'&&!Object.keys(art).length)||(section==='AIRCRAFT'&&version==='ra2')||yes(cfg.ISVEINHOLE);
+   const absent=!preset&&!!unitLists[section]&&missingUnits.has(kind),image=(cfg.IMAGE||kind).toUpperCase(),gaps=[];
+   if(!Object.keys(cfg).length)gaps.push(rules[kind]?'规则段 ['+kind+'] 为空':'缺少规则段 ['+kind+']');
+   if(!Object.keys(art).length)gaps.push(stock.art[image]?'art 段 ['+image+'] 为空':'缺少 art 段 ['+image+']');
+   if(absent)diagnostics.issue(kind+'：'+['单位未注册',...gaps].join('，')+'。放箱忽略此单位。',c,{action:''},false);
+   else if(gaps.length&&!unknown)diagnostics.issue(kind+'：'+gaps.join('，'),c,{action:''},false);
+   const unknownReason=unknown&&!absent?issue(gaps.length?kind+'：'+gaps.join('，'):'未知对象按选中后放置失败处理 / Unknown object',c,{section,type:kind}):null;
    const aw=+match[1],ah=+match[2];if(!simulationRubble.has(section+'/'+id))for(let dx=0;dx<aw;dx++)for(let dy=0;dy<ah;dy++){
     const q=at(lookup,x+dx,y+dy);if(!q){issue('建筑基础超出地图 / Foundation outside map',null,{section,entry:id,type:kind,x:x+dx,y:y+dy,action:'仅保留地图内的基础 / Keep in-map footprint'});continue;}
     const layer=high(q)&&above(section,f)?'Deck':'Ground';
+    q['objects'+layer].push(kind);q.objects.push(kind);
+    if(absent)continue;
     if(unknown){
      q.assumedRetry=true;
      const reasons=q.retryAssumptions??=[];
      if(!reasons.includes(unknownReason))reasons.push(unknownReason);
     }else q['occupied'+layer]=true;
-    q['objects'+layer].push(kind);q.objects.push(kind);q.removable.push({category:section==='STRUCTURES'?'building':'unit',type:kind});
+    q.removable.push({category:section==='STRUCTURES'?'building':'unit',type:kind});
    }
    const overlay=section==='STRUCTURES'&&yes(cfg.WALL)&&art.TOOVERLAY?.trim().toUpperCase();
    if(registeredOverlays.has(overlay)){
@@ -110,6 +153,8 @@
     if(c.overlay===255&&!placedOverlays.has(c))placedOverlays.set(c,overlay);
     continue;
    }
+   const hidden=!absent&&assets.hiddenReason(kind,cfg);
+   if(hidden){hiddenObjects.push({id:section+'/'+id,type:kind,x,y,reason:hidden});continue;}
    // Fallback art follows the stock visual identity/Image, not map gameplay flags.
    let symbol=section==='STRUCTURES'?'building':({INFANTRY:'soldier',UNITS:'vehicle',AIRCRAFT:'aircraft'})[section];if(section==='STRUCTURES'){if(['CABHUT','CABHUT2'].includes(kind))symbol='repair';else if(number(cfg.PRODUCECASHAMOUNT)>0)symbol='oil';else if(yes(cfg.HOSPITAL)||number(cfg.INFANTRYGAINSELFHEAL)>0)symbol='hospital';else if(yes(cfg.ARMORY))symbol='armory';else if(yes(cfg.SECRETLAB))symbol='lab';else if(yes(cfg.CAPTURABLE)&&kind.startsWith('CA'))symbol='tech';}else{const visual=stock.unitSymbols[section];symbol=visual.images[(cfg.IMAGE||kind).toUpperCase()]??visual.types[kind]??symbol;}objects.push([x,y,c.level+(high(c)&&above(section,f)?4:0),symbol,aw,ah,section==='INFANTRY'?integer(f[5]):0]);
    const fields=stock.visualFields||['IMAGE','ALTERNATEARCTICART','TURRET','TURRETANIM','TURRETANIMISVOXEL','TURRETANIMX','TURRETANIMY','TURRETANIMZADJUST','TURRETANIM.IDLEFRAMES','TURRETOFFSET','WALKRATE','DRAWFLAT'],visual=fields.map(k=>String(cfg[k]??(k==='IMAGE'?kind:'')).toUpperCase()),house=f[0].toUpperCase(),colorName=String(map[house]?.COLOR??rules[house]?.COLOR??'').toUpperCase(),color=rules.COLORS?.[colorName]||'';
@@ -119,11 +164,12 @@
    const signature=[section,visual,color,health,facing,mission,upgrades];
    if(['UNITS','AIRCRAFT'].includes(section)&&yes(art.VOXEL)||section==='STRUCTURES'&&yes(cfg.TURRET)&&cfg.TURRETANIM&&yes(cfg.TURRETANIMISVOXEL)){
     const light=map.LIGHTING||{},finite=(o,k,d)=>{const s=String(o[k]??d).split(';')[0].trim(),n=s?Number(s):NaN;return Number.isFinite(n)?n:d;},extraKey={UNITS:'EXTRAUNITLIGHT',AIRCRAFT:'EXTRAAIRCRAFTLIGHT'}[section];
-    const intensity=finite(light,'AMBIENT',1)-finite(light,'GROUND',0)+finite(light,'LEVEL',0)*c.level+(extraKey?finite(rules.AUDIOVISUAL||{},extraKey,0):0),brightness=Math.trunc(Math.max(0,Math.min(2,intensity))*1000),shade=Math.min(254,(261*brightness)>>11);
+    const intensity=finite(light,'AMBIENT',1)-finite(light,'GROUND',0)+finite(light,'LEVEL',0)*c.level+(preset ? 0.2 :extraKey?finite(rules.AUDIOVISUAL||{},extraKey,0):0),brightness=Math.trunc(Math.max(0,Math.min(2,intensity))*1000),shade=Math.min(254,(261*brightness)>>11);
     signature.push(Math.min(62,Math.trunc(127*shade*62/32258)));
    }
    const ramp=kind==='MTNK'&&house.startsWith('CRATE_ATLAS_SIMULATION')&&!(high(c)&&above(section,f))?c.slope:0;
-   visualObjects.push({id:section+'/'+id,type:kind,category:section,key:JSON.stringify(signature),...(ramp?{ramp}:{})});
+   const foundationCenter=section==='STRUCTURES'&&badFoundation?artCenter(art):null;
+   visualObjects.push({...(yes(art.TERRAINPALETTE)?{paletteLighting:'terrain'}:yes(art.ANIMPALETTE)?{paletteLighting:'animation'}:{}),...(foundationCenter?{foundationCenter}:{}),id:section+'/'+id,type:kind,category:section,...(preset?{presetUnit:true}:{}),...(absent?{missingUnit:true}:{}),key:JSON.stringify(signature),...(ramp?{ramp}:{})});
   }
   const changedWalls=new Set(placedOverlays.keys());
   for(const [c,name] of placedOverlays)if(yes(rules[name]?.WALL))for(const [dx,dy] of wallNeighbors){
@@ -160,7 +206,12 @@
   movementTemplates.set(source.cells,{rules:source.rules,context:movementContext,cells:movement});
   if(approximate)for(const c of cells){c.assumedRetry=!!c.assumedRetry;c.retryAssumptions=c.assumedRetry?(c.retryAssumptions?.length?c.retryAssumptions:['不明内容：选中该格时假定放置失败 / Unknown content: placement fails on landing']):[];}
   const uniqueWarnings=[...new Set(warnings)];warnings.splice(0,warnings.length,...uniqueWarnings);
-  const metadata={size,localSize:local,visibleRect:visible,theater:m.THEATER.toUpperCase(),version,cliffBackImpassability:mode,bridgeModelVersion:2,mapLoadingModelVersion:1,mineralsEnabled:minerals,treesEnabled:minerals,terrainRemovalVersion:1,removedMineralCount:removedMinerals,removedTreeCount:removedTrees,decodedRecords,cellCount:cells.length,warnings,loadIssues:issues,loadIssueCount:issues.reduce((n,i)=>n+i.count,0),filename,name:map.BASIC?.NAME||filename,sourceSha256:'',rulesSha256:stock.rulesSha256,theaterSha256:theater.sha256,mapTypeAdditions:additions,initialAircraftCount:Object.keys(map.AIRCRAFT||{}).length,emptyFoundationObjects:empty,irrelevantDuplicateKeys:[],crateRadius:crateRules.CRATERADIUS??3,crateLimits:{minimum:integer(crateRules.CRATEMINIMUM??1),maximum:integer(crateRules.CRATEMAXIMUM??255)},waypoints:map.WAYPOINTS||{},multiplayerOnly:yes(map.BASIC?.MULTIPLAYERONLY??'yes'),liveComputed:true,approximate,riskPredictionVersion:1,riskUnknownCellCount:cells.filter(c=>!c.riskKnown).length};if(approximate)metadata.approximation={retryCellCount:cells.filter(c=>c.assumedRetry).length,model:'unknown-landing-failure-v2'};
+  const metadata={size,missingUnitTypes:[...missingUnits],localSize:activeLocal,scenarioVersion:1,visibleRect:visible,theater:m.THEATER.toUpperCase(),version,cliffBackImpassability:mode,bridgeModelVersion:2,mapLoadingModelVersion:1,mineralsEnabled:minerals,treesEnabled:minerals,terrainRemovalVersion:1,removedMineralCount:removedMinerals,removedTreeCount:removedTrees,decodedRecords,cellCount:cells.length,warnings,loadIssues:issues,loadIssueCount:issues.reduce((n,i)=>n+i.count,0),filename,name:map.BASIC?.NAME||filename,sourceSha256:'',rulesSha256:stock.rulesSha256,theaterSha256:theater.sha256,mapTypeAdditions:additions,initialAircraftCount:Object.keys(map.AIRCRAFT||{}).length,emptyFoundationObjects:empty,irrelevantDuplicateKeys:[],crateRadius:crateRules.CRATERADIUS??3,crateLimits:{minimum:integer(crateRules.CRATEMINIMUM??1),maximum:integer(crateRules.CRATEMAXIMUM??255)},waypoints:map.WAYPOINTS||{},multiplayerOnly:yes(map.BASIC?.MULTIPLAYERONLY??'yes'),liveComputed:true,approximate,riskPredictionVersion:1,riskUnknownCellCount:cells.filter(c=>!c.riskKnown).length};if(approximate)metadata.approximation={retryCellCount:cells.filter(c=>c.assumedRetry).length,model:'unknown-landing-failure-v2'};
+  if(viewRanges.length>1)Object.assign(metadata,{viewRanges,viewRangeIndex});
+  if(map.LIGHTING)metadata.mapLighting=map.LIGHTING;
+  const sceneLighting=scenario.lighting(map,rules,(x,y)=>at(lookup,x,y));
+  if(sceneLighting)metadata.sceneLighting=sceneLighting;
+  if(rules.AUDIOVISUAL)metadata.lampPalette={extra:Object.fromEntries(['EXTRAUNITLIGHT','EXTRAINFANTRYLIGHT','EXTRAAIRCRAFTLIGHT'].map(k=>[k,rules.AUDIOVISUAL[k]]))};
   metadata.iniKeyConflicts=conflicts;metadata.irrelevantDuplicateKeys=irrelevantDuplicates;
   metadata.crateGeneration=(root.CrateGeneration||(typeof require==='function'?require('../crate-generation.js'):null)).inspect(map,rules);
   metadata.shipyards=(root.CrateShipyardRules||(typeof require==='function'?require('../shipyard-rules.js'):null)).inspect(map,rules);
@@ -168,7 +219,13 @@
   const spriteSignatures=Object.fromEntries([...new Set(cells.flatMap(c=>[c.terrain,c.visualOverlay?.[0]??c.overlayName]).filter(Boolean))].map(kind=>[kind,signature(rules,kind)]));
   source.approximate=approximate;source.warnings=warnings;if(!staticGeometry)for(const c of source.cells){const final=lookup.get(key(c.x,c.y));c.tileLand=landAfter(c.rawLand,c.slope,null,final.higher,mode);}
   if(simulation.plan)metadata.simulationPlan=simulation.plan;
-  return {cells,lookup,rules,crateNames,metadata,objects,visualObjects,convertedOverlays,spriteSignatures,source};
+  const spriteFoundations={};
+  for(const [name,[image]] of Object.entries(spriteSignatures)){
+   const center=artCenter(stock.art[image]);
+   if(center)spriteFoundations[name]=center;
+  }
+  return {cells,lookup,rules,crateNames,metadata,objects,visualObjects,hiddenObjects,convertedOverlays,spriteSignatures,spriteFoundations,
+   spriteNoShadow:Object.fromEntries(Object.keys(spriteSignatures).filter(k=>yes(rules[k]?.NOSHADOW)).map(k=>[k,true])),source};
  }
- const api={parse,key,high,tree,landAfter,LANDS};root.CrateLiveParser=api;if(typeof module!=='undefined')module.exports=api;
+ const api={parse,key,high,tree,landAfter,LANDS,rect,usable};root.CrateLiveParser=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

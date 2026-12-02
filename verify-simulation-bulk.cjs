@@ -56,5 +56,71 @@ for(const low of [false,true])for(const protection of ['IMMUNE','STRENGTH']){
  const normal=M.create(s);normal.paint(all,'chrono');for(const id of ['STRUCTURES/immune','UNITS/tank','INFANTRY/soldier','AIRCRAFT/air','TERRAIN/28020','TERRAIN/28021'])assert(!normal.plan.objects[id],id+' stays immune to chrono');
  assert.throws(()=>M.create(s).import({...after,objects:{...after.objects,'UNITS/missing':'magnet'}}));assert.throws(()=>M.create(s).import({...after,objects:{...after.objects,'UNITS/tank':'other'}}));
 }
+{
+ const s=fixture();
+ s.map.TERRAIN={'20020':'TIBTRE01','20021':'TRFF01','20022':'MOD_SIGN'};
+ // A map record may exist even when its terrain type is absent from the registry.
+ const m=M.create(s),before=m.plan,mineId='TERRAIN/20020',get=id=>m.current().objects.find(o=>o.id===id);
+ const box=m.copySelection({x:20,y:20},{x:22,y:20});
+ assert.deepEqual(box.items.map(o=>o.type),['TIBTRE01','TRFF01','MOD_SIGN']);
+ assert(m.moveObject(get(mineId),21,20));assert.equal(m.current().cells.get('20,20').terrain,'TRFF01');
+ history(m,before,m.plan);record('terrain-swap',s,m);
+ assert(m.paint(['21,20'],'restore'));assert.deepEqual(m.plan,before);
+ assert(m.deleteSelection(box));assert.equal(m.copySelection(box,{x:22,y:20}).items.length,0);
+ assert(m.pasteObjects(box,25,24));const pasted=m.plan;assert(M.create(s).import(pasted));
+ for(const [i,type] of ['TIBTRE01','TRFF01','MOD_SIGN'].entries())assert.equal(m.current().cells.get((25+i)+',24').terrain,type);
+ const copiedMine=m.current().occupants.get('25,24')[0];assert(copiedMine.mine);record('terrain-cut-paste',s,m);
+ assert(m.moveObject(copiedMine,35,30));assert.equal(get(copiedMine.id).type,'TIBTRE01');assert(M.create(s).import(m.plan));assert(m.undo());
+ const copy=m.copySelection({x:25,y:24},{x:27,y:24});assert(m.deleteSelection(copy));
+ assert(m.paint(box.keys,'restore'));assert.deepEqual(m.plan,before);
+ assert(m.moveObject(get(mineId),36,30));const move=m.plan;
+ assert(m.paint(['36,30'],'restore'));assert.deepEqual(m.plan,before);assert(m.undo());assert.deepEqual(m.plan,move);
+ assert(!m.paint(['36,30'],'restore',{allows:k=>k==='36,30'}),'operation region protects the other end of the move');
+ const broken=structuredClone(pasted);broken.placements.find(p=>p.type==='MOD_SIGN').template=mineId;
+ assert.throws(()=>m.import(broken));
+}
+// Real maps mix low-bridge art IDs within one three-frame section.
+for(const axis of ['x','y'])for(const base of [74,205]){
+ const s=fixture(),points=(x,y)=>[-1,0,1].map(i=>[x+(axis==='y'?i:0),y+(axis==='x'?i:0)]),
+  ids=[2,0,3].map(n=>base+n+(axis==='y'?9:0)),source=points(20,20),dest=points(30,30);
+ source.forEach(([x,y],i)=>{const c=s.cells.find(c=>c.x===x&&c.y===y);Object.assign(c,{overlay:ids[i],overlayData:i});});
+ const m=M.create(s),data=(xy)=>xy.map(([x,y])=>{const c=m.current().cells.get(x+','+y);return [c.overlay,c.overlayData];});
+ const frames=ids.map((n,i)=>[n,i]),empty=source.map(()=>[255,0]);
+ const span=m.overlayAt(...source[0]),box=m.copySelection({x:20,y:20},{x:20,y:20});
+ assert.deepEqual(span.bridgeParts.map(p=>[p.index,p.frame]),frames);assert.equal(box.items.length,1);
+ assert.equal(m.copySelection({x:source[0][0],y:source[0][1]},{x:source[2][0],y:source[2][1]}).items.length,1);
+ assert(m.place(span.type,30,30,{object:m.registered.get('OVERLAY/'+span.type)}));
+ assert.deepEqual(data(dest),frames.map(([,f])=>[ids[1],f]));
+ assert(m.paint([dest[2].join(',')],'restore'));assert.deepEqual(data(dest),empty);
+ assert(m.pasteObjects(box,30,30));assert.deepEqual(data(dest),frames);
+ assert(!m.moveCheck(span,30,30).allowed);assert(!m.moveCheck(span,30,30,null,true).allowed);
+ assert(m.deleteSelection({items:[m.overlayAt(...dest[2])]}));assert.deepEqual(data(dest),empty);
+ const end=source[2];assert(m.paint([end.join(',')],'normal'));
+ assert.deepEqual(data(source),frames.map(([,f])=>[base+(axis==='y'?27:26),f]));
+ assert(m.paint([source[0].join(',')],'chrono'));assert.deepEqual(data(source),empty);
+ assert(m.paint([end.join(',')],'restore'));assert.deepEqual(data(source),frames);
+ assert(m.moveObject(m.overlayAt(...end),30,30));assert.deepEqual(data(dest),frames);assert.deepEqual(data(source),empty);
+ const moved=m.plan;assert(m.undo());assert.deepEqual(data(source),frames);assert(m.redo());assert(M.create(s).import(moved));
+ record('mixed-low-span-'+axis+'-'+base,s,m);
+}
+{
+ const s=fixture(),m=M.create(s),high=m.registered.get('OVERLAY/BRIDGE1');
+ const wall=m.registered.get('OVERLAY/GAWALL');assert(m.place(wall.type,20,18,{object:wall}));
+ assert(m.place(high.type,20,20,{object:high}));
+ const span=m.overlayAt(20,18),cut=m.copySelection({x:20,y:18},{x:20,y:18});
+ assert.equal(span.type,'BRIDGE1');assert.equal(span.footprint.length,4);assert.equal(span.bridgeParts.length,1);
+ assert.deepEqual(cut.items.map(o=>o.type),['BRIDGE1','GAWALL']);
+ assert(!m.moveCheck(span,20,18).allowed);
+ assert(!m.moveCheck(m.overlayAt(20,20),20,18).exchange);
+ assert(m.place(wall.type,30,30,{object:wall}));
+ assert(!m.moveCheck(m.overlayAt(30,30),20,20).allowed);
+ assert(!m.moveCheck(span,30,30).allowed);
+ assert(!m.place(high.type,11,10,{object:high,ignoreObstacles:true}));
+ assert(m.paint(['20,18'],'normal'));assert.equal(m.overlayAt(20,18).type,'GAWALL');
+ assert.equal(m.current().cells.get('20,20').overlay,255);
+ assert(m.undo());assert(m.paint(['20,19'],'restore'));assert.equal(m.overlayAt(20,18).type,'GAWALL');
+ assert(!m.overlayAt(20,19));assert(!m.overlayAt(20,20));
+ record('high-span-underlay',s,m);
+}
 if(process.argv[2]){fs.mkdirSync(path.dirname(process.argv[2]),{recursive:true});fs.writeFileSync(process.argv[2],JSON.stringify(cases));}
 console.log('PASS both bridge orientations/materials, fixed approaches, startup rubble, immune magnetic targets, restore, atomic history and delta roundtrip');

@@ -4,7 +4,7 @@
 (function(root){
  'use strict';
  const cancelled=()=>Object.assign(Error('Buff kernel work superseded'),{cancelled:true});
- function create({threads,wait=null,makeWorker=()=>new Worker(new URL('buff-kernel-worker.js?v=3',self.location.href))}){
+ function create({threads,wait=null,makeWorker=()=>new Worker(new URL('buff-kernel-worker.js?v=4',self.location.href))}){
   let generation=0,sequence=0;const slots=[];const stats={threads,completedBatches:0,transferredBytes:0,maxQueued:0};
   function slot(){const worker=makeWorker(),entry={worker,pending:null,source:null};
    worker.onmessage=({data:m})=>{const pending=entry.pending;if(!pending||pending.id!==m.id)return;entry.pending=null;if(m.error){entry.source=null;pending.reject(Error(m.error));}else{stats.completedBatches++;stats.transferredBytes+=m.results.reduce((n,r)=>n+r.values.byteLength,0);pending.resolve(m.results);}};

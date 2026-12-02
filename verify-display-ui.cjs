@@ -42,8 +42,8 @@ const out=process.env.DISPLAY_QA||'output/display-verification-20261103';fs.mkdi
   await page.locator('#baselineLayer').uncheck();await page.waitForFunction(()=>!qaMapRender.options.baselineLayer);
   assert.ok(await page.evaluate(n=>qaMapRender.colored<n,withBaseline),'Actual 1x checkbox hides baseline fills');
   await page.locator('#baselineLayer').check();await page.waitForFunction(()=>qaMapRender.options.baselineLayer);
-  await page.locator('#minimapMinimize').click();await page.locator('#navCenter').waitFor({state:'hidden'});
-  await page.locator('#minimapMinimize').click();await page.locator('#navCenter').waitFor({state:'visible'});
+  await page.locator('#minimapMinimize').click();await page.locator('#mapNavigationCanvas').waitFor({state:'hidden'});
+  await page.locator('#minimapMinimize').click();await page.locator('#mapNavigationCanvas').waitFor({state:'visible'});
   await page.locator('#fullscreen').click();await check('fullscreen');
   await page.locator('#minimapClose').click();await page.locator('#minimapMinimize').waitFor({state:'hidden'});
   await page.locator('#minimapToggle').click();await page.locator('#minimapMinimize').waitFor({state:'visible'});

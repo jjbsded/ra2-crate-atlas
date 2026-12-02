@@ -1,6 +1,7 @@
 /* Coordinate tabs stay independent of map selection and overlay preferences. */
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{chromium}=require('playwright');
+const loadMapFixture=require('./verify-load-map-fixture.cjs');
 const toy=process.env.SIM_EDITION==='toy',english=process.env.SIM_LANGUAGE==='en',base=process.env.SIM_BASE||(toy?'http://127.0.0.1:8789/toy/crate-atlas/':'http://127.0.0.1:8792/'),out=path.resolve('output/sidebar-tabs-qa');
 (async()=>{fs.mkdirSync(out,{recursive:true});const browser=await chromium.launch({channel:'msedge',headless:true});try{
  const p=await browser.newPage({viewport:{width:1900,height:1300}}),errors=[];p.on('pageerror',e=>errors.push(e.stack));
@@ -16,9 +17,8 @@ const toy=process.env.SIM_EDITION==='toy',english=process.env.SIM_LANGUAGE==='en
  });
  await p.route('**/map-details.js*',async route=>{const response=await route.fetch();await route.fulfill({response,body:await response.text()+'\n{const create=CrateMapDetails.create;CrateMapDetails.create=(...args)=>window.sidebarDetails=create(...args);}'});});
  await p.goto(base+(toy||process.env.SIM_FIXTURE?'maps.html':'maps.html?result=/output/selection-contacts-map/result.json'));
- const ready=()=>p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});
- if(toy||!process.env.SIM_FIXTURE)await ready();
- if(toy||process.env.SIM_FIXTURE){const file=process.env.SIM_FIXTURE||path.resolve('output/selection-contacts-qa/source.yrm');await p.waitForFunction(()=>!!document.querySelector('#mapFile').onchange);await p.locator('#version').selectOption('yr');await p.locator('#mapFile').setInputFiles(file);await p.waitForFunction(name=>window.CrateMapViewer?.state.data?.metadata.filename===name&&!CrateMapViewer.state.busy,path.basename(file),{timeout:120000});await ready();}
+ if(toy||process.env.SIM_FIXTURE)await loadMapFixture(p,process.env.SIM_FIXTURE||'output/selection-contacts-qa/source.yrm');
+ else await p.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});
  assert.equal(await p.locator('#seaLandToggle').getAttribute('type'),'checkbox');
  assert.equal(await p.locator('.display-options-group #markers,.display-options-group #seaLandToggle').count(),0);
  assert.equal(await p.locator('.map-header #seaLandToggle').count(),0);
@@ -39,15 +39,22 @@ const toy=process.env.SIM_EDITION==='toy',english=process.env.SIM_LANGUAGE==='en
  assert.equal(await p.evaluate(()=>CrateMapViewer.state.selected),null);
  await p.locator('#map').focus();await p.keyboard.down('Shift');await p.keyboard.up('Shift');
  await assertSelected('regionEditorTab');await pickCell();await assertSelected('regionDetailsTab');
- await choose('simulationPlaceTab');await choose('viewMode');await assertSelected('placementStatsTab');
+ await choose('simulationPlaceTab');await assertSelected('regionDetailsTab');await choose('viewMode');await assertSelected('regionDetailsTab');
  await choose('placementStatsTab');await pickCell();await assertSelected('placementStatsTab');
  await choose('regionToggle');await choose('viewMode');await choose('placementStatsTab');await pickCell();await assertSelected('placementStatsTab');
  await choose('regionToggle');await choose('viewMode');await pickCell();await assertSelected('regionDetailsTab');
- for(const [tool,tab] of [['viewMode','regionDetailsTab'],['simulationPlaceTab','placementStatsTab'],['regionToggle','regionEditorTab']]){
+ for(const [tool,tab] of [['viewMode','regionDetailsTab'],['simulationPlaceTab','regionDetailsTab'],['regionToggle','regionEditorTab']]){
   await choose(tool);await assertSelected(tab);
   for(const id of ['regionDetailsTab','placementStatsTab','regionEditorTab'])assert(await p.locator('#'+id).isVisible());
  }
- if(process.env.SIM_FIXTURE){
+ await choose('placementStatsTab');await p.locator('#map').focus();await p.keyboard.press('z');
+ await p.waitForFunction(()=>document.querySelector('#map').dataset.measuring==='true');
+ await p.keyboard.press('Escape');await assertSelected('placementStatsTab');
+ await p.keyboard.press('z');await choose('regionDetailsTab');await p.locator('#map').focus();await p.keyboard.press('Escape');
+ await assertSelected('regionDetailsTab');await choose('regionEditorTab');
+ const hasPlayers=await p.evaluate(()=>CratePlayerStarts.positions(CrateMapViewer.state).length>0);
+ if(fallback)assert(hasPlayers,'The team-picker fixture needs player starts');
+ if(process.env.SIM_FIXTURE&&hasPlayers){
   if(!await p.locator('#regionAutoSettings').evaluate(e=>e.open))await p.locator('#regionAutoSettings summary').click();
   const team=p.locator('#regionAutoTeams select').first();await team.waitFor({state:'visible'});
   if(fallback){
@@ -109,7 +116,7 @@ const toy=process.env.SIM_EDITION==='toy',english=process.env.SIM_LANGUAGE==='en
  }
  await choose('placementStatsTab');await choose('lockAsideTab');await choose('viewMode');await assertSelected('placementStatsTab');
  await choose('regionEditorTab');await choose('simulationPlaceTab');await assertSelected('regionEditorTab');
- await choose('lockAsideTab');await assertSelected('placementStatsTab');
+ await choose('lockAsideTab');await assertSelected('regionEditorTab');
  for(const id of ['regionRankingTab','blockedCellsTab','seaLandCellsTab']){await choose(id);await choose('regionToggle');await assertSelected(id);await choose('viewMode');await assertSelected(id);}
  await choose('regionDetailsTab');
  await p.locator('#viewMode').click();await p.locator('#minimapToggle').evaluate(e=>{if(e.getAttribute('aria-pressed')==='true')e.click();});await p.locator('#seaLandToggle').uncheck();await p.locator('#seaLandCellsTab').click();
@@ -141,7 +148,7 @@ const toy=process.env.SIM_EDITION==='toy',english=process.env.SIM_LANGUAGE==='en
    const box=document.getElementById('map').getBoundingClientRect(),k=Math.min(box.width/v.viewport.width,box.height/v.viewport.height);
    return [box.x+(box.width-v.viewport.width*k)/2+(a.x+a.w/2)*k,box.y+(box.height-v.viewport.height*k)/2+(a.y+a.h/2)*k];},xy);
  }
- await p.mouse.click(...await pointAtSite());await choose('simulationPlaceTab');
+ await p.mouse.click(...await pointAtSite());await choose('simulationPlaceTab');await assertSelected('regionEditorTab');await choose('placementStatsTab');
  await p.locator('#simulationTool').selectOption('place',{force:true});await p.locator('#simulationObject').selectOption('MTNK',{force:true});
  await p.mouse.click(...await pointAtSite());
  await p.waitForFunction(()=>[...document.querySelectorAll('#regionLastDetails tbody tr')].some(r=>r.cells[1].textContent==='1'),null,{timeout:60000});

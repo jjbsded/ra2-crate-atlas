@@ -11,6 +11,7 @@
  function create({sourceCell,surface,outlineParts,makeCanvas,schedule}={}){
   const raster=root.CrateMapLabelCache?.create({makeCanvas,schedule,maxPixels:16000000,tileSize:256});
   let prepared=null,stamp=null,revision=0,indices=new WeakMap();const widths=new Map();
+  globalThis.CrateCacheDebug?.track('transfer.widths',widths,undefined);
   const same=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>v===b[i]);
   function prepare(incoming,state){
    if(prepared?.incoming===incoming&&prepared.data===state.data)return prepared;
@@ -21,6 +22,7 @@
    for(const e of entries){
     const points=e.rings.flat(),xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
     const left=e.c.px+Math.min(-30,...xs),right=e.c.px+Math.max(30,...xs),top=e.c.py+Math.min(-15,...ys),bottom=e.c.py+Math.max(15,...ys);
+    e.bounds={left,right,top,bottom};
     for(let y=Math.floor(top/size);y<=Math.floor(bottom/size);y++)for(let x=Math.floor(left/size);x<=Math.floor(right/size);x++){const key=x+','+y;if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(e);}
    }
    function visible(view,area){
@@ -30,14 +32,23 @@
    }
    prepared={incoming,data:state.data,entries,visible,sourceKeys:new Set(incoming.sources.map(transfers.key))};indices.set(incoming,prepared);return prepared;
   }
-  function paint(ctx,state,area,options,index){
+  function paint(ctx,state,area,options,index,preview=null){
    const entries=index.visible(state,area),scale=state.scale;
    const ringPath=(rings,c)=>{for(const ring of rings){ring.forEach(([dx,dy],i)=>ctx[i?'lineTo':'moveTo'](state.x+(c.px+dx)*scale,state.y+(c.py+dy)*scale));ctx.closePath();}};
    if(entries.length){
-    ctx.save();ctx.beginPath();for(const {c,rings}of entries)ringPath(rings,c);ctx.clip('evenodd');ctx.fillStyle='#101c25';ctx.fillRect(area.x,area.y,area.w,area.h);
-    artwork.scene(ctx,state,state.data.rendering,options,area);options.sceneLayer?.(ctx,state,area);ctx.restore();
+    // A path clip alone is invisible to a procedural source. Request only
+    // the artwork under these highlighted cells, including its antialiased rim.
+    let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity;
+    for(const {bounds} of entries){l=Math.min(l,bounds.left);t=Math.min(t,bounds.top);r=Math.max(r,bounds.right);b=Math.max(b,bounds.bottom);}
+    const x=Math.max(area.x,Math.floor(state.x+l*scale)-1),y=Math.max(area.y,Math.floor(state.y+t*scale)-1);
+    const w=Math.min(area.x+area.w,Math.ceil(state.x+r*scale)+1)-x,h=Math.min(area.y+area.h,Math.ceil(state.y+b*scale)+1)-y;
+    if(w>0&&h>0){
+     const box={x,y,w,h};
+     ctx.save();ctx.beginPath();for(const {c,rings}of entries)ringPath(rings,c);ctx.clip('evenodd');ctx.fillStyle='#101c25';ctx.fillRect(x,y,w,h);
+     artwork.scene(ctx,preview||state,state.data.rendering,options,box);options.sceneLayer?.(ctx,state,box);ctx.restore();
+    }
    }
-   columns.draw(ctx,state,area,index.entries,options.transferColumns,index.incoming);
+   columns.draw(ctx,preview||state,area,index.entries,options.transferColumns,index.incoming);
    for(const {s,c,rings,color,hidden}of entries){
     ctx.save();ctx.beginPath();ringPath(rings,c);ctx.clip('evenodd');
     const projected=rings.map(r=>r.map(([dx,dy])=>[state.x+(c.px+dx)*scale,state.y+(c.py+dy)*scale]));
@@ -52,8 +63,9 @@
   function render(ctx,state,area,incoming,options){
    const index=prepare(incoming,state),key=[incoming,state.data,state.image,state.objectImage,state.artworkRevision,options.scene,options.objects,options.objectOpacity,options.sceneLayer,options.transferColumns,JSON.stringify(options.selectionOutline),state.outgoing];
    if(!same(stamp,key)){stamp=key;revision++;raster?.clear();}
-   if(raster&&index.entries.length>=128)raster.render(ctx,state,area,{key:revision,prepare:!options.labelCacheBusy,prepareWhileMoving:true,paint:(target,local,part)=>paint(target,{...state,...local},part,options,index),valid:()=>prepared===index&&same(stamp,key)});
-   else paint(ctx,state,area,options,index);
+   const preview=options.navigation?artwork.navigationScene(state,options):null;
+   if(raster&&index.entries.length>=128)raster.render(ctx,state,area,{key:revision,prepare:!options.labelCacheBusy,prepareWhileMoving:!preview,paint:(target,local,part)=>paint(target,{...state,...local},part,options,index,local===state?preview:null),valid:()=>prepared===index&&same(stamp,key)});
+   else paint(ctx,state,area,options,index,preview);
    const labelBoxes=[];
    if(state.selected&&options.collectLabelBoxes!==false&&30*state.scale>=28){
     const size=Math.min(13,Math.max(10,state.scale*5)),font=`600 ${size}px "Microsoft YaHei",sans-serif`;

@@ -33,6 +33,11 @@ def message(en, zh, english=False):
     return en if english else zh
 
 
+def winsock_access_denied(error):
+    cause = error.reason if isinstance(error, URLError) else error
+    return isinstance(cause, OSError) and 10013 in (getattr(cause, 'winerror', None), cause.errno)
+
+
 class Lifecycle:
     def __init__(self, server, instance, busy):
         self.server, self.instance, self.busy = server, instance, busy
@@ -224,6 +229,10 @@ def bind_or_reuse(factory, port, instance, root, *, english=False, wait_seconds=
         try:
             return factory()
         except OSError as error:
+            if winsock_access_denied(error):
+                raise StartupError(message(
+                    f'Windows denied opening the local listener at {url} (WinError 10013). Check local port restrictions or choose another port.',
+                    f'Windows 拒绝在 {url} 启动本机监听（WinError 10013）。请检查本机端口限制，或指定其他端口。', english)) from error
             if error.errno != errno.EADDRINUSE and getattr(error, 'winerror', None) != 10048:
                 raise
         try:
@@ -269,6 +278,10 @@ def bind_or_reuse(factory, port, instance, root, *, english=False, wait_seconds=
                     (transient and time.monotonic() < starting_deadline)) and time.monotonic() < deadline:
                 time.sleep(.1)
                 continue
+            if winsock_access_denied(error):
+                raise StartupError(message(
+                    f'Windows denied the loopback connection to {url} (WinError 10013). Check local networking and retry.',
+                    f'Windows 拒绝了到 {url} 的本机回环连接（WinError 10013）。请检查本机网络状态，恢复后再启动工具。', english)) from error
             raise StartupError(message(
                 f'Cannot safely replace the service on port {port}: {error}. Close its launcher or use --port 8777.',
                 f'无法安全接管端口 {port} 的服务：{error}。请关闭对应启动窗口，或用 --port 8777。', english)) from error

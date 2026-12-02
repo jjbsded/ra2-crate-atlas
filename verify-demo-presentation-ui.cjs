@@ -88,15 +88,15 @@ const overlap=(a,b,gap=0)=>Math.min(a.x+a.w,b.x+b.w+gap)>Math.max(a.x,b.x-gap)&&
   };
   assert.deepEqual(await p.evaluate(()=>crateDemo.options().start),[0,0]);assert.equal(await p.evaluate(()=>crateDemo.trace.initial),null);assert.equal(await p.locator('#preset option').count(),4);assert.equal(await p.locator('#exportAll').isVisible(),false);
   const originHint=en?'Select origin coordinates first':'需要选择起点坐标';
-  for(const id of ['play','prev','next','seek','snapshot','trace','densityDownload','timingDownload','exportCurrent']){
+  for(const id of ['play','prev','next','seek','trace','densityDownload','timingDownload','exportCurrent']){
    const control=p.locator('#'+id);assert(await control.isDisabled(),label+' unselected '+id);
    assert.equal(await control.getAttribute('title'),originHint);
    assert.equal(await control.evaluate(e=>getComputedStyle(e).cursor),'not-allowed');
   }
   await stagePointer('origin');assert.equal(await p.locator('#scene').getAttribute('title'),originHint);assert.equal(await p.locator('#scene').evaluate(e=>getComputedStyle(e).cursor),'not-allowed');assert.equal(await p.evaluate(()=>crateDemo.trace.initial),null);
-  await p.locator('#randomOrigin').click();assert((await p.evaluate(()=>crateDemo.trace.initial)).every(v=>v>=1&&v<=13));assert.equal(await p.locator('#snapshot').isDisabled(),false);
+  await p.locator('#randomOrigin').click();assert((await p.evaluate(()=>crateDemo.trace.initial)).every(v=>v>=1&&v<=13));assert.equal(await p.locator('#snapshot').count(),0);
   assert.equal(await p.locator('#prev').getAttribute('title'),null);assert.notEqual(await p.locator('#prev').evaluate(e=>getComputedStyle(e).cursor),'not-allowed');
-  for(const scene of ['coast','ocean','island','land']){await p.locator('#preset').selectOption(scene);assert.deepEqual(await p.evaluate(()=>crateDemo.options().start),[0,0]);assert.equal(await p.evaluate(()=>crateDemo.trace.world.id),scene);assert.equal(await p.evaluate(()=>crateDemo.trace.initial),null);assert(await p.locator('#snapshot').isDisabled());}
+  for(const scene of ['coast','ocean','island','land']){await p.locator('#preset').selectOption(scene);assert.deepEqual(await p.evaluate(()=>crateDemo.options().start),[0,0]);assert.equal(await p.evaluate(()=>crateDemo.trace.world.id),scene);assert.equal(await p.evaluate(()=>crateDemo.trace.initial),null);}
   await p.locator('#frame').fill('');await p.locator('#preset').selectOption('coast');assert.equal(await p.locator('#frame').inputValue(),'');assert.equal(await p.evaluate(()=>crateDemo.trace.world.id),'coast');assert.equal(await p.evaluate(()=>crateDemo.trace.initial),null);await p.locator('#frame').fill('600');await p.locator('#preset').selectOption('land');
   if(!toy&&!en&&config.width===1800){for(const options of [{scene:'land',start:[0,0]},{scene:'unknown',start:[2,3]},{scene:'land',start:[2,3],retryOrigin:[0,0]}]){const response=await context.request.post(base+'api/export',{data:{options}});assert.equal(response.status(),400);}}
   await p.locator('#x').fill('2');await p.locator('#y').fill('3');await p.locator('#apply').click();assert.deepEqual(await p.evaluate(()=>crateDemo.trace.initial),[2,3]);

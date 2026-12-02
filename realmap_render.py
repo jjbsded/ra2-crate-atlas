@@ -12,12 +12,12 @@ from PIL import Image
 from map_storage import write_report
 from realmap_bridges import HIGH_NAMES, overlay_sprite
 
-VERSION = 39  # Inclined voxel frames for simulated ground tanks.
+VERSION = 44  # Rebuild lamp colors from the game's numeric-prefix INI values.
 # Compatibility exports; shared sprite code lives below both renderers.
-from realmap_sprites import palette, sprite_spec, shadow_frame, SHADOW_ALPHA
+from realmap_sprites import palette, sprite_spec, shadow_frame, scenery_origin, SHADOW_ALPHA
 
 
-def simplify(points, tolerance=1.0):
+def simplify(points, tolerance=1.0, *, bounded=False):
     """RDP on two arcs of a closed pixel-boundary ring; keep corners/subpixels."""
     def arc(p):
         if len(p) < 3:
@@ -31,27 +31,42 @@ def simplify(points, tolerance=1.0):
             return [a, b]
         i = n+1
         return arc(p[:i+1])[:-1]+arc(p[i:])
+    if bounded and len(points) > 128:
+        closed = points + [points[0]]
+        return [p for i in range(0, len(points), 128) for p in arc(closed[i:i+129])[:-1]]
     split = max(range(len(points)), key=lambda i: math.dist(points[0], points[i]))
     if split == 0:
         return points
     return arc(points[:split+1])[:-1]+arc(points[split:]+[points[0]])[:-1]
 
 
-def contours(mask, dx=0, dy=0):
-    """Trace all exterior/hole rings of a small binary footprint (pixel edges)."""
-    padded = np.pad(mask, 1)
+def contours(mask, dx=0, dy=0, *, exterior=False):
+    """Trace pixel edges. For a complete terrain owner image, only keep exteriors."""
     edges = {}
     # Clockwise exterior / counter-clockwise holes, suitable for evenodd fill.
-    for neighbor, start, end in [
-        (padded[:-2, 1:-1], (0, 0), (1, 0)),
-        (padded[1:-1, 2:], (1, 0), (1, 1)),
-        (padded[2:, 1:-1], (1, 1), (0, 1)),
-        (padded[1:-1, :-2], (0, 1), (0, 0)),
-    ]:
-        ys, xs = np.nonzero(mask & ~neighbor)
-        for x, y in zip(xs.tolist(), ys.tolist()):
-            a, b = (x+start[0], y+start[1]), (x+end[0], y+end[1])
-            edges.setdefault(a, []).append(b)
+    def collect(padded, y0):
+        solid = padded[1:-1, 1:-1]
+        for neighbor, start, end in [
+            (padded[:-2, 1:-1], (0, 0), (1, 0)),
+            (padded[1:-1, 2:], (1, 0), (1, 1)),
+            (padded[2:, 1:-1], (1, 1), (0, 1)),
+            (padded[1:-1, :-2], (0, 1), (0, 0)),
+        ]:
+            ys, xs = np.nonzero(solid & ~neighbor)
+            for x, y in zip(xs.tolist(), ys.tolist()):
+                a, b = (x+start[0], y+y0+start[1]), (x+end[0], y+y0+end[1])
+                edges.setdefault(a, []).append(b)
+    if exterior:
+        # No second map-sized mask. The one-row halo preserves edges across strips.
+        h, w = mask.shape
+        for top in range(0, h, 128):
+            bottom = min(h, top+128)
+            slab = np.zeros((bottom-top+2, w+2), dtype=bool)
+            lo, hi = max(0, top-1), min(h, bottom+1)
+            slab[lo-top+1:hi-top+1, 1:-1] = mask[lo:hi] != 0
+            collect(slab, top)
+    else:
+        collect(np.pad(mask, 1), 0)
     rings = []
     while edges:
         first = next(iter(edges)); point = first; ring = []
@@ -65,7 +80,12 @@ def contours(mask, dx=0, dy=0):
             if point == first:
                 break
         if len(ring) >= 4:
-            rings.append([[x+dx, y+dy] for x, y in simplify(ring)])
+            if exterior and sum(a[0]*b[1]-a[1]*b[0] for a,b in zip(ring, ring[1:]+ring[:1])) <= 0:
+                continue
+            points = simplify(ring, bounded=exterior)
+            if exterior and len(points) < 3:
+                points = ring
+            rings.append([[x+dx, y+dy] for x, y in points])
     return rings
 
 
@@ -75,6 +95,21 @@ def camera_rect(meta, origin):
     x = 30*(2*l-width)+origin[0]
     y = 15*(width+2*t-5)+origin[1]
     return [x, y, 60*w, 30*h+135]
+
+
+def camera_coverage(bounds, left, top, mask, mask_box):
+    if mask_box is None:
+        return 0, False
+    x0, y0, x1, y1 = mask_box
+    l, t, w, h = bounds
+    l, t = l-left-.5, t-top-.5
+    if x0 >= l and x1 < l+w and y0 >= t and y1 < t+h:
+        return 1.0, True
+    if x1 < l or x0 >= l+w or y1 < t or y0 >= t+h:
+        return 0.0, False
+    yy, xx = np.nonzero(mask)
+    inside = (xx >= l) & (xx < l+w) & (yy >= t) & (yy < t+h)
+    return round(float(inside.mean()), 5), bool(inside.any())
 
 
 def _shadow_alpha(mask, x, y, level, owners, levels, bodies):
@@ -92,7 +127,7 @@ def _shadow_alpha(mask, x, y, level, owners, levels, bodies):
     alpha = np.asarray(mask.crop((left-x, top-y, right-x, bottom-y))).copy()
     terrain = owners[top:bottom, left:right]
     solid = np.asarray(bodies.crop((left, top, right, bottom)))
-    allowed = (terrain != 0) & (levels[terrain] == level) & (solid == 0)
+    allowed = (terrain > 0) & (levels[terrain] == level) & (solid == 0)
     alpha[~allowed] = 0
     count = int(np.count_nonzero(alpha))
     if not count:
@@ -219,20 +254,34 @@ class PaintAssets:
 
     def __init__(self, res, theater, tmps):
         from realmap_terrain_variants import TerrainVariants
-        from realmap_palette_lighting import value
+        from realmap_palette_lighting import LampField, value
         self.res, self.tmps = res, tmps
         self.colors = palette(theater['palette'])
         self.lighting = theater.get('mapLighting', {})
+        self.lamps = LampField(LampField.sources(theater))
         self.height_lighting = bool(value(self.lighting, 'LEVEL', 0))
         self.light_gains, self.lit_palettes = {}, {}
         self.variants = TerrainVariants(res, theater, tmps)
         self.tiles, self.sprites, self.audit, self.tile_heights = {}, {}, {}, {}
         self.surface_stats = {}
+        self.tile_bytes = self.sprite_bytes = 0
         self.missing = set()
+        self.observe_caches()
 
-    def gains(self, level):
-        from realmap_palette_lighting import terrain_gains
+    def observe_caches(self):
+        from cache_diagnostics import watch
+        watch('service.terrain', self, lambda p: dict(entries=len(p.tiles), bytes=p.tile_bytes, entryLimit=1024 if p.lamps.blocks else None))
+        watch('service.palettes', self, lambda p: dict(entries=len(p.lit_palettes), entryLimit=256))
+        watch('service.sprites', self, lambda p: dict(entries=len(p.sprites), bytes=p.sprite_bytes))
+        if hasattr(self.res, 'mix_cache'):
+            watch('service.mix', self.res, lambda r: dict(entries=len(r.mix_cache)))
+
+    def gains(self, level, cell):
+        from realmap_palette_lighting import NO_LAMP, terrain_gains
         level = level if self.height_lighting else 0
+        local = self.lamps.at(cell['x'], cell['y'])
+        if local != NO_LAMP:
+            return terrain_gains(self.lighting, level, local)
         if level not in self.light_gains:
             self.light_gains[level] = terrain_gains(self.lighting, level)
         return self.light_gains[level]
@@ -244,9 +293,19 @@ class PaintAssets:
         colors, tile_heights = self.colors, self.tile_heights
         has_high_bridges = high
         visual_file = variants.file(c)
-        gains = self.gains(c['level'])
+        gains = self.gains(c['level'], c)
         key = visual_file, c['subTile'], gains
         if key not in tiles:
+            if self.lamps.blocks and len(tiles) >= 1024:
+                oldest = next(iter(tiles))
+                from cache_diagnostics import evict
+                old_parts, old_mask, *_ = tiles[oldest]
+                size = sum(im.width*im.height*4 for im, _, _ in old_parts) + old_mask.nbytes
+                self.tile_bytes -= size
+                evict('service.terrain', int(size))
+                del tiles[oldest]
+                self.surface_stats.pop(oldest, None)
+                tile_heights.pop(oldest, None)
             if c.get('terrainError'):
                 # Saved height survives, but this is explicitly unknown ground.
                 im = Image.new('RGBA', (60, 30))
@@ -257,6 +316,10 @@ class PaintAssets:
                 parts = [(im, 0, 0)]
             else:
                 if gains not in self.lit_palettes:
+                    if len(self.lit_palettes) >= 256:
+                        from cache_diagnostics import evict
+                        evict("service.palettes")
+                        self.lit_palettes.pop(next(iter(self.lit_palettes)))
                     self.lit_palettes[gains] = tint_palette(colors, gains)
                 parts = tile_parts(tmps[visual_file], c['subTile'], self.lit_palettes[gains])
             ground_parts = parts if c['slope'] else parts[:1]
@@ -269,6 +332,7 @@ class PaintAssets:
                 mask.paste(255, (dx-bx, dy-by), im.getchannel('A'))
             array = np.asarray(mask) != 0
             full = contours(array, bx-30, by-15) if c['slope'] else [[[0, -15], [30, 0], [0, 15], [-30, 0]]]
+            self.tile_bytes += sum(im.width*im.height*4 for im, _, _ in parts) + array.nbytes
             tiles[key] = (parts, array, bx-30, by-15, full)
             yy,xx=np.nonzero(array)
             if len(xx):
@@ -295,7 +359,7 @@ class PaintAssets:
         if is_overlay and yes(theater['effectiveRules'].get(kind, {}).get('ISRUBBLE', 'no')):
             return None  # Rubble belongs to the destroyed building.
         green = bool(is_overlay and sc.get('simulationOverlay') and yes(theater['effectiveRules'].get(kind,{}).get('TIBERIUM','no')))
-        gains = self.gains(sc['level'] + (4 if is_overlay and kind in HIGH_NAMES else 0))
+        gains = self.gains(sc['level'] + (4 if is_overlay and kind in HIGH_NAMES else 0), sc)
         skey = kind, is_overlay, frame, green, gains
         if skey not in sprites:
             try:
@@ -312,6 +376,9 @@ class PaintAssets:
                 if green:
                     from simulation_art import green_ore
                     im=green_ore(im)
+                self.sprite_bytes += im.width*im.height*4 if im else 0
+                if mask is not None:
+                    self.sprite_bytes += mask.width*mask.height
                 sprites[skey] = (im, offset, mask, solid)
                 spec.update(shadow_spec)
                 audit[f'{kind}/{frame}'] = spec
@@ -362,10 +429,11 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
         from realmap_objects import ObjectPainter
         painter = ObjectPainter(res, theater, folder)
         progress('绘制建筑、步兵、车辆和飞机', 86)
-        object_events, object_info = painter.prepare(cells, [-minx, -miny],
-            progress=lambda done,total:progress(f'绘制单位与建筑 {done}/{total}',86))
-        if painter.voxels is not None:
-            painter.voxels.close()
+        try:
+            object_events, object_info = painter.prepare(cells, [-minx, -miny],
+                progress=lambda done,total:progress(f'绘制单位与建筑 {done}/{total}',86))
+        finally:
+            painter.close()
     has_objects=bool(object_events)
     scene = canvas.copy() if has_objects else canvas
     object_bodies = Image.new('L', (width, height)) if has_objects else None
@@ -381,6 +449,29 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
             depth, _, cx, cy, level, part = object_events[event_index]
             event_index += 1
             im = part['image']; x, y = round(cx+part['x']), round(cy+part['y'])
+            alpha = None
+            for pos in part.get('foreground', ()):
+                sc = cells.get(pos)
+                if not sc or sc['level'] < level:
+                    continue
+                for overlay in (False, True):
+                    if overlay and bridge_overlay(sc):
+                        continue
+                    sprite = assets.sprite(sc, overlay, theater)
+                    if not sprite or not sprite[3]:
+                        continue
+                    prop, offset = sprite[:2]
+                    ox, oy = scenery_origin(prop, offset)
+                    left = 30*(pos[0]-pos[1])-minx+ox-x
+                    top = 15*(sum(pos)-sc['level'])-miny+oy-y
+                    if left >= im.width or top >= im.height or left+prop.width <= 0 or top+prop.height <= 0:
+                        continue
+                    if alpha is None:
+                        alpha = im.getchannel('A')
+                    alpha.paste(0, (left, top, left+prop.width, top+prop.height), prop.getchannel('A'))
+            if alpha is not None:
+                im = im.copy()
+                im.putalpha(alpha)
             drawn = im if factor == 1 else im.resize((max(1, round(im.width*factor)), max(1, round(im.height*factor))))
             scene.alpha_composite(drawn, (round(x*factor), round(y*factor)))
             object_bodies.paste(255, (x,y,x+im.width,y+im.height), im.getchannel('A'))
@@ -389,7 +480,7 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
                 object_shadows.append((part['shadow'], round(cx+part.get('shadowX', part['x'])),
                     round(cy+part.get('shadowY', part['y'])), level))
     # One logical pixel per original game pixel even when the color raster scales.
-    # Integer owner 0 means a vertical cliff face / no selectable ground surface.
+    # 0 is void, -1 a visible cliff face, positive IDs are selectable ground.
     owner = Image.new('I', (width, height), 0)
     bodies = Image.new('L', (width, height))
     shadows = []
@@ -413,7 +504,7 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
         records.append((ident, c, cx, cy, mask, dx, dy, full,assets.surface_stats[key]))
         for i, (im, px, py) in enumerate(parts):
             at = (cx-30+px, cy-15+py)
-            owner.paste(ident if not i or c['slope'] else 0, (*at, at[0]+im.width, at[1]+im.height), im.getchannel('A'))
+            owner.paste(ident if not i or c['slope'] else -1, (*at, at[0]+im.width, at[1]+im.height), im.getchannel('A'))
             alpha = im.getchannel('A')
             level = c['level']
             if i and py < 0 and py+im.height <= 15:
@@ -456,7 +547,8 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
                     sc['bridge']['emptySprite'] = im.getbbox() is None
                 sx = 30*(sc['x']-sc['y'])-minx
                 sy = 15*(sc['x']+sc['y']-sc['level'])-miny
-                x, y = sx-im.width//2, sy-im.height//2+offset
+                ox, oy = scenery_origin(im, offset)
+                x, y = sx+ox, sy+oy
                 if is_overlay and bridge_overlay(sc):
                     mark_bridge_stencil(im, x, y, sc['level'], bridge_stencil,
                                         high=sc['overlayName'] in HIGH_NAMES)
@@ -479,6 +571,9 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
     if image_sink is not None:
         image_sink(canvas,scene,[-minx,-miny])
         return dict(width=width,height=height,origin=[-minx,-miny])
+    range_shapes = {} if meta.get('viewRanges') and save_images else None
+    if range_shapes is not None:
+        from map_range import shape_key, encode_shape, clearance_rules
     hidden = partial = 0
     last_progress=time.monotonic()
     for ident, c, cx, cy, mask, dx, dy, full,stats in records:
@@ -487,6 +582,10 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
         h, w = mask.shape
         visible = owners[cy+dy:cy+dy+h, cx+dx:cx+dx+w] == ident
         count = int(np.count_nonzero(visible));total,cached_label,mask_box=stats
+        if range_shapes is not None:
+            shape = shape_key(c)
+            if shape not in range_shapes:
+                range_shapes[shape] = encode_shape(mask, dx, dy, mask_box)
         c['surface'] = full
         c['visibleSurface'] = full if count and count == total else contours(visible, dx, dy)
         c['surfaceVisibility'] = round(count/total, 5) if total else 0
@@ -504,16 +603,7 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
             c['labelOffset'] = [0, 0]
         # Classify the whole cell at the usable boundary, but split at the camera
         # rectangle in the viewer. No geometric test can change probability.
-        coverage=0.0 if mask_box is not None else 0;camera_any=False
-        if mask_box is not None:
-            x0,y0,x1,y1=mask_box;x0+=cx+dx+.5;x1+=cx+dx+.5;y0+=cy+dy+.5;y1+=cy+dy+.5
-            if x0>=bounds[0] and x1<bounds[0]+bounds[2] and y0>=bounds[1] and y1<bounds[1]+bounds[3]:coverage=1.0;camera_any=True
-            elif not (x1<bounds[0] or x0>=bounds[0]+bounds[2] or y1<bounds[1] or y0>=bounds[1]+bounds[3]):
-                yy_full,xx_full=np.nonzero(mask)
-                camera_pixels=((cx+dx+xx_full+.5>=bounds[0])&(cx+dx+xx_full+.5<bounds[0]+bounds[2])&
-                    (cy+dy+yy_full+.5>=bounds[1])&(cy+dy+yy_full+.5<bounds[1]+bounds[3]))
-                coverage=round(float(camera_pixels.mean()),5)
-                camera_any=bool(camera_pixels.any())
+        coverage, camera_any = camera_coverage(bounds, cx+dx, cy+dy, mask, mask_box)
         c['cameraCoverage']=coverage
         c['visibleBand'] = (camera_any and not c['usable'] and
                             cy <= 15*(meta['size'][2]+2*meta['visibleRect'][1]+1)-miny)
@@ -522,6 +612,8 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
     if save_images:
         from map_images import save_layers
         filename, scene_filename = save_layers(canvas, scene, folder, VERSION)
+    if range_shapes is not None:
+        write_report(folder/'range-inputs.json', dict(shapes=range_shapes, rules=clearance_rules(theater['effectiveRules'], cells.values())))
     write_report(folder/'object-audit.json', object_info, compressed=False)
     object_info.pop('records')
     shadow_info = dict(**shadow_stats, alpha=SHADOW_ALPHA,
@@ -531,7 +623,7 @@ def render(cells, res, theater, tmps, folder, meta, progress, *, save_images=Tru
     write_report(folder/'render-audit.json', dict(version=VERSION, sprites=assets.audit, fullyHidden=hidden,
         partiallyHidden=partial, shadows=shadow_info, terrainVariants=assets.variants.metadata()), compressed=False)
     return dict(version=VERSION, width=width, height=height, origin=[-minx, -miny], image=filename, objectImage=scene_filename, objects=object_info, shadows=shadow_info,
-                cameraRect=bounds, rasterScale=factor, missingSprites=sorted(assets.missing),
+                cameraRect=bounds, terrainOutline=contours(owners, exterior=True), rasterScale=factor, missingSprites=sorted(assets.missing),
                 fullyHidden=hidden, partiallyHidden=partial,
                 objectStyle='original sprites below information; unrendered objects have occupancy badges')
 

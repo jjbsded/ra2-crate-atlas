@@ -35,6 +35,23 @@ def _release(pointer):
 
 
 @contextmanager
+def _picker_dpi(user):
+    # The shell creates its windows on the request thread. Match the monitor
+    # throughout the modal loop, including when the dialog changes monitors.
+    set_context = getattr(user, 'SetThreadDpiAwarenessContext', None)
+    previous = None
+    if set_context is not None:
+        set_context.argtypes = [ctypes.c_void_p]
+        set_context.restype = ctypes.c_void_p
+        previous = set_context(-4) or set_context(-3)  # Per-monitor v2, then v1.
+    try:
+        yield
+    finally:
+        if previous:
+            set_context(previous)
+
+
+@contextmanager
 def _folder_dialog(initial, target):
     if os.name != 'nt':
         raise ValueError('当前系统不支持 Windows 目录选择框，请手动输入目录')
@@ -106,7 +123,7 @@ def choose_directory(initial, target, marker):
     owner = _browser_owner(user, marker)
     if not owner:
         return {'available': False}
-    with _folder_dialog(initial, target) as (dialog, ole):
+    with _picker_dpi(user), _folder_dialog(initial, target) as (dialog, ole):
         # A tab switch or foreground change during setup should not open an
         # unowned window or make another application modal.
         if _browser_owner(user, marker, timeout=0) != owner:

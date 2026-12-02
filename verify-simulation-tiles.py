@@ -2,7 +2,7 @@
 from collections import OrderedDict
 from io import BytesIO
 import base64
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import runtime_bootstrap
 from PIL import Image
 import simulation_visual as V
@@ -78,11 +78,11 @@ for x in range(1, 99):
     scene.tile_revisions = {(x, 0): 3}
     scene.paint({}, 2)
 assert len(scene.ground_encodings) == 99 and len(scene.painted_tiles) == 101
-assert scene.ground_encodings.bytes <= scene.ground_encodings.budget
-assert scene.painted_tiles.bytes <= scene.painted_tiles.budget
-from types import SimpleNamespace
-scene.painter,scene.background=SimpleNamespace(voxels=None),None
+assert scene.ground_encodings.budget is scene.painted_tiles.budget
+assert sum(group.bytes for group in scene.painted_tiles.budget.groups) <= scene.painted_tiles.budget.limit
+scene.painter,scene.background=Mock(spec=['close']),None
 scene.close()
+scene.painter.close.assert_called_once_with()
 assert scene.encoder is None and scene.painted_tiles.bytes == 0
 cache=V.ByteLRU(5,lambda k,v:len(v))
 cache['a']='aaa';cache['b']='bb';cache.move_to_end('a');cache['c']='c'

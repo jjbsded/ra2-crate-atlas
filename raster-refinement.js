@@ -19,11 +19,11 @@
  function wake(){if(jobs.size&&frame===null&&!holding)frame=request(pump);}
  // Tile previews share the same frame/pixel budget as exact refinements.
  function enqueue(job){jobs.add(job);wake();return ()=>{jobs.delete(job);if(!jobs.size&&frame!==null){cancel(frame);frame=null;}};}
- function create({makeCanvas=()=>document.createElement('canvas'),schedule=null}={}){
+ function create({makeCanvas=()=>document.createElement('canvas'),schedule=null,background=false}={}){
   let active=null,failed=false;
   const enabled=typeof root.requestAnimationFrame==='function'&&typeof schedule==='function';
   function abort(){
-   if(!active)return;const p=active;active=null;jobs.delete(p.job);
+   if(!active)return;const p=active;active=null;p.cancelIdle?.();jobs.delete(p.job);
    for(const image of p.images){image.width=1;image.height=1;}
    if(!jobs.size&&frame!==null){cancel(frame);frame=null;}
   }
@@ -48,7 +48,15 @@
     },
     finish(){if(active!==p)return;if(!spec.valid()){abort();return;}active=null;spec.publish(images);schedule();}
    };
-   jobs.add(p.job);wake();
+   if(!background){jobs.add(p.job);wake();return;}
+   function tile(){
+    p.cancelIdle=null;
+    if(!p.job.valid()){abort();return;}
+    try{p.job.step();}catch(error){p.job.fail(error);return;}
+    if(p.job.remaining())p.cancelIdle=root.CrateIdleWork.schedule(tile);
+    else p.job.finish();
+   }
+   p.cancelIdle=root.CrateIdleWork.schedule(tile);
   }
   return {get available(){return enabled&&!failed;},start,cancel:abort,check(){if(active&&!active.job.valid())abort();},get pending(){return !!active;}};
  }

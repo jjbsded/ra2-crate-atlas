@@ -159,5 +159,6 @@ def decode_pack(m, name, folder, required=True):
         pos += size+4
     if len(raw) != total:
         raise ValueError(f'[{name}] 解压长度不一致')
-    (folder / (name + '.bin')).write_bytes(raw)
+    if folder is not None:
+        (folder / (name + '.bin')).write_bytes(raw)
     return bytes(raw)

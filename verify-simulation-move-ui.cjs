@@ -8,17 +8,54 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
  try{
   await page.goto(process.env.SIM_BASE+'maps.html');
   await wait(()=>!!document.querySelector('#mapFile')?.onchange);
-  if(process.env.SIM_EDITION==='toy')await ready();
-  else if(!process.env.SIM_USE_DIRECTORY)await el('version').selectOption('yr');
+  if(process.env.SIM_EDITION==='toy'){
+   await ready();
+   const official=await page.evaluate(async()=>{
+    const catalog=await CrateMapPlatform.catalog(),entry=catalog.maps.find(e=>e.variants.yr?.file==='bldfeud.map');
+    let url=await CrateMapPlatform.official(entry.id,'yr');
+    const checks=[];
+    for(const ore of [true,false]){
+     if(!ore)url=await CrateMapPlatform.minerals(url,false);
+     await CrateMapViewer.loadResult(url,true);
+     const r=CrateMapViewer.state.data,scene=CrateToyOriginal.get(r),hidden=r.rendering.objects.hidden.filter(o=>o.type==='SNODUSLAMP');
+     const original=await CrateMapPlatform.readArtwork(scene.url),layer=ore?3:1;
+     const expand=a=>{let acc=0;return a.map(v=>acc+=v);};
+     const [ids,xs,ys]=original.commands.map(expand),refKeys=new Set();
+     for(const h of hidden)for(const [x,y,z,dx,dy,refs] of original.objects.filter(o=>o[0]===h.x&&o[1]===h.y))
+      for(const [id,rx,ry] of refs)refKeys.add([id,30*(x-y)+r.rendering.origin[0]+dx+rx,15*(x+y-z)+r.rendering.origin[1]+dy+ry].join());
+     checks.push(hidden.length>0&&scene.data.objects.length>0&&hidden.every(h=>!scene.data.objects.some(o=>o[0]===h.x&&o[1]===h.y))
+      &&!scene.layers[layer].some(i=>refKeys.has([ids[i],xs[i],ys[i]].join())));
+    }
+    return checks;
+   });
+   assert.deepEqual(official,[true,true]);
+  }else if(!process.env.SIM_USE_DIRECTORY)await el('version').selectOption('yr');
   const fixture=fs.readFileSync(process.env.SIM_FIXTURE||path.resolve('output/simulation-20261104/source.map'),'utf8')
    .replace(/(Russians,E2,256,33,33,0,Guard,64,None,0,-1,0),0/i,'$1,1')
    .replace(/\[INFANTRY\]/i,'[Infantry]\n'+[3,4,2].map((slot,i)=>(i+1)+'=Russians,E2,256,33,33,'+slot+',Guard,64,None,0,-1,0,1').join('\n'))
    .replace(/\[TERRAIN\]/i,'[Terrain]\n25024=TREE02')
    .replace('Americans,CAOILD,256,26,26','Americans,CAOILD,184,26,26')
-   .replace(/\[STRUCTURES\]/i,'[Structures]\n6=Neutral,CAOILD,256,43,30,0,None\n4=Americans,GAPOWR,0,23,28,64,None\n5=Neutral,INGALITE,256,32,35,0,None\n3=Americans,GAWALL,256,29,20,0,None');
+   .replace(/\[STRUCTURES\]/i,'[Structures]\n7=Neutral,SNODUSLAMP,256,21,27,0,None\n8=Neutral,GALITE,256,25,23,0,None\n6=Neutral,CAOILD,256,43,30,0,None\n4=Americans,GAPOWR,0,23,28,64,None\n5=Neutral,INGALITE,256,32,35,0,None\n3=Americans,GAWALL,256,29,20,0,None');
   await el('mapFile').setInputFiles({name:'source.map',mimeType:'application/octet-stream',buffer:Buffer.from(fixture)});
   await wait(()=>window.CrateMapViewer?.state.data?.metadata.filename==='source.map'&&!CrateMapViewer.state.busy);
   await el('simulationPlaceTab').click();await ready();
+  if(!process.env.SIM_USE_DIRECTORY){
+   const lamp=await page.evaluate(()=>{
+    const {state,simulation}=CrateMapViewer,r=state.data.rendering;
+    function difference(x,y){
+     const c=state.lookup.get(x+','+y);
+     const sample=image=>{
+      const tile=document.createElement('canvas');tile.width=24;tile.height=36;const ctx=tile.getContext('2d');
+      CrateMapArtwork.draw(ctx,image,c.px-12,c.py-36,24,36,0,0,24,36);
+      return ctx.getImageData(0,0,24,36).data;
+     };
+     const ground=sample(state.image),objects=sample(state.objectImage);return objects.some((v,i)=>v!==ground[i]);
+    }
+    return {hidden:r.objects.hidden.some(o=>o.type==='SNODUSLAMP')&&!difference(21,27),occupancy:state.lookup.get('21,27').objects.includes('SNODUSLAMP'),
+     visible:difference(25,23),sameImage:simulation.model.source.rules.SNODUSLAMP.IMAGE==='GALITE'};
+   });
+   assert.deepEqual(lamp,{hidden:true,occupancy:true,visible:true,sameImage:true});
+  }
   await el('map').scrollIntoViewIfNeeded();await el('map').focus();
   await page.keyboard.press('t');assert.equal(await el('simulationTool').inputValue(),'move');
   async function center(){
@@ -82,12 +119,18 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
   await openDraft('Not_a_real_ID');await el('simulationObjectName').press('Escape');await picked('NAWALL');
   await openDraft('hTnk');await el('simulationPlaceSize').focus();await picked('HTNK');
   assert(await el('simulationPlaceSize').evaluate(node=>document.activeElement===node));
-  await openDraft('htnk');await page.locator('#simulationChoices [data-type="HYD"]').click();
+  await openDraft('hyd');await page.locator('#simulationChoices [data-type="HYD"]').click();
   assert.equal(await el('simulationObject').inputValue(),'HYD','Explicit preset takes precedence over draft');
   await openDraft(category+'/'+second);await el('simulationObjectName').press('ArrowDown');await page.keyboard.press('Enter');await picked(second);
   await openDraft(first);await page.mouse.click(...await point(36,31),{button:'right'});await picked(first);
   assert.equal(await page.evaluate(()=>CrateMapViewer.state.editMode),'place');
-  await openDraft('NAWALL');await el('simulationObjectName').press('Escape');await picked('NAWALL');
+  await openDraft('OVERLAY/NAWALL');await el('simulationObjectName').press('Escape');await picked('NAWALL');
+  await openDraft('NAWALL');
+  assert.equal(await page.locator('#simulationChoices [role=option][aria-selected=true]:visible').count(),1);
+  assert.equal(await page.locator('#simulationObjectNames [data-object-key="OVERLAY/NAWALL"]').getAttribute('aria-selected'),'true');
+  assert(await page.locator('#simulationObjectNames [data-object-key="STRUCTURES/NAWALL"]').isVisible());
+  assert(await el('simulationExactChoice').isHidden());
+  await el('simulationObjectName').press('Escape');
   console.log('PASS',process.env.SIM_EDITION,'single-click name suggestions, exact names on dismiss, right click, keyboard, outside click and preset precedence');
   await el('simulationPlaceShape').selectOption('brush');
   if(!process.env.SIM_USE_DIRECTORY){
@@ -131,7 +174,7 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
   await click(36,31);await ready();assert((await plan()).placements.some(o=>o.template==='UNITS/0'));
   await undo();assert.deepEqual(await plan(),initialPlan);
   const sampleAt=async(x,y,type)=>{
-   await page.mouse.move(...await point(x,y));await page.keyboard.down('Control');
+   await el('map').focus();await page.mouse.move(...await point(x,y));await page.keyboard.down('Control');
    assert((await el('simulationCursorMode').innerText()).includes(type),'Exact eyedropper preview '+type);
    await click(x,y);await page.keyboard.up('Control');await picked(type);
   };
@@ -258,10 +301,31 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
   await undo();assert.deepEqual(await plan(),initialPlan);
   await el('simulationPlaceSize').fill('1');await switchTool('move');
   console.log('PASS',process.env.SIM_EDITION,'held brush keeps its four-cell footprint and placement colors on press, drag and revisit');
-  await page.mouse.move(...await point(32,35));await atCursor('gameArrow');
-  await click(32,35);assert(!await page.evaluate(()=>CrateMapViewer.simulation.hasMoveTarget));
+  await page.mouse.move(...await point(32,35));await atCursor('gameSelect');
+  await drag(32,35,37,32);await moved('STRUCTURES/5',37,32);await undo();
+  await drag(20,20,36,31);
+  await wait(()=>CrateMapViewer.simulation.model.current().cells.get('36,31')?.terrain==='TIBTRE01');await ready();
+  await switchTool('selectBox');await drag(36,31,37,32);await page.keyboard.press('r');await ready();
+  assert.deepEqual(await plan(),initialPlan);assert.equal(await el('simulationTool').inputValue(),'selectBox');
+  await undo();assert.equal((await plan()).objects['TERRAIN/20020'].x,36);await undo();
+  await switchTool('move');
   await click(22,28);await page.keyboard.press('Delete');await verifyDeleted(['TERRAIN/28022']);await undo();
   await switchTool('selectBox');await drag(22,28,23,28);
+  // A box selection stays active while text is selected or a sidebar control has focus.
+  const modeBefore=await el('simulationTool').inputValue(),planBefore=await plan();
+  await el('placementStatsTab').focus();
+  const tabText=await page.evaluate(()=>{
+   const node=document.querySelector('#placementStatsTab'),range=document.createRange(),selection=getSelection();
+   range.selectNodeContents(node);selection.removeAllRanges();selection.addRange(range);
+   window.nativeCopy=null;
+   document.addEventListener('copy',e=>{window.nativeCopy=selection.toString();e.preventDefault();},{once:true});
+   return node.textContent;
+  });
+  await page.keyboard.press('Control+c');assert.equal(await page.evaluate(()=>window.nativeCopy),tabText);
+  for(const key of ['Control+x','Control+v','Delete','Control+z','c','3','z'])await page.keyboard.press(key);
+  assert.equal(await el('simulationTool').inputValue(),modeBefore);
+  assert.deepEqual(await plan(),planBefore);assert(await el('placementStatsTab').evaluate(e=>e===document.activeElement));
+  await el('map').focus();
   await page.keyboard.press('Control+x');await verifyDeleted(['TERRAIN/28022','STRUCTURES/4']);
   assert.equal(await el('simulationTool').inputValue(),'paste');await click(37,32);
   await wait(()=>CrateMapViewer.simulation.model.plan.placements.length===2);await ready();
@@ -294,7 +358,7 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
   assert(!await page.evaluate(()=>CrateMapViewer.state.editMode),'Manual tool selection restores normal right-click behavior');
   await el('simulationPlaceTab').click();await center();
 
-  await key.down('c');assert.equal(await el('simulationTool').inputValue(),'selectBox');
+  await el('map').focus();await key.down('c');assert.equal(await el('simulationTool').inputValue(),'selectBox');
   await mouse.move(...await point(31,31));assert((await preview()).strokes.includes('#d2f7ff'),'Hovered cell outline');
   await mouse.down();await mouse.move(...await point(32,32));
   await wait(()=>CrateMapViewer.simulation.clipboardContext?.selection?.width===2&&CrateMapViewer.simulation.clipboardContext.selection.x===31);
@@ -303,6 +367,25 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
   assert.deepEqual(await bounds(),[31,31,2,2]);
   await mouse.move(...await point(33,33));assert.deepEqual(await bounds(),[31,31,3,3]);
   await mouse.up();await key.up('c');
+  // Ctrl borrows the eyedropper without revealing the auto region layer or losing the box.
+  const boxRegionLayer=el('regionColorOverlay');
+  assert.equal(await boxRegionLayer.getAttribute('data-mode'),'auto');
+  await mouse.move(...await point(32,32));await key.down('Control');
+  assert.equal(await page.evaluate(()=>CrateMapViewer.simulation.pickerMode),'pick');
+  assert(await el('map').evaluate(e=>e.classList.contains('simulation-eyedropper')));
+  assert.equal(await boxRegionLayer.getAttribute('aria-pressed'),'false');
+  assert((await preview()).strokes.includes('#82dcff'));
+  assert.deepEqual(await bounds(),[31,31,3,3]);
+  await key.up('Control');assert.equal(await page.evaluate(()=>CrateMapViewer.simulation.pickerMode),'');
+  // A pending two-click selection pauses under Ctrl. Copy still uses its displayed bounds.
+  await click(37,33);await mouse.move(...await point(39,34));await key.down('Control');
+  await mouse.move(...await point(32,32));assert.deepEqual(await bounds(),[37,33,3,2]);
+  await key.press('c');await key.up('Control');assert.deepEqual(await bounds(),[37,33,3,2]);
+  await drag(31,31,33,33);
+  await mouse.move(...await point(32,32));await key.down('Control');await click(32,32);await key.up('Control');
+  assert.equal(await el('simulationTool').inputValue(),'place');assert.equal(await el('simulationObject').inputValue(),'@object');
+  assert.equal(await boxRegionLayer.getAttribute('aria-pressed'),'false');
+  await switchTool('selectBox');assert.deepEqual(await bounds(),[31,31,3,3]);
   // Resize from near a side, then from a corner; preserve the opposite sides.
   {const [ex,ey]=await point(33,32,15,7.5),[tx,ty]=await point(34,32,15,7.5);
   await mouse.move(ex,ey+3);await wait(()=>document.querySelector('#map').dataset.moveCursor==='grid-x-resize');

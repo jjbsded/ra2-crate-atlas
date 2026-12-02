@@ -28,6 +28,7 @@
  }
  function create({getState,loadRules,onChange=()=>{},onError=()=>{},schedule=()=>{},settings={...defaults}}){
   let enabled=false,inspecting=false,result=null,index=null,revision=0,controller=null,pending=null,activeKey=null;const cache=new Map(),indices=new WeakMap(),paths=new WeakMap();
+  globalThis.CrateCacheDebug?.track('sea.paths',cache,2);
   const needed=()=>enabled||inspecting;
   const raster=root.CrateMapLabelCache?.create({schedule,maxPixels:8000000,tileSize:256,margin:192}),styleKey=()=>JSON.stringify([settings.landColor,settings.landOpacity,settings.waterColor,settings.waterOpacity,settings.lineOpacity,settings.lineWidth]);
   async function prepare(value,ticket){let prepared=indices.get(value);if(!prepared){const s=getState(),[ox,oy]=s.data.rendering.origin,bins=new Map();let count=0,at=performance.now();
@@ -41,7 +42,7 @@
    activeKey=k;const ticket=++revision;controller?.abort();controller=new AbortController();const signal=controller.signal;result=index=null;
    if(cache.has(k)){pending=prepare(cache.get(k),ticket);await pending;if(ticket===revision)pending=null;return;}
    onChange(null);
-   pending=(async()=>{try{const rules=await loadRules();signal.throwIfAborted();const value=await build(data,rules,{signal});if(ticket!==revision||!needed())return;cache.set(k,value);while(cache.size>2)cache.delete(cache.keys().next().value);await prepare(value,ticket);}
+   pending=(async()=>{try{const rules=await loadRules();signal.throwIfAborted();const value=await build(data,rules,{signal});if(ticket!==revision||!needed())return;cache.set(k,value);while(cache.size>2){globalThis.CrateCacheDebug?.evict('sea.paths');cache.delete(cache.keys().next().value);}await prepare(value,ticket);}
     catch(error){if(error.name!=='AbortError'&&ticket===revision)onError(error);}finally{if(ticket===revision)pending=null;}})();return pending;
   }
   function draw(ctx,view,area,index,settings){if(!index)return;const scale=view.scale,left=(area.x-view.x)/scale-70,right=(area.x+area.w-view.x)/scale+70,top=(area.y-view.y)/scale-130,bottom=(area.y+area.h-view.y)/scale+130;

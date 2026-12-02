@@ -9,9 +9,8 @@
  const modes=typeof module!=='undefined'?require('./display-modes.js'):root.CrateDisplayModes;
  function layout(r,{maxScale=1.5,bounds=null}={}){
   if(!Number.isFinite(r.width)||!Number.isFinite(r.height)||r.width<=0||r.height<=0)throw Error(_t('地图图片尺寸无效'));
-  // Keep at least native detail (60 × 30 pixels per flat cell). Limit optional
-  // enlargement on large maps instead of shrinking multiplier text to fit.
-  const width=bounds?.w||r.width,height=bounds?.h||r.height,limit=Math.min(maxScale,16300/width,16000/height,Math.sqrt(96000000/(width*height))),scale=bounds?limit:Math.max(1,limit);
+  // Leave room for the margins and legend inside WebP’s 16383-pixel limit.
+  const width=bounds?.w||r.width,height=bounds?.h||r.height,scale=Math.min(maxScale,16300/width,16000/height,Math.sqrt(96000000/(width*height)));
   const area={x:24,y:82,w:Math.ceil(width*scale),h:Math.ceil(height*scale)};
   return{width:area.w+48,height:area.y+area.h+140,area,scale,bounds,labelSize:Math.min(16,12*scale)};
  }
@@ -28,7 +27,7 @@
   if(data.metadata.previewOnly||settings.probabilityMode==='price')return {...plan,...stats};
   const y=area.y+area.h+24,legendWidth=Math.min(900,width-48),maximum=settings.legendMaximum??display.maxMultiplier;
   if(settings.probabilityMode!=='off'){
-  legend.paint(ctx,{x:24,y,width:legendWidth,height:16,labelY:y+39,maximum,baseMultiplier:options.baseMultiplier,palette:options.palette,paletteColors:options.paletteColors,difference:options.difference,threshold:options.threshold,font:'16px "Microsoft YaHei",sans-serif',format:v=>display.format?display.format(v):v.toFixed(1)});
+  legend.paint(ctx,{x:24,y,width:legendWidth,height:16,labelY:y+39,maximum,baseMultiplier:options.baseMultiplier,absoluteFour:options.absoluteFour,relativeBasis:options.relativeBasis,palette:options.palette,paletteColors:options.paletteColors,difference:options.difference,threshold:options.threshold,font:'16px "Microsoft YaHei",sans-serif',format:v=>display.format?display.format(v):v.toFixed(1)});
   }
   const range={all:_t('全部'),water:_t('仅水面'),land:_t('仅陆地')}[options.filter]||_t('全部');
   text(_t`范围：${range} · 门槛 ≥ ${Number(options.threshold).toFixed(1)}× · 概率颜色${options.heatmap?_t('开'):_t('关')} · 透明度 ${Number(options.opacity).toFixed(1)}% · 倍率 ${stats.labels.toLocaleString()} 格`,24,y+68,17);
@@ -48,6 +47,8 @@
    try{done=await image.renderExport(ctx,view,plan.area);}finally{ctx.restore();}
    if(!done)return render(ctx,source,display,settings,plan);
   }
+  ctx.save();ctx.beginPath();ctx.rect(plan.area.x,plan.area.y,plan.area.w,plan.area.h);ctx.clip();
+  root.CrateMapArtwork?.lighting(ctx,{...source,...view},source.data.rendering);ctx.restore();
   return render(ctx,source,display,settings,plan,true);
  }
  const api={layout,render,renderAsync};root.CrateMapImageExport=api;if(typeof module!=='undefined')module.exports=api;

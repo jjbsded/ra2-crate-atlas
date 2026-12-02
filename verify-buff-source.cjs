@@ -11,6 +11,14 @@ for(let i=0;i<6;i++){
  const direct=finish(B.prepare(next)),encoded=finish(B.prepare(resident));incremental=finish(B.update(incremental,resident));for(const[x,y]of [[2,2],[3,4],[6,5],[0,0],[8,8]])for(const r of [1,2,3]){assert.equal(B.value(encoded,x,y,r),B.value(direct,x,y,r),'Every counterfactual matches the complete source');assert.equal(B.value(incremental,x,y,r),B.value(direct,x,y,r),'Incremental compact inputs match complete preparation');}
  if(i===0)assert.deepEqual(base.wire,old,'Later updates cannot mutate a cached source');base=patched;data=next;
 }
+const ref=require('./buff-reference.js');
+const coverage=[0,.25,1].map((cameraCoverage,i)=>({...data.cells[i],cameraCoverage}));
+const ranged={...data,rendering:{cameraRect:[12,34,120,60]},cells:[...coverage,...data.cells.slice(3)]};
+const packedRange=finish(C.pack(ranged,98));
+assert.deepEqual([...packedRange.wire.geometry.inView.slice(0,3)],[0,1,1]);
+assert.equal(ref.inCamera({virtual:true},ranged.rendering.cameraRect),false);
+assert.equal(finish(C.patch(packedRange,{...ranged,rendering:{cameraRect:[20,34,120,60]}},99,[])),null);
+assert.equal(finish(C.patch(packedRange,ranged,99,[{...coverage[0],cameraCoverage:1}])),null);
 const unchanged=finish(C.patch(base,data,99,[]));assert.equal(unchanged.update.delta.length,0);assert.equal(unchanged.update.probability,null);assert.equal(unchanged.wire.packed.grid,base.wire.packed.grid);assert.equal(unchanged.wire.geometry.headers,base.wire.geometry.headers);
 assert.equal(C.apply({...resident,id:-1},unchanged.update),null,'A missing/obsolete worker base requests a complete source');
 assert.equal(finish(C.patch(base,{...data,cells:data.cells.slice(1)},100,[])),null);

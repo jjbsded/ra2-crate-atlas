@@ -25,11 +25,8 @@ class References(HTMLParser):
 
 def verify_live_official(root, catalog, manifest):
     from official_maps import select
-    from toy_atlas_codec import decode
 
     allowed_sources = set()
-    checked_art = set()
-    checked_visuals = set()
     variants = []
     sizes = []
     root = root.resolve()
@@ -45,32 +42,18 @@ def verify_live_official(root, catalog, manifest):
                 allowed_sources.add(source)
             entry_files.add(source)
             variants.append(dict(id=entry['id'], version=version, sourceSha256=digest))
-            if variant.get('liveFrom'):
-                continue
-            assert set(variant['scenes']) == {'ore', 'clear'}
-            for layout, scene in variant['scenes'].items():
-                path = (root/scene['file']).resolve()
-                assert path.parent == root/'art'
+            assert 'scenes' not in variant
+            if image := variant['preview'].get('image'):
+                path = (root/image).resolve()
+                assert path.parent == root/'live/previews' and path.is_file(), image
                 entry_files.add(path)
-                if path not in checked_visuals:
-                    visual = json.loads(gzip.decompress(path.read_bytes()))
-                    assert visual['count'] > 0 and set(visual) == {'columns','count'}
-                    from toy_live_official import VISUAL_COLUMNS
-                    assert set(visual['columns']).issubset(VISUAL_COLUMNS)
-                    checked_visuals.add(path)
-                descriptor = scene['rendering']['original']
-                assert descriptor['layout'] == layout
-                index = (root/Path(variant['reports'][layout]).parent/descriptor['index']).resolve()
-                assert index.parent == root/'art'
-                if index not in checked_art:
-                    art = decode(index.read_bytes())
-                    assert art['version'] == 1 and len(art['layers']) == 4
-                    for page in art['atlases']:
-                        atlas = (index.parent/page['file']).resolve()
-                        assert atlas.parent == root/'art' and atlas.stat().st_size == page['bytes']
-                    checked_art.add(index)
         sizes.append(dict(label=entry['label'], variants=len(entry['variants']),
-                          inputAndVisualBytes=sum(f.stat().st_size for f in entry_files)))
+                          inputAndPreviewBytes=sum(f.stat().st_size for f in entry_files)))
+    assert not any((root/'art').glob('map-art-*')) and not any((root/'art').glob('map-visual-*'))
+    materials = json.loads(gzip.decompress((root/'live/materials.json.gz').read_bytes()))
+    for page in materials['atlases']:
+        path = (root/'art'/page['file']).resolve()
+        assert path.parent == root/'art' and path.stat().st_size == page['bytes'], path
     assert variants == manifest['maps'] and manifest['officialAnalysis'] == 'browser'
     assert set((root/'live/official').iterdir()) == allowed_sources
     assert not any(root.glob('data/*/*/result.json.gz')) and not any((root/'shared').glob('search-*'))

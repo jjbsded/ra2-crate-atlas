@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {searchMaps,preferredVersion,sortMaps,menuVersions}=require('./official-maps-ui.js');
+const {searchMaps,preferredVersion,sortMaps,menuVersions,assess}=require('./official-maps-ui.js');
 const {maps}=require('./official-maps/catalog.json');
 const I=require('./i18n.js'),N=require('./official-map-names.js');
 for(const locale of ['zh-CN','en']){
@@ -19,6 +19,14 @@ for(const locale of ['zh-CN','en']){
  assert.equal(searchMaps(maps,{query:'BTXD 巨富',mode:'megawealth',version:'ra2'}).length,1);
 }
 I.setLanguage('zh-CN');
+const resources={ready:{ra2:true,yr:true},mod:{ready:true,engineVersion:'ra2'},theatersByVersion:{ra2:['URBAN'],yr:['URBAN','DESERT']}};
+assert.deepEqual(assess(resources,'URBAN','directory'),{version:'directory'});
+assert.equal(assess(resources,'DESERT','directory').alternative,'yr');
+assert.equal(assess(resources,'MARS','directory').marker,'[不支持]');
+assert.equal(assess({...resources,ready:{ra2:true,yr:false}},'DESERT','directory').marker,'[不支持]');
+assert.equal(assess(resources,'DESERT','directory',v=>v!=='yr').marker,'[不支持]');
+const yrMod={...resources,mod:{ready:true,engineVersion:'yr'},ready:{ra2:true,yr:false}};
+assert.equal(assess(yrMod,'DESERT','ra2').alternative,'directory');
 const ice=searchMaps(maps,{query:'冰天雪地'});
 assert.equal(ice.length,4);
 assert.equal(searchMaps(maps,{query:'冰天雪地 巨富'}).length,2);

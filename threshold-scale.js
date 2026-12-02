@@ -24,8 +24,10 @@
   const defer=()=>root.scheduler?.postTask?root.scheduler.postTask(()=>{},{priority:'background'}):new Promise(resolve=>root.setTimeout(resolve,0));
   function sync(position=scale.position(minimum)){range.value=String(position);range.setAttribute('aria-valuetext',minimum+'×');range.title=`0% → 0× · 10% → ${scale.base}× · 50% → ${scale.median}× · 100% → ${scale.maximum}×`;}
   function set(value,{syncInput=true,notify=true,position}={}){minimum=value;if(syncInput){input.value=String(value);input.setCustomValidity('');}sync(position);if(notify)onChange();}
+  // Quantize after mapping the pointer position onto the multiplier scale.
+  function setFromSlider(value,options){set(D.round(value),options);}
   range.min='0';range.max='100';range.step='0.1';
-  range.addEventListener('input',()=>{const position=Number(range.value);set(scale.at(position),{position});});
+  range.addEventListener('input',()=>{const position=Number(range.value);setFromSlider(scale.at(position),{position});});
   root.CrateNumericInput.bind(input,{get:()=>minimum,set:value=>set(value,{syncInput:false}),valid:value=>value>=0});
   async function calculate(source,id){const work=steps(source.values(),{absolute:source.absolute,baseMultiplier:source.baseMultiplier,displayed:source.displayed});try{
    await defer();let part;
@@ -35,7 +37,7 @@
   }catch(error){if(id===ticket){pending=false;onError(error);}}}
   function refresh(){const source=getSource();if(!source){if(desired){++ticket;desired=null;pending=false;}return;}if(source.pending||same(source,desired))return;desired=source;pending=true;void calculate(source,++ticket);}
   sync();
-  return {refresh,set,get value(){return minimum;},get scale(){return scale;},get status(){return {pending,revision:ticket,kind:desired?.kind};}};
+  return {refresh,set,setFromSlider,get value(){return minimum;},get scale(){return scale;},get status(){return {pending,revision:ticket,kind:desired?.kind};}};
  }
  const api={build,steps,create};root.CrateThresholdScale=api;if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

@@ -11,7 +11,7 @@
  // discarded without invalidating a published view. Large retry numerators
  // can be thousands of digits long, so allow fewer of them in that case.
  function memoLimit(digits){return Math.min(4096,Math.max(1,Math.floor(4194304/(128+digits/2))));}
- function memoSet(map,key,value,limit){if(map.size>=limit)map.clear();map.set(key,value);}
+ function memoSet(map,key,value,limit){if(map.size>=limit){globalThis.CrateCacheDebug?.evict('prob.display',null,map.size);map.clear();}map.set(key,value);}
  function fraction(n,d){
   if(!d)return {numerator:'0',denominator:'1'};
   let a=n,b=d;while(b){const r=a%b;a=b;b=r;}return{numerator:String(n/a),denominator:String(d/a)};
@@ -26,6 +26,7 @@
  }
  function* makeSteps(cells,numerator,denominator,baselineNumerator,reuse=null,maximum=0,limit=memoLimit(String(denominator).length)){
   const entries=reuse?._entries||new WeakMap(),shared=reuse?._shared||new Map();let maxMultiplier=maximum;
+  globalThis.CrateCacheDebug?.track('prob.display',shared,limit);
   let count=0;
   for(const c of cells){let v=entries.get(c);if(!v){const n=numerator(c);v=shared.get(n);if(!v){v={numerator:n,multiplier:ratio(n,baselineNumerator),isBaseline:baselineNumerator>0n&&n===baselineNumerator};memoSet(shared,n,v,limit);}entries.set(c,v);}maxMultiplier=Math.max(maxMultiplier,v.multiplier);if(++count%128===0)yield;}
   const outside={numerator:0n,multiplier:0,isBaseline:false};
@@ -60,6 +61,7 @@
   const denominator=compatible?previous._denominator:prepared?.denominator||BigInt(e.denominator);
   const limit=memoLimit(e.denominator.length||String(e.denominator).length);
   const numerators=compatible?previous._numerators:prepared?.numerators||new Map();
+  globalThis.CrateCacheDebug?.track('prob.display',numerators,limit);
   const local=compatible&&maximumNumerator!=null&&changed;
   const max=local?ratio(BigInt(maximumNumerator),baseline):0;
   const v=yield* makeSteps(local||data.cells,c=>{
@@ -76,6 +78,7 @@
  function* reweightSteps(cells,probability){
   const F=root.CrateFiniteRetry||(typeof require==='function'?require('./finite-retry.js'):null),coeff=probability.exact.coefficients.map(c=>BigInt(c.numerator)),denominator=BigInt(probability.exact.denominator),N=BigInt(probability.sampleCount),shared=new Map(),numerators=new Map();
   const limit=memoLimit(String(probability.exact.denominator).length),result=[];let count=0;
+  globalThis.CrateCacheDebug?.track('prob.display',shared,limit);globalThis.CrateCacheDebug?.track('prob.display',numerators,limit);
   for(const c of cells){const key=JSON.stringify(c.terms);let value=shared.get(key);if(!value){const numerator=c.terms.reduce((sum,[i,count])=>sum+coeff[i]*BigInt(count),0n);memoSet(numerators,key,numerator,limit);value={probability:F.ratio(numerator,denominator),multiplier:F.ratio(numerator*N,denominator)};memoSet(shared,key,value,limit);}result.push(c.probability===value.probability&&c.multiplier===value.multiplier?c:{...c,...value});if(++count%128===0)yield;}
   weighted.set(probability,{coeff,denominator,numerators});return result;
  }

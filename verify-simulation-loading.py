@@ -65,7 +65,9 @@ class SimulationLoading(unittest.TestCase):
         from types import SimpleNamespace
         selection={'root':'D:/selected-mod','baseSource':'directory','baseRoot':'E:/selected-base'}
         res=SimpleNamespace(discovery={'config':{'root':'D:/selected-mod'},'selection':selection})
-        plan=dict(schema=1,map=dict(sha256=report['metadata']['sourceSha256'],version='directory'),objects={},overlays={},placements=[])
+        # An untouched layout reuses its report without submitting an analysis.
+        plan=dict(schema=1,map=dict(sha256=report['metadata']['sourceSha256'],version='directory'),objects={},overlays={},
+                  placements=[dict(id='sim-rank',type='MTNK',category='UNITS',x=20,y=20,facing=64,subcell=0,onBridge=False)])
         with patch('map_jobs.result_path',return_value=self.folder/'base/result.json'), patch('map_jobs.load_report',return_value=(report,{})), patch('map_jobs.resource_context',return_value=(res,{})), patch.object(MapJobs,'submit',return_value={'id':'test'}) as submit:
             MapJobs().simulate({'result':'test','plan':plan})
         self.assertEqual(submit.call_args.kwargs['resource_root'],selection)
@@ -76,6 +78,34 @@ class SimulationLoading(unittest.TestCase):
             self.assertEqual(submit.call_args.kwargs['resource_root'],selection)
             MapJobs().minerals({'result':'test','enabled':False})
             self.assertEqual(submit.call_args.args[7],selection)
+
+    def test_veterancy_frames_from_effective_rules(self):
+        from realmap_objects import unit_insignia
+        from realmap_parser import unit_rank
+        from base64 import b64decode
+        from io import BytesIO
+        from PIL import Image
+        from realmap_sprites import palette
+        from types import SimpleNamespace
+        stock = resources('yr')
+        pips = stock.get(['conqmd.mix'], 'pips.shp')
+        pal = stock.get(['cache.mix'], 'palette.pal')
+        raw = {'pips.shp':pips, 'modrank.shp':pips, 'palette.pal':pal}
+        def read(_mixes, name):
+            if name not in raw:
+                raise ValueError(name)
+            return raw[name]
+        res = SimpleNamespace(get=read, version='yr')
+        rules = {'TANK':{'INSIGNIA.ELITE':'modrank', 'INSIGNIAFRAMES':'-1,2,3', 'INSIGNIAFRAME.ELITE':'1'}}
+        icons = unit_insignia(res, rules, [('TANK',0), ('TANK',1), ('TANK',2), ('SHIP',1), ('SHIP',1)])
+        for kind, rank, frame in [('TANK',1,2), ('TANK',2,1), ('SHIP',1,14)]:
+            uri = icons['images'][icons['byType'][kind][str(rank)]]
+            with Image.open(BytesIO(b64decode(uri.split(',')[1]))) as actual:
+                self.assertEqual(actual.tobytes(), shp_frame(pips,frame,palette(pal)).tobytes())
+        self.assertNotIn('0', icons['byType']['TANK'])
+        fields = 'Neutral,TANY,256,20,20,3,Guard,0,None,2,-1'.split(',')
+        self.assertEqual(unit_rank('INFANTRY',fields),2)
+        self.assertEqual(unit_rank('STRUCTURES',fields),0)
 
     def test_tree_bytes_and_climate_are_preserved(self):
         manifest=json.loads((ROOT/'assets/urban-trees/provenance.json').read_text('utf8'))

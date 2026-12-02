@@ -44,6 +44,9 @@ assert.equal(index.get(cells[1]).contributionProbability,0,'failed destinations 
 assert.deepEqual(index.outgoing(cells[2]).destinations.map(v=>[v.key,v.transferProbability]),[[A,2/3],[B,1/3]],'outgoing search keeps duplicate hits and failed candidates');
 assert(index.outgoing(cells[1]).retryHere,'a direct Overlay retry is explained at its origin');
 assert(index.outgoing(cells.find(c=>c.x===1&&c.y===3)).retryHere,'empty searches retry at their origin');
+const ghost=index.outgoing(cells.at(-1));
+assert(ghost.ghostHere&&!ghost.retryHere);
+assert.equal(require('./selection-probability.js').originNote(ghost),'失败不重抽');
 assert.equal(index.get(cells.at(-1)),null,'ghost placement has no entity destination');
 assert.equal(index.get(cells[5]),null,'no-search destinations have no overlay');
 for(const c of cells)if(c.status==='crate'){
@@ -148,6 +151,14 @@ if(process.argv.includes('--render')){
  painter.release();assert.equal(painter.stats().pixels,0);assert.equal(painter.stats().cells,0,'deselection releases both scratch pixels and source references');
  let projections=0;const layer=require('./transfer-overlay.js').create({sourceCell:(...args)=>{projections++;return R.sourceCell(...args);},surface:R.surface,outlineParts:R.outlineParts});
  const prepared=layer.prepare(state.incoming,state),count=projections;layer.prepare(state.incoming,{...state,x:50,y:10});assert.equal(projections,count,'panning reuses source projection, styles and labels');
+ const crops={exact:[],preview:[]};
+ const source=name=>({width:400,height:300,draw(ctx,...args){crops[name].push(args);ctx.drawImage(art,...args);}});
+ const moving={...state,image:{...source('exact'),navigationPreview:source('preview')},navigating:true};
+ layer.render(ctx,moving,area,state.incoming,{...options,navigation:true});
+ assert.equal(crops.exact.length,0);assert(crops.preview.length);
+ layer.render(ctx,{...moving,navigating:false},area,state.incoming,options);
+ assert(crops.exact.length);
+ for(const crop of [...crops.preview,...crops.exact])assert(crop[2]<area.w&&crop[3]<area.h,'Redrawing a selected source must request just its local art');
  layer.hide();assert.strictEqual(layer.prepare(state.incoming,state),prepared,'reselecting a retained source set reuses its geometry');layer.clear();layer.prepare(state.incoming,state);assert(projections>count,'explicit reset releases prepared source records');layer.clear();
  console.log('PASS: level-zero links, shared-edge/face deduplication, terrain alpha occlusion, hidden bases, dashes, independent opacities and bounded cached drawing.');
  console.log('PASS: virtual column self/inter-column occlusion, front-edge preservation, terrain-mask independence, reversible toggle and cached clipping with dash phase.');

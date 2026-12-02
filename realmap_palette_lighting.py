@@ -3,9 +3,10 @@
 References: CNCMaps Map.LoadPalettes / Palette.QuantizeTsIntensity, revision
 56712d7c9c5048afbfe9bddb01c0ec43f6fc008a. This is separate from normal lighting.
 Stock ownable objects receive ambient/height intensity, not terrain RGB tint.
-Local lamps, weather transitions and engine extensions are not simulated.
+Local lamp contributions are accumulated per cell before palette conversion.
 """
 import math
+import re
 
 MODEL = 'ra2-voxel-palette-light-v1'
 
@@ -19,17 +20,34 @@ def active_lighting(lighting, use_map_lighting=True):
 
 
 def configure(theater, metadata, use_map_lighting):
+    theater['useMapLighting'] = use_map_lighting
     if not use_map_lighting:
         metadata['useMapLighting'] = False
         theater['mapLighting'] = active_lighting(theater.get('mapLighting', {}), False)
 
 
-def value(section, key, default):
-    try:
-        result = float(str(section.get(key, default)).split(';', 1)[0])
-        return result if math.isfinite(result) else default
-    except (TypeError, ValueError):
+_DECIMAL_PREFIX = re.compile(r'[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+
+
+def number(raw, default):
+    if isinstance(raw, (int, float)):
+        return raw if math.isfinite(raw) else default
+    if not isinstance(raw, str):
         return default
+    # YR 1.001 reads lighting decimals with sscanf("%f"), then checks for '%'.
+    # Stock INBLULMP.LightGreenTint=0,01 therefore contributes zero green.
+    token = raw.partition(';')[0].lstrip()
+    prefix = _DECIMAL_PREFIX.match(token)
+    if prefix is None:
+        return default
+    result = float(prefix[0])
+    if '%' in token:
+        result *= .01
+    return result if math.isfinite(result) else default
+
+
+def value(section, key, default):
+    return number(section.get(key), default)
 
 
 def voxel_object(category, cfg, art):
@@ -55,16 +73,62 @@ def quantize(intensity):
     return min(62, 127 * shade * 62 // 32258)
 
 
-def light_step(rules, lighting, category, level=0):
-    return quantize(intensity_at(rules, lighting, category, level))
+NO_LAMP = (0, 0, 0, 0)
 
 
-def terrain_gains(lighting, level):
-    channels = tuple(max(0, min(2, value(lighting, key, 1))) for key in ('RED', 'GREEN', 'BLUE'))
+class LampField:
+    """LightSourceClass contributions in thousandths, indexed by 16-cell blocks."""
+
+    @staticmethod
+    def sources(theater):
+        return ((theater.get('sceneLighting') or {}).get('lamps', ())
+                if theater.get('useMapLighting', True) else ())
+
+    def __init__(self, records):
+        self.records = records
+        self.blocks = {}
+        for x, y, _level, visibility, *values in records:
+            radius = int(number(visibility, 0))
+            if radius <= 0:
+                continue
+            reach = radius / 256
+            # INI values may be missing or carry a trailing comment.
+            channels = tuple(int(number(v, 0)*1000+.1) for v in values)
+            if not channels[0]:
+                continue
+            light = x, y, radius, channels
+            for by in range(max(0, math.floor((y-reach)/16)), min(31, math.floor((y+reach)/16))+1):
+                for bx in range(max(0, math.floor((x-reach)/16)), min(31, math.floor((x+reach)/16))+1):
+                    self.blocks.setdefault((bx, by), []).append(light)
+
+    def at(self, x, y):
+        if not self.blocks or x is None or y is None:
+            return NO_LAMP
+        sources = self.blocks.get((x//16, y//16))
+        if not sources:
+            return NO_LAMP
+        total = [0, 0, 0, 0]
+        for sx, sy, radius, values in sources:
+            distance = int(math.hypot(x-sx, y-sy)*256)
+            if distance >= radius:
+                continue
+            weight = (radius-distance)*1000//radius
+            for i, value in enumerate(values):
+                total[i] += math.trunc(value*weight/1000)
+        return tuple(v/1000 for v in total)
+
+
+def light_step(rules, lighting, category, level=0, local_intensity=0):
+    return quantize(intensity_at(rules, lighting, category, level) + local_intensity)
+
+
+def terrain_gains(lighting, level, local=NO_LAMP):
+    channels = tuple(max(0, min(2, value(lighting, key, 1) + tint))
+                     for key, tint in zip(('RED', 'GREEN', 'BLUE'), local[1:]))
     strongest = max(channels)
     if strongest < .001:
         return (0, 0, 0)
-    ambient = max(0, min(2, intensity_at({}, lighting, None, level)))
+    ambient = max(0, min(2, intensity_at({}, lighting, None, level) + local[0]))
     factor = quantize(ambient * strongest) / (31 * strongest)
     return tuple(factor * channel for channel in channels)
 

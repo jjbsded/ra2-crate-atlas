@@ -14,7 +14,7 @@
   return {x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t};
  }
  const defaults=Object.freeze({endpointRadius:5.8,pickedRadius:6,lineWidth:4,pickedWidth:4.5,minOpacity:.8,maxOpacity:1,nearDistance:240});
- function create({canvas,state,area,viewport,pointer,getPointer,getSettings=()=>defaults,isVisible,onHiddenShortcut,onCopy,onCursorChange,pick,hit,canStart,enterView,leaveView,stopCamera,hint,t}){
+ function create({editHistory,canvas,state,area,viewport,pointer,getPointer,getSettings=()=>defaults,isVisible,onHiddenShortcut,onCopy,onCursorChange,pick,hit,canStart,enterView,leaveView,stopCamera,hint,t}){
   const overlay=document.createElement('canvas');
   overlay.id='mapMeasurements';overlay.className='map-navigation-canvas';overlay.style.zIndex='1';overlay.hidden=true;
   overlay.setAttribute('aria-hidden','true');canvas.after(overlay);
@@ -23,8 +23,9 @@
   const tip=document.createElement('div');
   tip.className='simulation-cursor-mode';tip.hidden=true;document.body.append(tip);
   function updateTip(){
-   const point=getPointer();tip.hidden=!borrow||!point||!!state.drag;
-   if(tip.hidden)return;
+   const point=borrow&&!state.drag&&getPointer();
+   if(tip.hidden!==!point)tip.hidden=!point;
+   if(!point)return;
    const host=document.fullscreenElement||document.body;if(tip.parentElement!==host)host.append(tip);
    tip.textContent=t(draft?.copy?'复制测量线段 · 左键放下':draft?'测量线段 · 左键放下 · 右键取消':'测量线段 · 点击起点或拖动');
    tip.style.left=Math.max(4,Math.min(innerWidth-tip.offsetWidth-4,point.clientX+28))+'px';
@@ -40,7 +41,8 @@
    if(frame===null)frame=requestAnimationFrame(()=>{frame=null;paint();});
   }
   function sync(){
-   updateTip();overlay.hidden=!state.data||!isVisible()||!(lines.length||draft);
+   updateTip();const hidden=!state.data||!isVisible()||!(lines.length||draft);
+   if(overlay.hidden!==hidden)overlay.hidden=hidden;
    if(overlay.hidden){box=null;targets.length=0;setSelectable(false);return;}
    const {width,height,pixelRatio}=viewport(),r=canvas.getBoundingClientRect(),k=Math.min(r.width/width,r.height/height);
    if(!k){box=null;targets.length=0;setSelectable(false);return;}
@@ -81,11 +83,14 @@
   function footprint([a,b]){
    return root.CrateMapCoordinates.boxOutline(state,Math.min(a.x,b.x),Math.min(a.y,b.y),Math.abs(a.x-b.x)+1,Math.abs(a.y-b.y)+1).path;
   }
-  function drawFootprint(){
-   draft.footprint??=footprint(draft.points);
+  let footprintSpace=null,footprints=new WeakMap();
+  function drawFootprint(line){
+   if(footprintSpace!==state.lookup){footprintSpace=state.lookup;footprints=new WeakMap();}
+   let path=footprints.get(line.points);
+   if(!path){path=footprint(line.points);footprints.set(line.points,path);}
    ctx.save();ctx.translate(state.x,state.y);ctx.scale(state.scale,state.scale);
-   ctx.fillStyle='rgba(121,231,242,.16)';ctx.fill(draft.footprint);
-   ctx.lineWidth=1.5*unit/state.scale;ctx.strokeStyle='#79d7df';ctx.stroke(draft.footprint);ctx.restore();
+   ctx.fillStyle='rgba(121,231,242,.16)';ctx.fill(path);
+   ctx.lineWidth=1.5*unit/state.scale;ctx.strokeStyle='#79d7df';ctx.stroke(path);ctx.restore();
   }
   const clamp=(v,min,max)=>Math.max(min,Math.min(v,max));
   function layoutLabel(line,mid,now,moving,cursor,settings){
@@ -143,15 +148,20 @@
      if(label)labels.push(label);
     }
    }
-   if(draft)drawFootprint();
+   if(draft)drawFootprint(draft);
    for(const line of lines)if(line!==draft?.original||draft?.copy)draw(line,'normal');
    if(draft){if(draft.original&&!draft.copy)draw(draft.original,'picked');draw(draft,'ghost');}
    ends.sort((a,b)=>Number(a.style!=='normal')-Number(b.style!=='normal')||a.order-b.order);
    for(const end of ends){dot(end.center,end.style,settings);if(end.style==='normal')targets.push(end);}
    labels.sort((a,b)=>Number(a.active)-Number(b.active)||(a.distance===b.distance?0:b.distance-a.distance));
    for(const label of labels){drawLabel(label);if(!label.active&&label.opacity>0)targets.push(label);}
+   const hovered=cursor&&hit(cursor)&&targetAt(cursor);
+   if(hovered&&!draft){
+    ctx.globalAlpha=1;ctx.globalCompositeOperation='destination-over';
+    drawFootprint(hovered.line);
+   }
    ctx.restore();
-   setSelectable(!!(cursor&&selectableTarget(cursor)));
+   setSelectable(!!hovered&&state.editMode===null&&!borrow&&canStart(canvas));
   }
   function selectableTarget(point){
    if(state.editMode!==null||borrow||!targets.length||!hit(point))return null;
@@ -196,13 +206,38 @@
    sync();
   }
   function cancel(restore=true){chord=zDown=hiddenKey=false;finish(restore);}
+  editHistory?.register('measurements',{ready:()=>!!state.data&&!state.busy,prepare:()=>{if(borrow)cancel();}});
+  function changeLines(index,before,after,label){
+   function replace(from,to){
+    if(to.length<=1){lines.splice(index,from.length,...to);return;}
+    // Keep bulk pastes within the engine's argument limit.
+    const tail=lines.slice(index+from.length);lines.length=index;
+    for(const line of to)lines.push(line);
+    for(const line of tail)lines.push(line);
+   }
+   replace(before,after);
+   editHistory?.record('measurements',t(label),{change:{
+    undo(){replace(after,before);sync();},
+    redo(){replace(before,after);sync();}
+   }});
+  }
+  function changeLine(before,after,label){
+   changeLines(before?lines.indexOf(before):lines.length,before?[before]:[],after?[after]:[],label);
+  }
+  function pasteLines(groups){
+   if(!isVisible())return;
+   const added=groups.filter(points=>points.length===2).map(points=>({points:points.map(p=>endpoint(p,++serial))}));
+   if(added.length){changeLines(lines.length,[],added,'粘贴测量线段');sync();}
+  }
   function commit(){
    if(borrow)borrow.placed=true;
+   const before=draft.copy?null:draft.original;
+   if(before&&draft.points.every((p,i)=>p.x===before.points[i].x&&p.y===before.points[i].y)){finish();return;}
    if(draft.grab){
     for(const p of [...draft.points].sort((a,b)=>a.order-b.order))p.order=++serial;
    }else draft.points[draft.index].order=++serial;
-   if(draft.original&&!draft.copy){draft.original.points=draft.points;draft.original.label=draft.label;}
-   else lines.push({points:draft.points,label:draft.label});
+   const label=draft.copy?'复制测量线段':!before?'新增测量线段':draft.grab?'平移测量线段':'调整测量端点';
+   changeLine(before,{points:draft.points,label:draft.label},label);
    finish();
   }
   function consume(e){e.preventDefault();e.stopImmediatePropagation();}
@@ -229,7 +264,7 @@
     const anchor=draft.original.points[draft.index??0];
     onCopy({items:[],line:draft.original.points.map(p=>({x:p.x-anchor.x,y:p.y-anchor.y}))});
     if(e.key.toLowerCase()==='x'){
-     lines.splice(lines.indexOf(draft.original),1);finish();return true;
+     changeLine(draft.original,null,'剪切测量线段');finish();return true;
     }
     if(!draft.copy){
      if(!draft.grab){
@@ -241,7 +276,7 @@
    }
    if(e.key==='Escape'){cancel();return true;}
    if(e.key==='Delete'&&draft){
-    if(draft.original&&!draft.copy)lines.splice(lines.indexOf(draft.original),1);
+    if(draft.original&&!draft.copy)changeLine(draft.original,null,'删除测量线段');
     finish();return true;
    }
    return false;
@@ -303,7 +338,7 @@
     const old=draft.points[draft.index];if(old.x===cell.x&&old.y===cell.y)return true;
     draft.points[draft.index]=endpoint(cell,0);
    }
-   draft.footprint=null;draft.movedAt=performance.now();clearTimeout(settleTimer);settleTimer=setTimeout(repaint,105);repaint();
+   footprints.delete(draft.points);draft.movedAt=performance.now();clearTimeout(settleTimer);settleTimer=setTimeout(repaint,105);repaint();
    return true;
   }
   canvas.addEventListener('pointermove',e=>{
@@ -325,9 +360,9 @@
   window.addEventListener('blur',blur);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)blur();});
   document.addEventListener('scroll',()=>{if(!overlay.hidden)sync();},{capture:true,passive:true});
-  return {add(points){if(!isVisible()||points.length!==2)return;lines.push({points:points.map(p=>endpoint(p,++serial))});sync();},overlay,sync,key,cancel,refreshHover,get engaged(){return !!borrow;},get ownsModifiers(){return !!borrow||releasePending;},rightClick(){if(!borrow)return false;cancel();return true;},
+  return {pasteLines,add:points=>pasteLines([points]),overlay,sync,key,cancel,refreshHover,get engaged(){return !!borrow;},get ownsModifiers(){return !!borrow||releasePending;},rightClick(){if(!borrow)return false;cancel();return true;},
    suspendPress:releasePress,
-   reset(){lines.length=0;serial=0;releasePending=false;cancel(false);overlay.width=overlay.height=1;}};
+   reset(){lines.length=0;footprintSpace=null;footprints=new WeakMap();serial=0;releasePending=false;cancel(false);overlay.width=overlay.height=1;}};
  }
  root.CrateMapMeasurements={create,defaults};
 })(globalThis);

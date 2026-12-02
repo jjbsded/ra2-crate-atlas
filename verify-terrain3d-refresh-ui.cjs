@@ -10,6 +10,13 @@ const base=process.env.SIM_BASE||'http://127.0.0.1:8767/',toy=process.env.SIM_ED
    await page.addInitScript(lang=>localStorage.setItem('crate-atlas.language.v1',lang),process.env.UI_LANG);
    await page.route('**/language-settings.js*',r=>r.fulfill({contentType:'text/javascript',body:'globalThis.CrateLanguageSettings='+JSON.stringify({saved:process.env.UI_LANG})+';'}));
   }
+  // Exercise the cold path even on machines that can warm the entire selection
+  // before the test finishes exercising the responsive toolbar.
+  await page.addInitScript(()=>{
+   let api;Object.defineProperty(window,'CrateTerrain3DCache',{get:()=>api,set(value){
+    api={...value,create:options=>value.create({...options,idle:null})};
+   }});
+  });
   page.on('pageerror',error=>errors.push(error.stack));
   const ready=()=>page.waitForFunction(()=>window.CrateMapViewer?.simulation.model&&!CrateMapViewer.state.busy,null,{timeout:120000});
   const held=new Promise(resolve=>{release=resolve;});let paused=false;
@@ -44,11 +51,24 @@ const base=process.env.SIM_BASE||'http://127.0.0.1:8767/',toy=process.env.SIM_ED
    assert(await page.locator('#terrain3dOpen').isEnabled(),'Selection during refresh must keep 3D enabled');
    assert(await page.locator('#mapImageExport').isDisabled(),'Report export still waits for a complete result');
   }
-  await page.locator('#terrain3dRadius').evaluate(select=>{select.value='4';});
+  // Hold real artwork at its source. The height map must already be visible
+  // and respond to camera input while no detailed patch has finished.
+  let allowArt;const gate=new Promise(resolve=>{allowArt=resolve;});
+  if(!toy)await page.route('**/api/maps/terrain3d?*',async route=>{await gate;await route.continue();});
+  else await page.evaluate(()=>{
+   const gate=new Promise(resolve=>{window.allowTerrainArtwork=resolve;});
+   for(const provider of [window.CrateToyOriginal3D,window.CrateToyTerrain3D]){
+    const patch=provider.patch;
+    provider.patch=async(...args)=>{await gate;return patch(...args);};
+   }
+  });
   await page.locator('#terrain3dOpen').click();
-  await page.waitForFunction(()=>document.getElementById('terrain3dDialog').open&&!document.getElementById('terrain3dStage').classList.contains('is-loading'),null,{timeout:90000});
+  await page.waitForFunction(()=>!document.getElementById('terrain3dDialog').hidden&&!document.getElementById('terrain3dStage').classList.contains('is-loading'),null,{timeout:90000});
   assert.equal(await page.locator('#terrain3dError').textContent(),'');
+  await page.waitForFunction(()=>+terrain3dStage.dataset.visibleChunks>0&&+terrain3dStage.dataset.readyChunks===0);
   assert(await page.locator('#terrain3dLeft').isEnabled());await page.locator('#terrain3dLeft').click();
+  allowArt();if(toy)await page.evaluate(()=>allowTerrainArtwork());
+  await page.waitForFunction(()=>+terrain3dStage.dataset.readyChunks>0,null,{timeout:90000});
   if(!toy){assert.equal(requests.length,1,'Opening 3D must not start or await another full report');assert(await page.evaluate(()=>CrateMapViewer.simulation.waiting));}
   await page.locator('#terrain3dClose').click();
   await page.evaluate(()=>{const v=CrateMapViewer;v.state.busy=true;v.simulation.sync();});

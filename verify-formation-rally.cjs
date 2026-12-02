@@ -263,6 +263,42 @@ assert(shared.result().value>0&&shared.result().ids.filter(id=>!starting.include
 const mobileOnly=worker.optimizer({...wide,rally:{...rally,homeCells:all,quotas:[0,4,0]}},random);
 const mobileScore=mobileOnly.result().value;for(let i=0;i<70;i++)mobileOnly.step();
 close(mobileOnly.result().value,mobileScore);assert.deepEqual(mobileOnly.result().ids,starting,'equivalent arrangements retain originals');
+// Inspect the first published candidate, before independent search or enumeration.
+{
+ const [a,b,c,d]=bottom,old={ids:[a,b,c],roles:[0,0,1]};
+ const fixture=(quotas,autoAllocate=false,extra={})=>({...wide,initial:[],initialGuards:[],history:[old],
+  autoAllocate,tolerance:0,rally:{...rally,homeCells:all,quotas},limit:autoAllocate?quotas.reduce((a,b)=>a+b):quotas[0]+quotas[1],...extra});
+ const coord=ids=>Array.from(ids).sort((a,b)=>a-b);
+ for(const q of [[3,0,8],[1,2,2],[0,3,1],[2,1,0]]){
+  const cfg=fixture(q),p=worker.optimizer(cfg).result(),s=worker.createScorer(cfg);
+  assert.deepEqual(coord(p.ids),coord(old.ids));assert.equal(p.roles.filter(Boolean).length,q[1]);close(p.value,s.score(p.ids,p.roles,q[2]));
+ }
+ const more=fixture([3,1,0],false,{initial:[d]});
+ const added=worker.optimizer(more).result();assert.deepEqual(coord(added.ids),coord([...old.ids,d]));
+ const fewer=worker.optimizer(fixture([2,0,1])).result();assert.deepEqual(coord(fewer.ids),coord([a,b]));
+ const onlyGuards=worker.optimizer({...more,rally:null,history:[old.ids]}).result();assert.deepEqual(coord(onlyGuards.ids),coord([...old.ids,d]));
+ for(const reserve of [12,7,1,0]){
+  const cfg=fixture([0,0,3+reserve],true),p=worker.optimizer(cfg).result(),s=worker.createScorer(cfg);
+  assert.deepEqual(coord(p.ids),coord(old.ids));assert.equal(p.quotas[2],reserve);
+  close(p.value,s.score(p.ids,p.roles,reserve));
+ }
+ const capped=worker.optimizer(fixture([0,0,2],true)).result();
+ assert.deepEqual(coord(capped.ids),coord([a,b]));assert.equal(capped.quotas[2],0);
+ const cfg=fixture([0,0,6],true,{history:[],initial:[a],initialGuards:[a]});
+ const engine=worker.optimizer(cfg),before=engine.result();engine.checkLayout(old);
+ const s=worker.createScorer(cfg),roles=s.rankedRoles(old.ids,2,3);
+ assert(engine.result().peakValue>=s.score(old.ids,roles,3)-1e-10);assert(engine.result().tested>before.tested);
+ const seeds=(total,previous,initial=[])=>Array.from(worker.warmLayouts(fixture([0,0,total],true,{history:[{...old,total:previous}],initial}),
+  {ordered:[a,b,c,d],seedOrder:[d,c,b,a],merit:()=>0}).starts);
+ const up=seeds(4,3,[d]);assert(up.some(p=>p.ids.length===4&&p.ids.includes(d)&&p.guards===2));
+ assert(up.some(p=>p.ids.length===4&&p.guards===3));
+ const down=seeds(5,6);assert.deepEqual(down.map(p=>p.ids.length),[3,2]);
+ const reserves=worker.optimizer(fixture([0,0,7],true,{history:[{ids:[],roles:[],total:9},old]})).result();
+ assert.deepEqual(reserves.quotas,[0,0,7]);
+ const drafts=worker.warmLayouts(fixture([0,0,5],true),{ordered:[a,b,c,d],seedOrder:[d,c,b,a],merit:()=>0});
+ assert.deepEqual([...drafts.edits({ids:[d],roles:[1]},old)].map(p=>coord(p.ids)),[[d],coord([a,b,c,d])]);
+ console.log('PASS first feasible warm layouts for increased totals, fixed role changes, manually added units, reserve reductions and live checks');
+}
 const zero=worker.optimizer({...base,mode:'regular',rally:null,guardHome:home,radius:1});
 while(!zero.step()){}close(zero.result().value,0);assert.equal(zero.result().ids.length,2);
 // At saturation, posts near an edge are useful when blocking a landing
@@ -308,6 +344,18 @@ while(!zero.step()){}close(zero.result().value,0);assert.equal(zero.result().ids
   assert.deepEqual(p.quotas,[total-ref.reserve-ref.mobile,ref.mobile,ref.reserve]);close(p.value,ref.value);
  }
  engine.setTolerance(100);assert.deepEqual(engine.result().quotas,[1,0,3]);
+ for(const mask of [1,2,4,3,5,6,7]){
+  const allowed=plans.filter(p=>[total-p.reserve-p.mobile,p.mobile,p.reserve].every((n,i)=>!(mask&(1<<i))||n===cfg.rally.quotas[i]));
+  const target=Math.max(...allowed.map(p=>p.value));
+  const locked=worker.optimizer({...cfg,quotaLocks:mask,history:[{ids:[],roles:[]}]});
+  do{
+   const p=locked.result(),counts=p.quotas;
+   assert(counts.every((n,i)=>!(mask&(1<<i))||n===cfg.rally.quotas[i]),JSON.stringify({mask,counts}));
+  }while(!locked.step());
+  close(locked.result().peakValue,target);
+  locked.checkLayout({ids:[],roles:[]});close(locked.result().peakValue,target);
+ }
+ console.log('PASS locked counts and optimal scores against enumeration for all seven role-lock combinations');
  console.log('PASS variable deployment and pinned units, reserve then guard priority, one non-compounding tolerance and live re-selection.');
 }
 // A pinned starting post can still be a mobile role after the crate spawns.
@@ -361,6 +409,21 @@ console.log('PASS pinned positions use the shared placement order: the ten large
   load()({...j,ids:[74,75],value:101});assert.deepEqual(JSON.parse(saved)[0].ids,[74,75]);
  }
  console.log('PASS automatic allocation history preserves the peak and the preferred qualifying allocation across restarts');
+}
+{
+ const vm=require('node:vm'),fs=require('node:fs'),base='crate-atlas.formation-history.v1',records={};
+ const sandbox={localStorage:{getItem:key=>JSON.stringify(records[key]||[])}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('./region-formation.js'),'utf8')
+  .replace('root.CrateRegionFormation={create}','root.CrateRegionFormation={previousPlans}'),sandbox);
+ const j={area:'map/r1',context:'new',board:'board',type:'MTNK',radius:3,dropTerrain:'land',policy:'regular',auto:false,rally:true,quotas:[2,1,3],historyKey:base+'.rally'};
+ const row={...j,context:'old',mode:'regular',value:100};
+ records[base+'.maximum']=[{...row,ids:[6,7,8],roles:[0,0,1],quotas:[2,1,4],limit:7}];
+ records[base+'.auto']=[{...row,ids:[4],roles:[0],quotas:[1,0,20],limit:21}];
+ records[base]=[{...row,ids:[2],quotas:null,limit:1}];
+ const seeds=JSON.parse(JSON.stringify(sandbox.CrateRegionFormation.previousPlans(j)));
+ assert.deepEqual(seeds[0],{ids:[6,7,8],roles:[0,0,1],total:7});
+ assert(seeds.some(p=>p.ids.includes(4))&&seeds.some(p=>p.ids.includes(2)));
+ console.log('PASS nearest neighbouring Max, manual guards and automatic history are available across quota modes');
 }
 
 // At a coast, reward eligibility must never remove a parking space or a transit route.

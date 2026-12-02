@@ -64,7 +64,8 @@ PICKER_LOCK = threading.Lock()
 @singleflight
 def resource_status():
     from realmap_mod import status as mod_status
-    return {**resource_store.status(), 'mod':mod_status()}
+    from realmap_resources import THEATERS_BY_VERSION
+    return {**resource_store.status(), 'mod':mod_status(), 'theatersByVersion':THEATERS_BY_VERSION}
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -150,6 +151,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             return io.BytesIO(data)
         if path.name in COMPRESSED_DOWNLOADS and path.is_relative_to(ROOT/'output'):
+            if ((path.name == 'result.json' or path.suffix == '.csv') and not storage_path(path).is_file()
+                    and (path.parent/'range.json.gz').is_file()):
+                from map_range import prepare_download
+                prepare_download(path.parent, 'report' if path.name == 'result.json' else 'csv')
             stored = storage_path(path).resolve()
             if stored.is_relative_to(ROOT/'output') and stored.suffix == '.gz':
                 try:
@@ -203,6 +208,9 @@ class Handler(SimpleHTTPRequestHandler):
 
     def get_application(self):
         route = urlsplit(self.path)
+        if route.path == '/api/cache-stats':
+            from cache_diagnostics import snapshot
+            return self.json({'rows': snapshot(ROOT/'output')})
         if route.path == '/language-settings.js':
             data = ('globalThis.CrateLanguageSettings='+json.dumps(i18n_settings.settings(initialize=True))+';').encode('utf8')
             self.send_response(200)
@@ -235,7 +243,8 @@ class Handler(SimpleHTTPRequestHandler):
                                          int(query.get('level', ['0'])[0]), query.get('color', [''])[0],
                                          slope=int(query.get('slope', ['0'])[0]), facing=int(query.get('facing', ['64'])[0]),
                                          frame=int(query.get('frame', ['0'])[0]), rubble=query.get('rubble', ['0'])[0]=='1',
-                                         named=query.get('named', ['0'])[0]=='1', object_id=query.get('object', [''])[0], overlay_only=query.get('overlay', ['0'])[0]=='1'))
+                                         named=query.get('named', ['0'])[0]=='1', object_id=query.get('object', [''])[0], overlay_only=query.get('overlay', ['0'])[0]=='1',
+                                         neutral=query.get('neutral', ['0'])[0]=='1'))
             except (ValueError, OSError, KeyError, IndexError) as error:
                 return self.json({'error': str(error)}, 400)
         if route.path == '/api/maps/simulation-source':
@@ -255,10 +264,16 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.json({'error': str(error)}, 400)
         if route.path == '/api/maps/terrain3d':
             try:
-                from realmap_3d import patch
+                from realmap_3d import batch, patch, resource_revision
                 query = parse_qs(route.query)
+                if 'check' in query:
+                    return self.json(dict(resourceRevision=resource_revision(query.get('result', [''])[0])))
+                if 'chunks' in query:
+                    points = [tuple(map(int, p.split(','))) for p in query['chunks'][0].split(';')]
+                    known = query.get('known', [''])[0].split(',')[:160]
+                    return self.json(batch(query.get('result', [''])[0], points, known))
                 return self.json(patch(query.get('result', [''])[0], int(query.get('x', [''])[0]),
-                                       int(query.get('y', [''])[0]), int(query.get('radius', ['10'])[0])))
+                                       int(query.get('y', [''])[0]), int(query.get('radius', ['10'])[0]), stream='stream' in query))
             except (ValueError, OSError, KeyError, TypeError) as error:
                 return self.json({'error': str(error)}, 400)
         if route.path == '/api/maps/catalog':
@@ -267,14 +282,54 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.json(catalog())
             except (ValueError, OSError) as error:
                 return self.json({'error': str(error)}, 400)
-        if route.path == '/api/maps/local':
+        if route.path == '/api/maps/official/preview':
             try:
-                from local_game_maps import catalog
+                from official_maps import select, catalog
+                from local_map_preview import picker_preview
+                from realmap_mod import selected_configuration, primary_root
+                query = parse_qs(route.query)
+                version = query.get('version',['yr'])[0]
+                raw, _, selected = select(query.get('id',[''])[0],version)
+                entry = next(e for e in catalog()['maps'] if e['id']==selected['id'])
+                resource = query.get('rules', [version])[0]
+                if resource == 'directory':
+                    resource = selected_configuration()
+                    if not primary_root(resource): resource = None
+                elif resource not in ('ra2','yr'): raise ValueError('未知游戏版本')
+                return self.json(picker_preview(raw,resource,'multiplayer',entry['variants'][version]['players'],image_selection=version))
+            except (ValueError, OSError, KeyError) as error:
+                return self.json({'error':str(error)},400)
+        if route.path in ('/api/maps/local','/api/maps/local/thumbnail','/api/maps/local/preview'):
+            try:
+                from local_game_maps import catalog, select
                 from realmap_mod import selected_configuration, primary_root
                 root = selected_configuration()
                 if not primary_root(root): raise ValueError('请先选择并保存游戏目录')
-                return self.json(catalog(root, refresh=parse_qs(route.query).get('refresh') == ['1']))
-            except (ValueError, OSError) as error:
+                query = parse_qs(route.query)
+                if route.path.endswith('/preview'):
+                    from local_map_preview import picker_preview
+                    raw, _, selected = select(root,query.get('id',[''])[0],query.get('catalog',[''])[0])
+                    rules = query.get('rules', ['directory'])[0]
+                    if rules not in ('directory', 'yr', 'ra2'): raise ValueError('未知游戏版本')
+                    preview = picker_preview(raw,root if rules == 'directory' else rules,selected['kind'],selected['players'],image_selection=root)
+                    if 'cncnetCrates' in selected: preview['cncnetCrates'] = selected['cncnetCrates']
+                    return self.json(preview)
+                if route.path.endswith('/thumbnail'):
+                    from local_map_preview import thumbnail
+                    raw, _, _ = select(root,query.get('id',[''])[0],query.get('catalog',[''])[0])
+                    image = thumbnail(raw,root)
+                    self.send_response(200)
+                    self.send_header('Content-Type','image/png')
+                    self.send_header('Content-Length',str(len(image)))
+                    self.send_header('Cache-Control','no-store')
+                    self.end_headers()
+                    self.wfile.write(image)
+                    return
+                result = catalog(root,refresh=query.get('refresh') == ['1'])
+                return self.json({'catalog':result['catalog']} if query.get('warm') == ['1'] else result)
+            except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+                return
+            except (ValueError, OSError, KeyError) as error:
                 return self.json({'error': str(error)}, 400)
         local = Path(self.translate_path(self.path)).resolve()
         if local.is_relative_to(ROOT/'assets/original') or any(local.is_relative_to(ROOT/name) for name in ('data','runtime','vendor','official-maps')):
@@ -359,7 +414,7 @@ class Handler(SimpleHTTPRequestHandler):
                        '/api/maps/simulation-live/paint': 'paint',
                        '/api/maps/simulation-live/sources': 'sources',
                        '/api/maps/simulation-live/close': 'close'}
-        if route.path in ('/api/maps/minerals', '/api/maps/recompute', '/api/maps/lighting', '/api/maps/simulation', '/api/maps/simulation-patch') or route.path in live_routes:
+        if route.path in ('/api/maps/range', '/api/maps/range/cancel', '/api/maps/minerals', '/api/maps/recompute', '/api/maps/lighting', '/api/maps/simulation', '/api/maps/simulation-patch', '/api/maps/simulation-art') or route.path in live_routes:
             expected = f'http://{self.headers.get("Host", "")}'
             if self.headers.get('Origin', expected) != expected:
                 return self.json({'error': '不接受其他网页的分析请求'}, 403)
@@ -371,13 +426,16 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(payload, dict):
                     raise ValueError('无效请求')
                 live_action = live_routes.get(route.path)
-                if live_action:
+                if route.path == '/api/maps/simulation-art':
+                    from simulation_art import preview_group
+                    response = preview_group(payload)
+                elif live_action:
                     from simulation_live import open_session, release_session, request
                     response = (open_session(payload) if live_action == 'open' else
                                 release_session(payload) if live_action == 'close' else request(payload, live_action))
                 else:
                     from simulation_visual import patch
-                    action = {'/api/maps/recompute': MAPS.recompute, '/api/maps/minerals': MAPS.minerals, '/api/maps/lighting': MAPS.relight,
+                    action = {'/api/maps/range': MAPS.view_range, '/api/maps/range/cancel': MAPS.cancel_idle_range, '/api/maps/recompute': MAPS.recompute, '/api/maps/minerals': MAPS.minerals, '/api/maps/lighting': MAPS.relight,
                               '/api/maps/simulation': MAPS.simulate, '/api/maps/simulation-patch': patch}[route.path]
                     response = action(payload)
                 return self.json(response, 202 if 'id' in response else 200)
@@ -427,13 +485,18 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.json(configure(json.loads(self.rfile.read(size))))
             except (ValueError, OSError, KeyError, TypeError) as error:
                 return self.json({'error': str(error)}, 400)
-        if route.path in ['/api/maps/analyze', '/api/maps/heck', '/api/maps/official', '/api/maps/local/analyze']:
+        if route.path in ['/api/maps/analyze', '/api/maps/heck', '/api/maps/official', '/api/maps/local/analyze', '/api/maps/compatibility']:
             expected = f'http://{self.headers.get("Host", "")}'
             if self.headers.get('Origin', expected) != expected:
                 return self.json({'error': '不接受其他网页的分析请求'}, 403)
             try:
                 query = parse_qs(route.query)
-                version = 'directory' if route.path == '/api/maps/local/analyze' else query.get('version', ['yr'])[0]
+                checking = route.path == '/api/maps/compatibility'
+                operation = route.path
+                if checking:
+                    operation = '/api/maps/local/analyze' if 'catalog' in query else '/api/maps/official' if 'id' in query else '/api/maps/analyze'
+                default_version = 'directory' if checking or operation == '/api/maps/local/analyze' else 'yr'
+                version = 'directory' if checking else query.get('version', [default_version])[0]
                 if version not in ['yr', 'ra2', 'directory', 'shikong']:
                     raise ValueError('未知游戏版本')
                 minerals = query.get('minerals', ['1'])[0]
@@ -456,14 +519,16 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ValueError('地图不能超过 16 MB')
                 filename = query.get('filename', ['map.yrm'])[0]
                 official = None
-                if route.path == '/api/maps/local/analyze':
+                if operation == '/api/maps/local/analyze':
                     from local_game_maps import select
-                    data,filename,official = select(resource_root, query.get('id',[''])[0], query.get('catalog',[''])[0])
-                elif route.path == '/api/maps/official':
+                    from realmap_mod import selected_configuration
+                    source_directory = resource_root if resource_root is not None else selected_configuration()
+                    data,filename,official = select(source_directory, query.get('id',[''])[0], query.get('catalog',[''])[0])
+                elif operation == '/api/maps/official':
                     from official_maps import select
                     source_version = query.get('sourceVersion', [directory_engine if version == 'directory' else version])[0]
                     data,filename,official = select(query.get('id',[''])[0],source_version)
-                elif route.path == '/api/maps/heck':
+                elif operation == '/api/maps/heck':
                     filename = 'mp32s8.map' if version == 'ra2' else 'xmp32s8.map'
                     data = (ROOT / 'examples' / filename).read_bytes()
                 else:
@@ -482,6 +547,9 @@ class Handler(SimpleHTTPRequestHandler):
                         if hashlib.sha256(data).hexdigest() != metadata['sourceSha256']:
                             raise ValueError('地图原文件与此前结果不一致，请重新导入地图')
                         official = metadata.get('localMap') or metadata.get('officialMap')
+                if checking:
+                    from local_map_preview import mod_compatibility
+                    return self.json(mod_compatibility(data, resource_root))
                 response = MAPS.submit(data, version, filename, mix_paths, official, minerals == '1', resource_root=resource_root,
                                        use_map_lighting=lighting == '1')
                 return self.json(response, 202)

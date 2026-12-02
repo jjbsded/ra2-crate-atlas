@@ -15,10 +15,7 @@
   return {text:'\ufeff'+lines.join('\r\n'),type:'text/csv;charset=utf-8',name:mode==='current'?'rock-cells.csv':mode==='potential'?'potential-rock-cells.csv':data.metadata.approximate?'cells-approximate.csv':'cells.csv'};
  }
 
- function fraction(data,c,display){
-  let n=display.probabilityNumerator?display.probabilityNumerator(c):display.get(c).numerator,d=display.probabilityDenominator||display._denominator||BigInt(data.probability.exact.denominator);const gcd=(a,b)=>b?gcd(b,a%b):a,g=gcd(n<0n?-n:n,d);return {text:JSON.stringify({cell:[c.x,c.y],approximate:!!data.metadata.approximate||!!display.metadata.estimated,approximation:data.metadata.approximation,sourceSha256:data.metadata.sourceSha256,mineralsEnabled:data.metadata.mineralsEnabled!==false,treesEnabled:data.metadata.treesEnabled!==false,probability:{numerator:String(n/g),denominator:String(d/g)},relativeMultiplier:(display.relativeFraction||display.exactFraction)(c),displayMultiplier:display.exactFraction(c),multiplierBasis:display.metadata.multiplierBasis||'relative',baseline:display.metadata.baseline,singleDrawBaseline:{numerator:'1',denominator:String(data.probability.sampleCount)},display:display.metadata.mode,probabilityPolicy:display.metadata.probabilityPolicy,opening:display.metadata.opening,numericPrecision:display.metadata.numericPrecision,framePolicy:display.metadata.framePolicy||'uniform-cycle',model:data.probability.model,attemptLimit:data.probability.attemptLimit},null,2),type:'application/json',name:`cell-${c.x}-${c.y}-${display.metadata.probabilityPolicy?'opening-numeric':data.metadata.approximate?'approximate-model':'exact'}.json`};
- }
- function bind({getContext,canvas,draw,mapOptions,message,syncControls,prepare=null,document=root.document,viewCanvas=()=>canvas}){
+ function bind({getContext,mapOptions,message,syncControls,prepare=null,document=root.document}){
   const $=id=>document.getElementById(id),imageExport=root.CrateMapImageExport,details=root.CrateMapDetails;
  function save(blob,name){const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
@@ -33,17 +30,11 @@
  let lastImageError='';
  function imageFailed(error){lastImageError=_t('地图图片未导出：')+error.message;message(lastImageError,true);}
  function clearImageError(){if(lastImageError&&$('error').textContent===lastImageError)message('',true);lastImageError='';}
- $('screenshot').onclick=async()=>{
-  const {state}=getContext(),data=state.data;
-  if(!data||$('screenshot').disabled)return;
-  try{draw();save(await encode(viewCanvas(),'image/png'),`${data.metadata.filename}-crate-probability.png`);if(state.data===data)clearImageError();}
-  catch(error){if(state.data===data&&!state.busy)imageFailed(error);}
- };
  $('mapImageExport').onclick=async()=>{
   const {state}=getContext(),data=state.data,button=$('mapImageExport');
   if(!data||state.imageExporting||button.disabled)return;
   state.imageExporting=true;button.disabled=true;_i18n?.setBusy('map-image',true);
-  const progressText=_t('正在生成完整地图 JPEG，沿用当前筛选与图层设置…');let out,previousStatus;
+  const progressText=_t('正在生成完整地图 WebP，沿用当前筛选与图层设置…');let out,previousStatus;
   try{
    if(prepare)await prepare();
    if(state.data!==data||state.busy||state.simulationWaiting)return;
@@ -56,9 +47,20 @@
    out.width=plan.width;out.height=plan.height;const target=out.getContext('2d',{alpha:false});
    if(!target)throw Error(_t('无法分配地图图片画布，请关闭其他大图后重试。'));
    const result=imageExport.renderAsync?await imageExport.renderAsync(target,source,snapshotDisplay,options,plan):imageExport.render(target,source,snapshotDisplay,options,plan);
-   const blob=await encode(out,'image/jpeg',.95);
-   const extension=blob.type==='image/jpeg'?'jpg':'png';
-   save(blob,_t`${source.data.metadata.filename}-完整地图.${extension}`);
+   const blob=await encode(out,'image/webp',.95);
+   if(blob.type!=='image/webp')throw Error(_t('浏览器未能编码 WebP 图片。'));
+   const downloadImage=()=>save(blob,_t`${source.data.metadata.filename}-完整地图.webp`);
+   const hostChoice=root.CrateToyHost?.exportImage(blob,out,downloadImage);
+   if(hostChoice){
+    const {action,saved}=await hostChoice;
+    if(action!=='download'){
+     if(state.data===data&&!state.busy){
+      if(saved){clearImageError();message(_t`已将地图保存到相册 · ${saved.width} × ${saved.height}`);}
+      else if($('status').textContent===progressText)message(previousStatus);
+     }
+     return;
+    }
+   }else downloadImage();
    if(state.data===data&&!state.busy){clearImageError();message(_t`已导出完整地图 · ${plan.width} × ${plan.height} · ${(blob.size/1024**2).toFixed(1)} MB · ${source.data.metadata.previewOnly?details.previewLabel(source.data.metadata)+_t('（未计算概率）'):result.labels.toLocaleString()+_t(' 格倍率；请在图片查看器中放大至 100% 阅读。')}`);}
   }catch(error){if(state.data===data&&!state.busy){
    if(previousStatus!==undefined&&$('status').textContent===progressText)message(previousStatus);
@@ -67,21 +69,21 @@
   finally{if(out)out.width=out.height=1;state.imageExporting=false;_i18n?.setBusy('map-image',false);syncControls();}
  };
 
-  $('cellFraction').onclick=()=>{
-   const {state,display}=getContext();
-   if(!state.selected){message(_t('先点击格子或按坐标定位。'),true);return;}
-   download(fraction(state.data,state.selected,display));
-  };
  }
  // Browsers keep the last selected folder per origin and picker ID. The two
  // plan toolbars share one ID for both Open and Save; maps have their own ID.
  const planPicker={id:'crate-atlas-plans',types:[{accept:{'application/json':['.json']}}]};
  const mapPicker={id:'crate-atlas-maps',types:[{accept:{'application/octet-stream':['.map','.yrm','.mpr']}}]};
  function bindOpenFile(input,options,onFile,getEpoch,message,selection={revision:0}){
-  input.onchange=()=>{++selection.revision;if(input.files[0])return onFile(input.files[0]);};
-  let nativeInput=false;
+  let nativeInput=false,inputClick=null;
+  input.onchange=()=>{
+   const event=inputClick;inputClick=null;++selection.revision;
+   if(input.files[0])return onFile(input.files[0],event);
+  };
+  input.addEventListener('cancel',()=>{inputClick=null;});
   input.onclick=async event=>{
-   if(nativeInput||typeof root.showOpenFilePicker!=='function')return;
+   if(nativeInput)return;
+   if(typeof root.showOpenFilePicker!=='function'){inputClick=event;return;}
    event.preventDefault();
    const epoch=getEpoch(),ticket=++selection.revision;
    const current=()=>epoch===getEpoch()&&ticket===selection.revision&&!input.disabled;
@@ -92,10 +94,10 @@
      if(!current()||error.name==='AbortError')return;
      if(error.name!=='SecurityError')throw error;
      // Embedded browsers can expose the API but disallow it in this frame.
-     nativeInput=true;try{input.click();}finally{nativeInput=false;}return;
+     inputClick=event;nativeInput=true;try{input.click();}finally{nativeInput=false;}return;
     }
     const file=await handles[0].getFile();
-    if(current())await onFile(file);
+    if(current())await onFile(file,event);
    }catch(error){if(current())message(error.message,true);}
   };
  }
@@ -133,7 +135,7 @@
     }
     const model=await simulation.backupModel();
     if(!current(epoch))return;
-    const backup={format:'crate-atlas-plan',version:1,mapSha256:meta.sourceSha256,selection:regions.capturePartition()};
+    const backup={format:'crate-atlas-plan',version:1,mapSha256:meta.sourceSha256,...(meta.viewRanges?.length>1?{rangeFamilySha256:getState().editMapSha}:{}),selection:regions.capturePartition()};
     if(model){backup.simulation=model.plan;backup.formationLabels=formation.captureLabels(model);backup.formationReserves=formation.captureReserves(model);}
     const blob=new Blob([JSON.stringify(backup)],{type:'application/json'});
     if(destination){
@@ -158,7 +160,8 @@
     const hasRegions=!!data&&Object.hasOwn(data,'selection');
     const hasPlan=combined?Object.hasOwn(data,'simulation'):data?.schema===1;
     if(!hasRegions&&!hasPlan)throw Error(_t('无法识别的备份格式'));
-    if((combined||hasRegions)&&data.mapSha256!==getState().data.metadata.sourceSha256)throw Error(_t('备份属于另一张地图'));
+    const sharedRange=combined&&getState().data.metadata.viewRanges?.length>1&&data.rangeFamilySha256&&data.rangeFamilySha256===getState().editMapSha;
+    if((combined||hasRegions)&&!sharedRange&&data.mapSha256!==getState().data.metadata.sourceSha256)throw Error(_t('备份属于另一张地图'));
     const choice=hasRegions&&hasPlan?await chooseParts():hasRegions?'selection':'simulation';
     if(!choice||!valid())return;
     const commitRegions=choice!=='simulation'?regions.preparePartition(data.selection):null;
@@ -167,7 +170,9 @@
      const model=await simulation.backupModel();if(!valid())return;
      if(!model)throw Error(_t('当前结果没有可编辑布局，请重新分析地图。'));
      const commitLabels=formation.prepareLabels(model,combined&&Object.hasOwn(data,'formationLabels')?data.formationLabels:[],combined&&Object.hasOwn(data,'formationReserves')?data.formationReserves:[]);
-     simulation.restorePlan(model,combined?data.simulation:data);
+     const plan=combined?data.simulation:data;
+     simulation.restorePlan(model,sharedRange&&plan?.map?.sha256===data.mapSha256?
+      {...plan,map:{...plan.map,sha256:model.source.sourceSha256}}:plan);
      commitLabels();
     }
     commitRegions?.();
@@ -188,6 +193,6 @@
    const input=$(id);bindOpenFile(input,planPicker,file=>restore(input,file),getEpoch,message,selection);
   }
  }
- const api={report,csv,fraction,bind,bindPlans,bindMapFile};root.CrateMapExports=api;
+ const api={report,csv,bind,bindPlans,bindMapFile};root.CrateMapExports=api;
  if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

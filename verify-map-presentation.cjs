@@ -75,7 +75,6 @@ assert.equal($('markers').disabled,false);assert.equal($('heatmap').disabled,fal
 assert.equal($('retryMod').hidden,true);assert.match($('analysisIssues').textContent,/缺少规则/);
 assert.doesNotMatch($('analysisIssues').textContent,/不保证准确/);
 assert.equal($('jsonDownload').textContent,'下载概率 JSON');
-assert.equal($('cellFraction').textContent,'下载选中格子的分数');
 assert.equal(Details.completion({metadata:{...approx.metadata,displayName:'测试任务',size:[0,0,60,140],theater:'SNOW',localMap:{path:'expandmd97.mix::sov02smd.map'}}}),'地图已加载 · 测试任务 · 60 × 140 · 雪地 · expandmd97.mix::sov02smd.map');
 const recovered={...approx,metadata:{...approx.metadata,riskPredictionVersion:1,riskUnknownCellCount:1},clearance:{model:'readable-objects-cleared',unknownCellCount:1}};
 show(recovered);view.cell(cells[0],recovered,display);assert.equal($('riskLists').hidden,false);assert.equal($('rockDownload').hidden,false);assert.equal($('potentialDownload').hidden,false);assert.match($('cellInfo').textContent,/放箱后无法通行/);
@@ -83,9 +82,9 @@ view.cell({...cells[0],riskKnown:false,postLand:null},recovered,{get:()=>display
 
 const preview={...data,probability:null,metadata:{...data.metadata,previewOnly:true,partialAnalysis:true,analysisError:'不可计算',warnings:['未计算概率']}};
 show(preview);view.cell({...cells[0],terrainError:'未知 TMP'},preview,D.map(preview));
-assert.equal($('cellFraction').disabled,true);assert.equal($('heatmap').disabled,true);
+assert.equal($('heatmap').disabled,true);
 assert.match($('cellInfo').textContent,/未计算概率/);assert.match($('cellInfo').textContent,/未知 TMP/);
-show(data);assert.equal($('cellFraction').disabled,false);assert.equal($('analysisNoticeText').hidden,true);
+show(data);assert.equal($('analysisNoticeText').hidden,true);
 assert.equal($('jsonDownload').textContent,'下载概率 JSON');
 for(const variant of [0,15]){
  view.cell({...cells[0],overlay:24,overlayName:'GAWALL',overlayData:variant},data,{get:()=>display.get(cells[0])});
@@ -109,12 +108,6 @@ assert.equal(report.cells[0].isBaseline,false);assert.equal(report.cells[2].isBa
 assert.ok(!('px' in report.cells[0])&&!('py' in report.cells[0])&&!('exactN' in report.cells[0]));
 assert.equal(JSON.parse(Export.report(preview,D.map(preview)).text).probability,null);
 assert.equal(Export.report(approx,display).name,'crate-map-probability-approximate.json');
-const fraction=JSON.parse(Export.fraction(data,cells[0],display).text);
-assert.deepEqual(fraction.probability,{numerator:'2',denominator:'5'});
-assert.deepEqual(JSON.parse(Export.fraction(data,cells[1],display).text).probability,{numerator:'0',denominator:'1'});
-const approxFraction=JSON.parse(Export.fraction(approx,cells[0],display).text);
-assert.equal(approxFraction.approximate,true);assert.deepEqual(approxFraction.approximation,approx.metadata.approximation);
-
 function csvRows(text){
  const rows=[];let row=[],value='',quoted=false;
  for(let i=1;i<text.length;i++){
@@ -133,15 +126,15 @@ assert.equal(csvRows(Export.csv(data,display,'current').text)[1][0],'10');
 assert.equal(csvRows(Export.csv(data,display,'potential').text)[1][0],'11');
 assert.equal(Export.csv(approx,display).name,'cells-approximate.csv');
 assert.deepEqual(data,before,'Display and download serializers must not change source data.');
-console.log('PASS: exact/approximate/preview details, source labels, warnings, risk selection, JSON/CSV/fractions and immutable source data.');
+console.log('PASS: exact/approximate/preview details, source labels, warnings, risk selection, JSON/CSV and immutable source data.');
 }
 
 async function controls(){
  const fs=require('node:fs'),vm=require('node:vm'),links=[],frames=[];
- let blob,shotCallback,rendered,drawn=0;const messages=[];
+ let blob,rendered,codec='image/webp';const messages=[];
  const doc={getElementById:$,createElement(tag){
   if(tag==='a')return {click(){links.push({name:this.download,blob});}};
-  if(tag==='canvas')return {width:1,height:1,getContext:()=>({}),toBlob:fn=>fn(new Blob(['image'],{type:'image/jpeg'}))};
+  if(tag==='canvas')return {width:1,height:1,getContext:()=>({}),toBlob:(fn,type)=>{assert.equal(type,'image/webp');fn(codec?new Blob(['image'],{type:codec}):null);}};
   throw Error('Unexpected element '+tag);
  }};
  const ctx=vm.createContext({Blob,Map,setTimeout:fn=>fn(),requestAnimationFrame:fn=>frames.push(fn),
@@ -149,30 +142,29 @@ async function controls(){
   CrateMapDetails:Details,CrateMapImageExport:{layout:()=>({width:600,height:400}),renderAsync:async(target,source)=>{await Promise.resolve();rendered=source;return{labels:3};}}});
  vm.runInContext(fs.readFileSync(__dirname+'/map-exports.js','utf8'),ctx);
  const state={data,cells,lookup:new Map(lookup),selected:cells[0]};
- const bind=(prepare=null)=>ctx.CrateMapExports.bind({document:doc,getContext:()=>({state,display}),canvas:{toBlob:fn=>shotCallback=fn},
-  draw:()=>drawn++,prepare,mapOptions:options=>{assert.equal(options.snapshotRegions,true);return{};},message:(text,error)=>{$(error?'error':'status').textContent=text;messages.push({text,error});},
+ const bind=(prepare=null)=>ctx.CrateMapExports.bind({document:doc,getContext:()=>({state,display}),prepare,mapOptions:options=>{assert.equal(options.snapshotRegions,true);return{};},message:(text,error)=>{$(error?'error':'status').textContent=text;messages.push({text,error});},
   syncControls:()=>{$('mapImageExport').disabled=!!(state.busy||state.simulationWaiting||!state.data||state.imageExporting);}});
  bind();
  $('jsonDownload').onclick({preventDefault(){}});
  assert.equal(JSON.parse(await links.at(-1).blob.text()).metadata.sourceSha256,'fixture-hash');
- $('cellFraction').onclick();assert.equal(links.at(-1).name,'cell-10-10-exact.json');
- const screenshot=$('screenshot').onclick();assert.equal(drawn,1);
- state.data={...data,metadata:{...data.metadata,filename:'next.map'}};
- shotCallback(new Blob(['png']));await screenshot;assert.equal(links.at(-1).name,'fixture.map-crate-probability.png');
- state.data={...data,cells:cells.slice()};state.cells=cells.slice();state.image={snapshot:()=>({id:'frozen-artwork'})};
+ assert(!nodes.has('cellFraction'),'The removed single-cell download must not be initialized');
+  state.data={...data,cells:cells.slice()};state.cells=cells.slice();state.image={snapshot:()=>({id:'frozen-artwork'})};
  const exporting=$('mapImageExport').onclick();assert.equal($('mapImageExport').disabled,true);
  state.data.cells[0]={...cells[0],x:999};state.cells[0]=state.data.cells[0];state.image={id:'next-artwork'};
  state.data={...data,metadata:{...data.metadata,filename:'next.map'}};state.lookup.clear();
  frames.shift()();await exporting;
  assert.equal(rendered.lookup.get('10,10'),cells[0],'Changing maps during export must not clear the captured coordinate lookup.');
  assert.equal(rendered.cells[0],cells[0]);assert.equal(rendered.data.cells[0],cells[0]);assert.equal(rendered.image.id,'frozen-artwork');
- assert.equal(links.at(-1).name,'fixture.map-完整地图.jpg');
+ assert.equal(links.at(-1).name,'fixture.map-完整地图.webp');
  assert.equal($('mapImageExport').disabled,false);
  assert(!messages.some(m=>m.text.includes('已导出完整地图')),'Old export must not overwrite the new map status');
  const downloads=links.length;
- const failed=$('screenshot').onclick();shotCallback(null);await failed;
- assert.equal(links.length,downloads);assert.match(messages.at(-1).text,/编码失败/);assert(messages.at(-1).error);
- const retry=$('screenshot').onclick();shotCallback(new Blob(['png']));await retry;assert.equal(links.length,downloads+1);assert.equal($('error').textContent,'');
+ for(const [mime,error] of [[null,/编码失败/],['image/png',/WebP/]]){
+  codec=mime;const failed=$('mapImageExport').onclick();frames.shift()();await failed;
+  assert.equal(links.length,downloads);assert.match(messages.at(-1).text,error);
+ }
+ codec='image/webp';const retry=$('mapImageExport').onclick();frames.shift()();await retry;
+ assert.equal(links.length,downloads+1);assert.equal($('error').textContent,'');
  state.image={snapshot(){throw Error('snapshot failed');}};await $('mapImageExport').onclick();
  assert.match(messages.at(-1).text,/snapshot failed/);assert.equal($('mapImageExport').disabled,false);
  let resume,calls=0;bind(()=>{calls++;return new Promise(resolve=>{resume=resolve;});});
@@ -180,7 +172,7 @@ async function controls(){
  const count=messages.length;state.data=data;state.busy=true;resume();await preparing;
  assert.equal(links.length,downloads+1);assert.equal(messages.length,count);assert.equal($('mapImageExport').disabled,true);
  state.busy=false;$('mapImageExport').disabled=false;state.image=null;bind();
- const recovered=$('mapImageExport').onclick();frames.shift()();await recovered;assert.equal(links.at(-1).name,'fixture.map-完整地图.jpg');
- console.log('PASS: real download handlers, selected fraction, asynchronous screenshot naming and full-map export snapshot.');
+ const recovered=$('mapImageExport').onclick();frames.shift()();await recovered;assert.equal(links.at(-1).name,'fixture.map-完整地图.webp');
+ console.log('PASS: real download handlers, WebP encoding and full-map export snapshot.');
 }
 presentation().then(controls).catch(error=>{console.error(error);process.exitCode=1;});

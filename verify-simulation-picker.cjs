@@ -25,19 +25,17 @@ for(const id of nativeIds){
  const under=initial.occupants.get('35,30')||[];assert.equal(under.length,0);
  function check(o){
   const origin=cell(o.x,o.y),offset=o.category==='INFANTRY'?(M.infantryOffsets[o.placed?o.subcell:[3,4,2].indexOf(+o.fields[5])]||[0,0]):[0,0];
-  for(const includeFixed of [false,true]){
-   for(const [dx,dy] of o.footprint){
-    const c=cell(o.x+dx,o.y+dy);
-    assert.equal(hit(project(c,...offset),c,null,includeFixed)?.id,o.id,o.type+' occupied cell');
-   }
-   if(origin===anchor)assert.equal(hit(project(neighbor),neighbor,null,includeFixed),null,o.type+' outside footprint');
+  for(const [dx,dy] of o.footprint){
+   const c=cell(o.x+dx,o.y+dy);
+   assert.equal(hit(project(c,...offset),c,null)?.id,o.id,o.type+' occupied cell');
   }
+  if(origin===anchor)assert.equal(hit(project(neighbor),neighbor,null),null,o.type+' outside footprint');
  }
  check(original);
  const clip={x:original.x,y:original.y,items:[original]};
- assert(m.pasteObjects(clip,36,31,null,true));check(m.current().objects.find(o=>o.placed));
- assert.equal(hit(project(anchor),anchor,null,true,initial),null,'Hidden edit must not affect the visible baseline');
- assert(m.undo());const current=m.current().objects.find(o=>o.id===id);assert(m.moveObject(current,36,31,null,true),id);check(m.current().objects.find(o=>o.x===36&&o.y===31));
+ assert(m.pasteObjects(clip,36,31,null));check(m.current().objects.find(o=>o.placed));
+ assert.equal(hit(project(anchor),anchor,null,initial),null,'Hidden edit must not affect the visible baseline');
+ assert(m.undo());const current=m.current().objects.find(o=>o.id===id);assert(m.moveObject(current,36,31,null),id);check(m.current().objects.find(o=>o.x===36&&o.y===31));
  const edited=m.plan;model=M.create(m.source);assert(model.import(edited));view.x-=12;view.y+=17;view.scale=1.7;
  check(model.current().objects.find(o=>o.x===36&&o.y===31));
 }
@@ -45,22 +43,22 @@ for(const id of nativeIds){
 model=M.create(source);
 const ore=model.choices.find(o=>o.ore);assert(ore);
 assert(model.place(ore.type,36,31));let c=cell(36,31);
-assert.equal(hit(project(c),c,null,true)?.type,ore.type);
-let adjacent=cell(35,30);assert.equal(hit(project(adjacent),adjacent,null,true),null);
-c=cell(40,30);assert(hit(project(c),c,null,true)?.packed);
+assert.equal(hit(project(c),c,null)?.type,ore.type);
+let adjacent=cell(35,30);assert.equal(hit(project(adjacent),adjacent,null),null);
+c=cell(40,30);assert(hit(project(c),c,null)?.packed);
 const tank=model.current().objects.find(o=>o.id==='UNITS/0');
-assert(model.moveObject(tank,36,31,null,true));c=cell(36,31);
-assert.equal(hit(project(c),c,null,true)?.id,tank.id,'Unit on ore wins the pick');
+assert(model.moveObject(tank,36,31,null));c=cell(36,31);
+assert.equal(hit(project(c),c,null)?.id,tank.id,'Unit on ore wins the pick');
 const tree=model.current().objects.find(o=>o.tree);
 assert(model.pasteObjects({x:tree.x,y:tree.y,items:[tree]},37,32));
-assert.equal(hit(project(c),c,null,true)?.id,tank.id,'Neighboring tree cannot intercept the tank cell');
+assert.equal(hit(project(c),c,null)?.id,tank.id,'Neighboring tree cannot intercept the tank cell');
 // Deck hits project into the actual bridge cell, and infantry retain their subcells.
 const layout=model.current(),bridge=cell(36,32),below=cell(34,30),k='36,32';
 layout.cells.set(k,{...layout.cells.get(k),bridge:{kind:'high'}});
 for(const category of ['UNITS','INFANTRY']){
  const unit={id:category,type:category==='INFANTRY'?'E2':'MTNK',category,x:36,y:32,onBridge:true,placed:true,subcell:0,footprint:[[0,0]]};
  layout.occupants.set(k,[unit]);const dx=category==='INFANTRY'?-15:0;
- assert.equal(hit(project(bridge,dx,-60),below,null,true,layout),unit);
- if(category==='INFANTRY')assert.equal(hit(project(bridge,13,-60),below,null,true,layout),null);
+ assert.equal(hit(project(bridge,dx,-60),below,null,layout),unit);
+ if(category==='INFANTRY')assert.equal(hit(project(bridge,13,-60),below,null,layout),null);
 }
 console.log('PASS occupied-cell picking across original, cloned, moved and imported trees, buildings, rubble, vehicles, aircraft and infantry; overlays, bridge decks, subcells, zoom and visible layout');

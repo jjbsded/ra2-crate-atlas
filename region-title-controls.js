@@ -28,7 +28,7 @@
   let drag=null;const position=(x,y,w,h)=>{panel.style.left=Math.max(0,Math.min(x,innerWidth-w))+'px';panel.style.top=Math.max(0,Math.min(y,innerHeight-h))+'px';panel.style.bottom='auto';};
   header.onpointerdown=e=>{if(e.button!==0||e.target.closest('button'))return;const box=panel.getBoundingClientRect();drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:box.left,top:box.top,w:box.width,h:box.height};header.setPointerCapture(e.pointerId);e.preventDefault();};header.onpointermove=e=>{if(drag?.id===e.pointerId)position(drag.left+e.clientX-drag.x,drag.top+e.clientY-drag.y,drag.w,drag.h);};for(const event of ['pointerup','pointercancel','lostpointercapture'])header.addEventListener(event,()=>{drag=null;});
   root.addEventListener('resize',()=>{const box=panel.getBoundingClientRect();position(box.left,box.top,box.width,box.height);});document.addEventListener('fullscreenchange',()=>{(document.fullscreenElement||host).append(panel);});
-  root.CrateMapDisplayControls.addCopyButton(panel);host.append(panel);return {settings,element:panel};
+  root.CrateMapDisplayControls.addPanelActions(panel);host.append(panel);return {settings,element:panel};
  }
  root.CrateRegionTitleControls={create};
 })(globalThis);
