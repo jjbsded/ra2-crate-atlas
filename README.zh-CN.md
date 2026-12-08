@@ -14,13 +14,13 @@
 
 ## 直接使用
 
-**v0.7.0 Windows 64 位完整版：[ZIP 包](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Windows-x64.zip) · [7z 包（下载更小）](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Windows-x64.7z)**。两种包内容完全相同；7z 需要支持该格式的解压工具。完整解压后双击 **启动工具.cmd** 或 **Start Crate Atlas.cmd**。无需安装 Python、Node.js 或游戏；自带运行环境、官方地图和校验过的原版资源。游戏目录为可选项，发布包不携带具体 Mod 配置或素材。
+**v0.7.1 Windows 64 位完整版：[ZIP 包](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.1/CrateAtlas-v0.7.1-Windows-x64.zip) · [7z 包（下载更小）](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.1/CrateAtlas-v0.7.1-Windows-x64.7z)**。两种包内容完全相同；7z 需要支持该格式的解压工具。完整解压后双击 **启动工具.cmd** 或 **Start Crate Atlas.cmd**。无需安装 Python、Node.js 或游戏；自带运行环境、官方地图和校验过的原版资源。游戏目录为可选项，发布包不携带具体 Mod 配置或素材。
 
-**v0.7.0 Toy：[ZIP 包](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Toy-Web.zip)**。只维护这一个 Toy，在浏览器中分析内置官方地图和自定义地图，保留原生无损图集。ZIP 不超过 50,000,000 字节；完整解压后双击 **Start Toy.cmd**，使用 Windows 自带 PowerShell/.NET，无需 Python、Node.js 或游戏。也可部署到 HTTPS 静态站点。
+**v0.7.1 Toy：[ZIP 包](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.1/CrateAtlas-v0.7.1-Toy-Web.zip)**。只维护这一个 Toy，在浏览器中分析内置官方地图和自定义地图，保留原生无损图集。ZIP 不超过 50,000,000 字节；完整解压后双击 **Start Toy.cmd**，使用 Windows 自带 PowerShell/.NET，无需 Python、Node.js 或游戏。也可部署到 HTTPS 静态站点。
 
-[发布说明与附件](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.7.0) · SHA-256：[完整版 ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Windows-x64.zip.sha256) / [完整版 7z](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Windows-x64.7z.sha256) / [Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Toy-Web.zip.sha256)。升级请解压到新目录，区域划分迁移见 [使用与迁移](PORTABLE.md)。
+[发布说明与附件](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.7.1) · SHA-256：[完整版 ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.1/CrateAtlas-v0.7.1-Windows-x64.zip.sha256) / [完整版 7z](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.1/CrateAtlas-v0.7.1-Windows-x64.7z.sha256) / [Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.1/CrateAtlas-v0.7.1-Toy-Web.zip.sha256)。升级请解压到新目录，区域划分迁移见 [使用与迁移](PORTABLE.md)。
 
-v0.7.0 支持同步切换 2D 和 3D 视野、从游戏目录选择战役地图，以及按锁定数量搜索布阵。详见 [Toy 说明](TOY.md)和[渲染文档](docs/rendering-porting-guide.md)。
+v0.7.1 支持地图分析排队和取消打开地图，初始镜头完整显示游戏内可视区域。详见 [Toy 说明](TOY.md)和[渲染文档](docs/rendering-porting-guide.md)。
 
 “Code → Download ZIP”仅提供源码和小型组件，直接使用请选择上面的便携包。源码运行方式见下文；index.html 的概率演示可直接打开。
 

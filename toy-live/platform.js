@@ -97,11 +97,22 @@
   reselectLocalMap=value;root.dispatchEvent(new Event('crate-live-reselect'));
  }
  function changed(){root.dispatchEvent(new Event('crate-live-busy'));}
- function cancel(){if(!pending)return;const job=pending;pending=null;worker?.postMessage({cancel:job.id});changed();job.reject(new DOMException('已取消 / Cancelled','AbortError'));}
+ let queueTail=Promise.resolve(),queueGeneration=0;
+ function cancel(){queueGeneration++;if(!pending)return;const job=pending;pending=null;worker?.postMessage({cancel:job.id});changed();job.reject(new DOMException('已取消 / Cancelled','AbortError'));}
  function compute(record,minerals,onProgress,plan=null,force=false,options={}){
+  const generation=queueGeneration;
+  const result=queueTail.then(()=>{
+   options.signal?.throwIfAborted();
+   if(generation!==queueGeneration)throw new DOMException('Cancelled','AbortError');
+   options.accepted?.();
+   return runCompute(record,minerals,onProgress,plan,force,options);
+  });
+  queueTail=result.then(()=>{},()=>{});
+  return result;
+ }
+ function runCompute(record,minerals,onProgress,plan,force,options){
   const stateKey=plan?JSON.stringify(plan):String(minerals);
   if(!force&&record.states.has(stateKey))return Promise.resolve(record.states.get(stateKey));
-  if(pending)return Promise.reject(Error('已有计算进行中 / An analysis is already running'));
   rangeJob?.cancelWarm?.();
   if(!worker){
    const owner=new Worker(new URL('live/worker.js?v='+root.CrateWebConfig.liveVersion,document.baseURI));globalThis.CrateCacheDebug?.attach(owner);
@@ -162,10 +173,10 @@
   bytes.set(raw);bytes.set(suffix,raw.length);
   return bytes;
  }
- async function officialLayout(record,minerals,onProgress){
+ async function officialLayout(record,minerals,onProgress,options={}){
   const cached=record.states.get(String(minerals));
-  if(cached&&results.get(canonical(cached))?.report.metadata.officialMap)return cached;
-  const path=await compute(record,minerals,onProgress);
+  if(cached&&results.get(canonical(cached))?.report.metadata.officialMap){options.signal?.throwIfAborted();options.accepted?.();return cached;}
+  const path=await compute(record,minerals,onProgress,null,false,options);
   const report=results.get(canonical(path))?.report;
   if(!report)throw new DOMException('Cancelled','AbortError');
   if(!report.metadata.officialMap){
@@ -177,15 +188,16 @@
  }
  Object.assign(base,{
   live:true,preload:false,
-  official:async(id,version,minerals=true,sourceVersion=null)=>{
+  official:async(id,version,minerals=true,sourceVersion=null,signal,accepted)=>{
    const catalog=await original.catalog(),entry=catalog.maps.find(e=>e.id===id||e.aliases?.includes(id)),variant=entry?.variants[version];
+   signal?.throwIfAborted();
    if(catalog.liveOfficial){
     // A forced engine uses the original map bytes with its own rules and live artwork.
     const input=variant||entry?.variants[sourceVersion];
     if(!input)throw Error('Unknown official map or game version');
     const key=entry.id+':'+version;let record=compatible.get(key);
     if(!record){
-     const response=await fetch(new URL('live/official/'+input.inputSha256+'.map.gz',document.baseURI));
+     const response=await fetch(new URL('live/official/'+input.inputSha256+'.map.gz',document.baseURI),{signal,priority:'high'});
      if(!response.ok)throw Error('Official map HTTP '+response.status);
      let bytes=new Uint8Array(await response.arrayBuffer());
      if(bytes[0]===31&&bytes[1]===139)bytes=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
@@ -193,9 +205,9 @@
      if(digest!==input.inputSha256)throw Error('Official map checksum mismatch');
      record={bytes,version,sourceVersion:variant?version:sourceVersion,filename:input.file,states:new Map(),official:entry};compatible.set(key,record);
     }
-    return officialLayout(record,minerals);
+    return officialLayout(record,minerals,null,{signal,accepted});
    }
-   if(!variant?.liveFrom)return original.official(id,version,minerals);
+   if(!variant?.liveFrom){accepted?.();return original.official(id,version,minerals);}
    const key=entry.id+':'+version;let record=compatible.get(key);
    if(!record){
     const donor=await original.official(entry.id,variant.liveFrom,minerals),source=await simulationSource(donor);
@@ -203,7 +215,7 @@
     const rules={...stock.rules};for(const[section,patch]of Object.entries(recipe.rules))rules[section]={...stock.rules[section],...patch};
     record={source:{...source,version,map:recipe.map,rules,art:stock.art},version,filename:variant.file,states:new Map()};compatible.set(key,record);
    }
-   const path=await compute(record,minerals),report=results.get(canonical(path)).report;
+   const path=await compute(record,minerals,null,null,false,{signal,accepted}),report=results.get(canonical(path)).report;
    report.metadata.officialMap={id:entry.id,label:entry.label,name:entry.name,mode:entry.mode,modeName:entry.modeName,modes:entry.modes,modeNames:entry.modeNames,menuVersions:entry.menuVersions,version,shared:entry.shared};report.metadata.displayName=entry.label;
    return path;
   },
@@ -231,7 +243,7 @@
   },
   probabilityPatch:(url,baseRevision)=>{const patch=results.get(canonical(url))?.probabilityDelta;return patch?.baseRevision===baseRevision?patch:null;},
   probabilityMaximum:url=>results.get(canonical(url))?.maximumNumerator,
-  simulate:async(url,plan,onProgress,force=false,options={})=>{await simulationSource(url);const record=records.get(canonical(url));if(!record)throw new DOMException('Cancelled','AbortError');return compute(record,true,onProgress,plan,force,options);},
+  simulate:async(url,plan,onProgress,force=false,options={})=>{const generation=queueGeneration;await simulationSource(url);const record=records.get(canonical(url));if(!record||generation!==queueGeneration)throw new DOMException('Cancelled','AbortError');return compute(record,true,onProgress,plan,force,options);},
   terrain3dPatch:(context,options)=>context.data.metadata.liveComputed&&!context.data.rendering.original?root.CrateLiveArtwork.patch(context.data,context.cell,options):original.terrain3dPatch(context,options),
   async reanalyzeVersion(url,version,minerals,onProgress){
    const previous=records.get(canonical(url));

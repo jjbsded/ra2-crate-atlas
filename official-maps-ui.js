@@ -96,11 +96,11 @@
   if(result==='keep')return check.canKeep===false?null:check.version;
   return result?check.alternative||null:null;
  }
- async function checkMod(resources,check,query,body,sourceCheck){
+ async function checkMod(resources,check,query,body,sourceCheck,signal){
   // A visible compatibility marker already has the reason and the proposed version.
   if(check.marker||check.version!=='directory'||!resources.mod?.ready)return check;
   const info=await root.CrateLocalAPI.json('/api/maps/compatibility?'+new URLSearchParams(query),{
-   method:'POST',headers:{'Content-Type':'application/octet-stream'},body:body||null});
+   method:'POST',headers:{'Content-Type':'application/octet-stream'},body:body||null,signal});
   return assess(resources,info.theater,'directory',v=>{
    if(v!=='directory'&&sourceCheck){
     const fallback=sourceCheck(v);if(fallback.marker)return fallback;
@@ -116,18 +116,60 @@
    return reasons.join(' ')||true;
   });
  }
- async function openChoice(dialog,status,check,choice,onAnalyze){
-  if(!check.marker||choice.version!==check.version){dialog.close();await onAnalyze(choice);return;}
-  status.textContent=_t('正在加载地图…');
-  dialog.inert=true;
-  try{
-   const error=await onAnalyze(choice);
-   if(error){
-    status.textContent=error;
-    if(dialog.dataset.mobilePane&&status.closest('.official-maps-results'))dialog.querySelector('.official-mobile-pages [data-pane="list"]')?.click();
-    status.scrollIntoView({block:'nearest'});
-   }else if(dialog.open)dialog.close();
-  }finally{dialog.inert=false;}
+ function createOpenCommand(dialog,status,preview,restorePreview,onAnalyze){
+  const shell=dialog.querySelector('.official-maps-shell');
+  const overlay=document.createElement('div'),spinner=document.createElement('span'),cancel=document.createElement('button');
+  overlay.className='picker-open-wait';overlay.hidden=true;
+  spinner.setAttribute('role','status');spinner.setAttribute('aria-label',_t('正在加载地图…'));
+  cancel.type='button';cancel.textContent='×';cancel.title=_t('取消打开地图');cancel.setAttribute('aria-label',cancel.title);
+  overlay.append(spinner,cancel);dialog.append(overlay);
+  let active=null,releaseIdle=null;
+  function release(controller){
+   if(active!==controller)return;
+   active=null;overlay.hidden=true;shell.inert=false;releaseIdle?.();releaseIdle=null;
+  }
+  function stop(){
+   if(!active)return;
+   const controller=active;release(controller);controller.abort();
+  }
+  cancel.onclick=stop;
+  dialog.addEventListener('cancel',event=>{if(active&&!overlay.hidden){event.preventDefault();stop();}});
+  dialog.addEventListener('close',()=>{if(!dialog.open)stop();});
+  return async function run(anchor,event,getCheck,choice){
+   if(active||!dialog.open)return;
+   const controller=new AbortController(),{signal}=controller;active=controller;releaseIdle=root.CrateIdleWork.hold();
+   const show=()=>{shell.inert=true;overlay.hidden=false;cancel.focus({preventScroll:true});};
+   const restore=()=>{if(dialog.open&&!active){restorePreview();anchor.focus({preventScroll:true});}};
+   signal.addEventListener('abort',restore,{once:true});
+   preview.set(null);status.textContent='';show();
+   try{
+    const check=await getCheck(signal);
+    signal.throwIfAborted();
+    let version=check.version;
+    if(check.marker){
+     overlay.hidden=true;
+     version=await confirmVersion(check,anchor,event);
+     signal.throwIfAborted();
+     if(!version)return;
+     show();
+    }
+    const keepPicker=check.marker&&version===check.version;
+    const accepted=()=>{
+     if(active!==controller)return;
+     overlay.hidden=true;
+     if(!keepPicker){release(controller);dialog.close();}
+    };
+    const error=await onAnalyze(choice(version),{signal,accepted});
+    signal.throwIfAborted();
+    if(active!==controller)return;
+    if(error&&typeof error==='string')status.textContent=error;
+    else {release(controller);dialog.close();}
+   }catch(error){if(active===controller&&!signal.aborted&&dialog.open)status.textContent=error.message;}
+   finally{
+    signal.removeEventListener('abort',restore);
+    if(active===controller){release(controller);restore();}
+   }
+  };
  }
  function dismissOnBackdrop(dialog){
   if('closedBy' in dialog){dialog.closedBy='any';return;}
@@ -193,7 +235,7 @@
     const failed=()=>{if(!controller.signal.aborted){status.textContent=_t('缩略图不可用');frame.hidden=true;option.hidden=true;}};
     try{
      let info=choice.data;
-     if(!info){if(!choice.url)throw Error();const response=await fetch(choice.url,{signal:controller.signal});if(!response.ok)throw Error();info=await response.json();}
+     if(!info){if(!choice.url)throw Error();const response=await fetch(choice.url,{signal:controller.signal,priority:'low'});if(!response.ok)throw Error();info=await response.json();}
      if(controller.signal.aborted)return;
      values(info,true);
      for(const [number,x,y] of info.starts||[]){
@@ -289,6 +331,7 @@
   dismissOnBackdrop(dialog);
   const preview=createPreview($('officialMapPreviewHost'),'officialMap');
   const mobile=touchLayout(dialog);
+  const openMap=createOpenCommand(dialog,$('officialMapError'),preview,updateSelection,onAnalyze);
   let data=null,pending=null,selected=null,visible=[],buttons=[],tabStop=null,revision=0,sourceVersion=null;
   let resources=null,manualRules=null;
   function autoRules(entry){
@@ -408,16 +451,12 @@
   $('officialMapAnalysisVersion').onchange=()=>{manualRules=$('officialMapAnalysisVersion').value; if(manualRules==='auto'){manualRules=null;sourceVersion=null;}render();};
   async function analyze(event,anchor=$('officialMapAnalyze')){
    if(!dialog.open||!selected||$('officialMapAnalyze').disabled)return;
-   const entry=selected,ticket=++revision,source=sourceVersion,requested=manualRules||autoRules(entry);
-   const current=()=>ticket===revision&&dialog.open&&selected===entry&&requested===(manualRules||autoRules(entry))&&source===sourceVersion;
-   let check;
-   try{check=await checkMod(resources,compatibility(entry),{id:entry.id,sourceVersion:source},null,v=>compatibility(entry,v));}
-   catch(error){if(current())$('officialMapError').textContent=error.message;return;}
-   if(!current())return;
-   const version=await confirmVersion(check,anchor,event);
-   if(!version||!current())return;
-   const choice={id:entry.id,version};if(version==='directory'||!entry.variants[version]||requested==='directory')choice.sourceVersion=source;
-   await openChoice(dialog,$('officialMapError'),check,choice,onAnalyze);
+   const entry=selected,source=sourceVersion,requested=manualRules||autoRules(entry);
+   await openMap(anchor,event,signal=>checkMod(resources,compatibility(entry,requested),{id:entry.id,sourceVersion:source},null,v=>compatibility(entry,v),signal),version=>{
+    const choice={id:entry.id,version};if(version==='directory'||!entry.variants[version]||requested==='directory')choice.sourceVersion=source;
+    return choice;
+   });
+   if(dialog.open&&$('officialMapError').textContent)mobile?.show('list');
   }
   $('officialMapAnalyze').onclick=analyze;
   bindMapListKeys($('officialMapSearch'),list,index=>{
@@ -429,5 +468,5 @@
   });
   updateSelection();
  }
- const api={create,createPreview,bindMapListKeys,pickerResources,assess,checkMod,setRuleOptions,openChoice,setMapTitle,confirmVersion,climates,dismissOnBackdrop,searchMaps,preferredVersion,sortMaps,menuVersions};if(typeof module!=='undefined')module.exports=api;else root.CrateOfficialMaps=api;
+ const api={create,createPreview,bindMapListKeys,pickerResources,assess,checkMod,setRuleOptions,createOpenCommand,setMapTitle,confirmVersion,climates,dismissOnBackdrop,searchMaps,preferredVersion,sortMaps,menuVersions};if(typeof module!=='undefined')module.exports=api;else root.CrateOfficialMaps=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

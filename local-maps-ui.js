@@ -64,7 +64,7 @@
   const kindNames={campaign:t('任务地图'),multiplayer:t('多人地图'),other:t('其他地图')};
   let data=null,selected=null,page=0,visible=[],buttons=[],tabStop=null,revision=0,loading=false;
   const pageSize=100;
-  const {pickerResources,assess,setMapTitle,confirmVersion,checkMod,setRuleOptions}=root.CrateOfficialMaps;
+  const {pickerResources,assess,setMapTitle,createOpenCommand,checkMod,setRuleOptions}=root.CrateOfficialMaps;
   let resources;
   const rules=$('localMapsAnalysisVersion');
   const requested=()=>rules.value==='auto'?'directory':rules.value;
@@ -76,6 +76,7 @@
    preview.set({key:query.toString(),name:root.CrateI18n.localMapLabel(entry),compatibility:compatibility(entry),kind:entry.kind,
     url:'/api/maps/local/preview?'+query});
   }
+  const openMap=createOpenCommand(dialog,$('localMapsError'),preview,()=>updatePreview(selected),onAnalyze);
   const searchIndex=new WeakMap();
   function searchText(entry){
    if(!searchIndex.has(entry)){
@@ -145,15 +146,9 @@
   }
   async function analyze(event,anchor=$('localMapsAnalyze')){
    if(loading||!dialog.open||!selected||$('localMapsAnalyze').disabled)return;
-   const entry=selected,ticket=++revision,initial=requested();
-   const current=()=>ticket===revision&&dialog.open&&selected===entry&&initial===requested();
-   let check;
-   try{check=await checkMod(resources,compatibility(entry),{id:entry.id,catalog:data.catalog});}
-   catch(error){if(current())$('localMapsError').textContent=error.message;return;}
-   if(!current())return;
-   const version=await confirmVersion(check,anchor,event);
-   if(!version||!current())return;
-   await root.CrateOfficialMaps.openChoice(dialog,$('localMapsError'),check,{local:true,id:entry.id,catalog:data.catalog,version},onAnalyze);
+   const entry=selected,catalog=data.catalog;
+   return openMap(anchor,event,signal=>checkMod(resources,compatibility(entry),{id:entry.id,catalog},null,null,signal),
+    version=>({local:true,id:entry.id,catalog,version}));
   }
   button.onclick=()=>open();$('localMapsRefresh').onclick=()=>open(true);$('localMapsClose').onclick=()=>dialog.close();$('localMapsDirectory').onclick=()=>{dialog.close();$('resourcesOpen').click();};dialog.addEventListener('close',()=>{if(!dialog.open){++revision;loading=false;updatePreview(null);$('localMapsRefresh').disabled=false;}});
   rules.onchange=()=>{render();if(selected)choose(visible.indexOf(selected)-page*pageSize);};

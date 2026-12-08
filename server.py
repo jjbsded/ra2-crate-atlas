@@ -414,7 +414,7 @@ class Handler(SimpleHTTPRequestHandler):
                        '/api/maps/simulation-live/paint': 'paint',
                        '/api/maps/simulation-live/sources': 'sources',
                        '/api/maps/simulation-live/close': 'close'}
-        if route.path in ('/api/maps/range', '/api/maps/range/cancel', '/api/maps/minerals', '/api/maps/recompute', '/api/maps/lighting', '/api/maps/simulation', '/api/maps/simulation-patch', '/api/maps/simulation-art') or route.path in live_routes:
+        if route.path in ('/api/maps/job/cancel', '/api/maps/range', '/api/maps/range/cancel', '/api/maps/minerals', '/api/maps/recompute', '/api/maps/lighting', '/api/maps/simulation', '/api/maps/simulation-patch', '/api/maps/simulation-art') or route.path in live_routes:
             expected = f'http://{self.headers.get("Host", "")}'
             if self.headers.get('Origin', expected) != expected:
                 return self.json({'error': '不接受其他网页的分析请求'}, 403)
@@ -435,7 +435,7 @@ class Handler(SimpleHTTPRequestHandler):
                                 release_session(payload) if live_action == 'close' else request(payload, live_action))
                 else:
                     from simulation_visual import patch
-                    action = {'/api/maps/range': MAPS.view_range, '/api/maps/range/cancel': MAPS.cancel_idle_range, '/api/maps/recompute': MAPS.recompute, '/api/maps/minerals': MAPS.minerals, '/api/maps/lighting': MAPS.relight,
+                    action = {'/api/maps/job/cancel': MAPS.cancel, '/api/maps/range': MAPS.view_range, '/api/maps/range/cancel': MAPS.cancel_idle_range, '/api/maps/recompute': MAPS.recompute, '/api/maps/minerals': MAPS.minerals, '/api/maps/lighting': MAPS.relight,
                               '/api/maps/simulation': MAPS.simulate, '/api/maps/simulation-patch': patch}[route.path]
                     response = action(payload)
                 return self.json(response, 202 if 'id' in response else 200)
@@ -551,7 +551,7 @@ class Handler(SimpleHTTPRequestHandler):
                     from local_map_preview import mod_compatibility
                     return self.json(mod_compatibility(data, resource_root))
                 response = MAPS.submit(data, version, filename, mix_paths, official, minerals == '1', resource_root=resource_root,
-                                       use_map_lighting=lighting == '1')
+                                       use_map_lighting=lighting == '1', cancellable=True)
                 return self.json(response, 202)
             except BusyError as error:
                 return self.json({'error': str(error)}, 409)

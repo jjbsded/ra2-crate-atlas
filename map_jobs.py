@@ -1,7 +1,7 @@
 """Map-analysis service, independent of HTTP and 3D presentation.
 
-At most one analysis runs, with at most one foreground request waiting behind
-a preload. Job snapshots are synchronized and completed history is bounded.
+Foreground analyses and renders each run in submission order on one worker.
+Speculative work yields to interactive requests. Only completed history is evicted.
 """
 from cache_diagnostics import EntryLRU, watch, evict
 from collections import OrderedDict
@@ -32,10 +32,10 @@ class MapJobs:
         watch('service.jobs', self, lambda jobs: dict(entries=len(jobs._jobs), entryLimit=jobs.history_limit))
         self._lock = threading.RLock()
         self._completion = threading.Condition(self._lock)
-        self._analysis_lock = threading.Lock()
+        self._analysis_pending = OrderedDict()
+        self._analysis_thread = None
         self._probabilities = EntryLRU('service.probabilities', 4)
-        self._render_pending = None
-        self._render_event = threading.Event()
+        self._render_pending = OrderedDict()
         self._render_thread = None
         self._latest_simulation = {}
 
@@ -65,22 +65,39 @@ class MapJobs:
                     if latest == job:
                         del self._latest_simulation[identity]
 
+    def _supersede(self, job):
+        entry = self._jobs[job]
+        entry['cancelRequested'] = True
+        if self._analysis_pending.pop(job, None) is not None or self._render_pending.pop(job, None) is not None:
+            self._update(job, queued=False, done=True, superseded=True, message='任务已取消')
+
+    def cancel(self, payload):
+        job = payload.get('id')
+        if not isinstance(job, str):
+            raise ValueError('无效的任务编号')
+        with self._lock:
+            entry = self._jobs.get(job)
+            if entry and entry.get('cancellable') and not entry.get('done') and not entry.get('error'):
+                self._supersede(job)
+        return {}
+
     def submit(self, data, version, filename, mix_paths, official=None,
-               minerals_enabled=True, previous_result=None, resource_root=None, *, background=False, force_recompute=False, simulation=None, analysis_context=None, probability_base=None, base_revision=None, publish_preview=True, use_map_lighting=True, lighting_source=None, range_source=None):
+               minerals_enabled=True, previous_result=None, resource_root=None, *, background=False, force_recompute=False, simulation=None, analysis_context=None, probability_base=None, base_revision=None, publish_preview=True, use_map_lighting=True, lighting_source=None, range_source=None, cancellable=False, viewer=None):
         with self._lock:
             active = [(key, value) for key, value in self._jobs.items()
-                      if not value.get('done') and not value.get('error') and not value.get('probabilityReady')]
+                      if not value.get('done') and not value.get('error')]
             for key, value in active:
-                if previous_result and value.get('mineralSource') == previous_result and value.get('mineralEnabled') == minerals_enabled:
+                if (previous_result and not value.get('cancelRequested') and value.get('mineralSource') == previous_result
+                        and value.get('mineralEnabled') == minerals_enabled):
+                    if not background:
+                        value['background'] = False
                     return {'id': key}
-            if background and range_source is not None and not self._idle():
+            if background and active:
                 raise BusyError('地图计算忙')
-            if any(background or not value.get('background') for _, value in active):
-                raise BusyError('已有地图正在计算，请稍候')
-            if not background:
-                for _, other in active:
-                    if other.get('idleRange'):
-                        other['cancelRange'] = True
+            simulation_key = (viewer, version, simulation['map']['sha256']) if simulation is not None and viewer else None
+            for key, other in active:
+                if other.get('background') or (simulation_key and self._latest_simulation.get(simulation_key) == key):
+                    self._supersede(key)
             # Never evict a queued/running job. Limit only the polling history;
             # on-disk results have their own reader and job lifetimes.
             for key in list(self._jobs):
@@ -91,12 +108,12 @@ class MapJobs:
                     del self._jobs[key]
                     evict('service.jobs')
             job = uuid.uuid4().hex[:12]
-            self._jobs[job] = dict(done=False, progress=0, background=background,
+            self._jobs[job] = dict(done=False, queued=True, progress=0, background=background, cancellable=cancellable,
                                   mineralSource=previous_result, mineralEnabled=minerals_enabled,
                                   simulation=simulation is not None, idleRange=background and range_source is not None,
-                                  message='等待后台预加载完成' if active else '准备读取地图')
-            if simulation is not None:
-                self._latest_simulation[(version, simulation['map']['sha256'])] = job
+                                  message='等待地图分析' if active else '准备读取地图')
+            if simulation_key is not None:
+                self._latest_simulation[simulation_key] = job
             args = (job, data, version, filename, mix_paths, official,
                     minerals_enabled, previous_result, resource_root, force_recompute, simulation, analysis_context, probability_base, base_revision, publish_preview, use_map_lighting, lighting_source, range_source)
             try:
@@ -107,13 +124,36 @@ class MapJobs:
                         if parent:
                             parents.append(parent.parent.name)
                     self.output_cache.start_job(job, parents, speculative=self._jobs[job]['idleRange'])
-                threading.Thread(target=self._run, args=args, daemon=True).start()
+                self._analysis_pending[job] = args
+                if self._analysis_thread is None:
+                    self._analysis_thread = threading.Thread(target=self._analysis_loop, daemon=True)
+                    self._analysis_thread.start()
             except Exception:
                 if self.output_cache:
                     self.output_cache.end_job(job, False)
+                self._analysis_pending.pop(job, None)
+                if self._analysis_thread and not self._analysis_thread.is_alive():
+                    self._analysis_thread = None
+                if self._latest_simulation.get(simulation_key) == job:
+                    del self._latest_simulation[simulation_key]
                 del self._jobs[job]
                 raise
             return {'id': job}
+
+    def _analysis_loop(self):
+        while True:
+            with self._lock:
+                if not self._analysis_pending:
+                    self._analysis_thread = None
+                    return
+                job, args = self._analysis_pending.popitem(last=False)
+                self._update(job, queued=False, message='准备读取地图')
+            try:
+                self._run(*args)
+            except Exception as error:
+                self._update(job, error=str(error) or type(error).__name__, message='计算未完成')
+            finally:
+                del args
 
     def _run(self, job, data, version, filename, mix_paths, official, enabled, previous, root, force_recompute,
              simulation=None, analysis_context=None, probability_base=None, base_revision=None, publish_preview=True, use_map_lighting=True, lighting_source=None, range_source=None):
@@ -128,15 +168,11 @@ class MapJobs:
             from realmap import analyze, PendingAnalysis
             folder = ROOT/'output'/('map-'+job)
             def progress(message, percent):
-                if range_source is not None and self.status(job).get('cancelRange'):
-                    raise SupersededRender()
-                # A newer edit supersedes only obsolete artwork. Its exact
-                # probability snapshot has already been committed separately.
-                if simulation is not None and self.status(job).get('rendering'):
-                    with self._lock:
-                        if self._latest_simulation.get((version, simulation['map']['sha256'])) != job:
-                            raise SupersededRender()
-                self._update(job, message=message, progress=percent)
+                with self._lock:
+                    if self._jobs[job].get('cancelRequested'):
+                        raise SupersededRender()
+                    self._update(job, message=message, progress=percent)
+            progress('准备读取地图', 0)
             options = dict(minerals_enabled=enabled, resource_root=root)
             if not use_map_lighting: options['use_map_lighting'] = False
             if simulation is not None: options['simulation'] = simulation
@@ -148,47 +184,46 @@ class MapJobs:
                 folder.mkdir(parents=True,exist_ok=True);source=folder/'source.map';source.write_bytes(data)
                 cache_context=ModResources(root,source);options['analysis_context']=cache_context
             identity = key(data, version, enabled, mix_paths, context=cache_context, use_map_lighting=use_map_lighting) if self._analyzer is None and simulation is None and lighting_source is None and range_source is None else None
-            with self._analysis_lock:
-                def use_existing(url, cells):
-                    self._update(job, done=True, progress=100, message='计算完成', url=url, cells=cells)
-                result = reuse(identity, folder, filename, progress, context=cache_context, official=official,
-                               on_match=use_existing if self.output_cache and not previous else None) if not force_recompute else None
-                if isinstance(result, str):
-                    return
-                if force_recompute: options['use_precomputed'] = False
-                if range_source is not None:
-                    from map_range import project
-                    result = project(range_source, data, folder, progress)
-                    if self.status(job).get('idleRange'):
-                        result = {'metadata': result['metadata']}
-                if result is None and lighting_source is not None:
-                    from realmap_refresh import lighting_variant
-                    result = PendingAnalysis(lambda: lighting_variant(lighting_source, data, folder, use_map_lighting, progress,
-                                                                       context=cache_context, mix_paths=mix_paths))
-                if result is None:
-                    from incremental_probability import session
-                    def terrain_preview(cells, res, theater, tmps, metadata):
-                        from map_preview import terrain
-                        progress('正在准备地形预览', 36)
-                        name=terrain(cells,res,theater,tmps,metadata,folder)
-                        if name:self._update(job, previewUrl=f'/output/map-{job}/{name}')
-                    def publish(value):
-                        if not publish_preview:
-                            self._update(job, probabilityReady=True)
-                            return
-                        from probability_delta import snapshot, patch
-                        value = snapshot(value, job)
-                        packet = patch(value, probability_base, base_revision)
-                        with self._lock:
-                            self._probabilities[job] = value, packet
-                            while len(self._probabilities) > 4: self._probabilities.popitem(last=False)
-                        self._update(job, probabilityUrl=f'/api/maps/preview/{job}/probability.json',
-                                     probabilityReady=True, changedCells=len(packet['cells']),
-                                     probabilityPatch=bool(packet.get('probabilityPatch')))
-                    with session(force=force_recompute, publish=publish if simulation is not None else None,
-                                 defer_render=self._analyzer is None,
-                                 preview=terrain_preview if simulation is None and not self.status(job).get('background') else None):
-                        result = (self._analyzer or analyze)(data, folder, version, filename, progress, mix_paths, **options)
+            def use_existing(url, cells):
+                self._update(job, done=True, progress=100, message='计算完成', url=url, cells=cells)
+            result = reuse(identity, folder, filename, progress, context=cache_context, official=official,
+                           on_match=use_existing if self.output_cache and not previous else None) if not force_recompute else None
+            if isinstance(result, str):
+                return
+            if force_recompute: options['use_precomputed'] = False
+            if range_source is not None:
+                from map_range import project
+                result = project(range_source, data, folder, progress)
+                if self.status(job).get('idleRange'):
+                    result = {'metadata': result['metadata']}
+            if result is None and lighting_source is not None:
+                from realmap_refresh import lighting_variant
+                result = PendingAnalysis(lambda: lighting_variant(lighting_source, data, folder, use_map_lighting, progress,
+                                                                   context=cache_context, mix_paths=mix_paths))
+            if result is None:
+                from incremental_probability import session
+                def terrain_preview(cells, res, theater, tmps, metadata):
+                    from map_preview import terrain
+                    progress('正在准备地形预览', 36)
+                    name=terrain(cells,res,theater,tmps,metadata,folder)
+                    if name:self._update(job, previewUrl=f'/output/map-{job}/{name}')
+                def publish(value):
+                    if not publish_preview:
+                        self._update(job, probabilityReady=True)
+                        return
+                    from probability_delta import snapshot, patch
+                    value = snapshot(value, job)
+                    packet = patch(value, probability_base, base_revision)
+                    with self._lock:
+                        self._probabilities[job] = value, packet
+                        while len(self._probabilities) > 4: self._probabilities.popitem(last=False)
+                    self._update(job, probabilityUrl=f'/api/maps/preview/{job}/probability.json',
+                                 probabilityReady=True, changedCells=len(packet['cells']),
+                                 probabilityPatch=bool(packet.get('probabilityPatch')))
+                with session(force=force_recompute, publish=publish if simulation is not None else None,
+                             defer_render=self._analyzer is None,
+                             preview=terrain_preview if simulation is None and not self.status(job).get('background') else None):
+                    result = (self._analyzer or analyze)(data, folder, version, filename, progress, mix_paths, **options)
             def finish():
                 self._update(job, rendering=True)
                 progress('正在更新地图画面', 86)
@@ -197,46 +232,45 @@ class MapJobs:
                 self._finish(job, value, folder, official, previous, enabled, identity,cache_context)
             if isinstance(result, PendingAnalysis):
                 self._enqueue_render(job, finish)
+                if simulation is None:
+                    # Keep at most one full map's decoded scene waiting for the renderer.
+                    with self._completion:
+                        self._completion.wait_for(lambda: job not in self._jobs or self._jobs[job].get('done') or self._jobs[job].get('error'))
             else:
                 finish()
         except SupersededRender:
-            self._update(job, done=True, superseded=True, message='已由更新的模拟布局替代')
+            self._update(job, done=True, superseded=True, message='任务已取消')
         except Exception as error:
             self._update(job, error=str(error) or type(error).__name__, message='计算未完成')
 
     def _enqueue_render(self, job, finish):
         with self._lock:
-            if self._render_pending is not None:
-                old, _ = self._render_pending
-                self._update(old, done=True, superseded=True, message='已由更新的模拟布局替代')
-            self._render_pending = job, finish
-            if self._render_thread is None or not self._render_thread.is_alive():
+            if self._jobs[job].get('cancelRequested'):
+                raise SupersededRender()
+            self._render_pending[job] = finish
+            if self._render_thread is None:
                 self._render_thread = threading.Thread(target=self._render_loop, daemon=True)
                 self._render_thread.start()
-            self._render_event.set()
 
     def _render_loop(self):
-        # One renderer and one latest pending frame bound CPU/memory use while
-        # probability calculations continue on the separate analysis queue.
         while True:
-            self._render_event.wait()
             with self._lock:
-                item = self._render_pending; self._render_pending = None
-                self._render_event.clear()
-            if item is None: continue
-            job, finish = item
+                if not self._render_pending:
+                    self._render_thread = None
+                    return
+                job, finish = self._render_pending.popitem(last=False)
             try:
                 from realmap_mod import lookup_scope
                 with lookup_scope():
                     finish()
             except SupersededRender:
-                self._update(job, done=True, superseded=True, message='已由更新的模拟布局替代')
+                self._update(job, done=True, superseded=True, message='任务已取消')
             except Exception as error:
                 self._update(job, error=str(error) or type(error).__name__, message='地图画面生成失败')
             finally:
                 # Release the large completed render closure before waiting for
                 # another edit; otherwise its teardown lands on the next job.
-                item = finish = None
+                finish = None
 
     def _finish(self, job, result, folder, official, previous, enabled, identity, cache_context=None):
         from official_render_cache import remember
@@ -280,6 +314,9 @@ class MapJobs:
         if version not in ('ra2', 'yr', 'directory', 'shikong') or meta.get('previewOnly'):
             raise ValueError('当前结果没有可编辑的地图布局，请重新分析地图')
         data = source_bytes(report, path)
+        viewer = payload.get('viewer')
+        if viewer is not None and (not isinstance(viewer, str) or len(viewer) > 64):
+            raise ValueError('Invalid simulation viewer')
         plan = validate(payload.get('plan'), data, version)
         force = payload.get('force', False)
         publish_preview = payload.get('publishPreview', True)
@@ -302,13 +339,13 @@ class MapJobs:
         return self.submit(data, version, meta['filename'], paths,
                            meta.get('localMap') or meta.get('officialMap'), True, resource_root=root, force_recompute=force, simulation=plan,
                            analysis_context=res, probability_base=base, base_revision=base_revision, publish_preview=publish_preview,
-                           use_map_lighting=meta.get('useMapLighting', True))
+                           use_map_lighting=meta.get('useMapLighting', True), cancellable=True, viewer=viewer)
 
     def cancel_idle_range(self, payload):
         with self._lock:
             entry = self._jobs.get(payload.get('id'))
             if entry and entry.get('idleRange') and not entry.get('done'):
-                entry['cancelRange'] = True
+                self._supersede(payload['id'])
         return {}
 
     def view_range(self, payload):

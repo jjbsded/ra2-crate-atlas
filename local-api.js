@@ -28,21 +28,42 @@
    signal?.addEventListener('abort',abort,{once:true});
   });
  }
- async function waitForMapJob(job,{request=json,wait=pause,onProgress,signal,pollInterval=700}={}){
-  signal?.throwIfAborted();
-  if(job.url)return job.url;
-  if(!job.id)throw Error(_t('分析任务缺少编号，请重新分析地图'));
-  for(;;){
+ function cancelMapJob(job){
+  if(job.id)void json('/api/maps/job/cancel',{method:'POST',keepalive:true,
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({id:job.id})}).catch(()=>{});
+ }
+ function submitMapJob(url,options,signal){
+  signal.throwIfAborted();
+  // The server may already own a job before its POST response reaches us.
+  // Keep the receipt so a late ticket can still be cancelled.
+  return new Promise((resolve,reject)=>{
+   const abort=()=>reject(signal.reason);
+   signal.addEventListener('abort',abort,{once:true});
+   json(url,options).then(job=>{
+    if(signal.aborted)cancelMapJob(job);else resolve(job);
+   },reject).finally(()=>signal.removeEventListener('abort',abort));
+  });
+ }
+ async function waitForMapJob(job,{request=json,wait=pause,onProgress,signal,cancelOnAbort=false,pollInterval=700}={}){
+  const cancel=()=>{if(cancelOnAbort)cancelMapJob(job);};
+  if(signal?.aborted){cancel();signal.throwIfAborted();}
+  signal?.addEventListener('abort',cancel,{once:true});
+  try{
    signal?.throwIfAborted();
-   const status=await request('/api/maps/job/'+job.id,{signal});
-   signal?.throwIfAborted();
-   if(status.error)throw Error(status.error);
-   await onProgress?.(status);
-   signal?.throwIfAborted();
-   if(status.superseded)throw new DOMException('Superseded','AbortError');
-   if(status.done){if(!status.url)throw Error(_t('分析已结束，但结果记录缺失，请重新分析地图'));return status.url;}
-   await wait(status.probabilityReady?Math.max(200,pollInterval):pollInterval,signal);
-  }
+   if(job.url)return job.url;
+   if(!job.id)throw Error(_t('分析任务缺少编号，请重新分析地图'));
+   for(;;){
+    signal?.throwIfAborted();
+    const status=await request('/api/maps/job/'+job.id,{signal});
+    signal?.throwIfAborted();
+    if(status.superseded)throw new DOMException('Superseded','AbortError');
+    if(status.error)throw Error(status.error);
+    await onProgress?.(status);
+    signal?.throwIfAborted();
+    if(status.done){if(!status.url)throw Error(_t('分析已结束，但结果记录缺失，请重新分析地图'));return status.url;}
+    await wait(status.probabilityReady?Math.max(200,pollInterval):pollInterval,signal);
+   }
+  }finally{signal?.removeEventListener('abort',cancel);}
  }
  function retainViewer(getUrls){
   const client=root.crypto.randomUUID();
@@ -68,5 +89,5 @@
   hold.refresh=()=>update();
   return hold;
  }
- const api={json,waitForMapJob,retainViewer};root.CrateLocalAPI=api;if(typeof module!=='undefined')module.exports=api;
+ const api={json,submitMapJob,waitForMapJob,retainViewer};root.CrateLocalAPI=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

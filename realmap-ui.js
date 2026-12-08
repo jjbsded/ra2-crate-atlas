@@ -511,6 +511,8 @@
   $('regionToggle').disabled=disabled;
   $('regionToggle').title=state.busy?_t('正在加载地图，请稍候。'):!state.data?_t('请先加载地图。'):state.data.metadata.previewOnly?_t('外观预览没有概率，无法统计'):_t('划分地区并比较概率');
  }
+ const mapAvailability=new EventTarget();
+ let latestAnalysis=null,activeAnalysis=null;
  function setBusy(value){
   if(value&&measurements.engaged)measurements.cancel();
   if(value&&state.borrowedTool)setEditMode(null);
@@ -518,17 +520,19 @@
   _i18n?.setBusy('analysis',value);
   document.body.classList.toggle('analysis-busy',value);
   if(value)rangeFamily?.prefetch.pause();else rangeFamily?.prefetch.schedule();
-  state.busy=value;window.CrateIdleWork.setBusy('analysis',value);if(value){rightScroll?.cancel();camera.stop();}state.activityText='';$('loadHeck').disabled=$('mapFile').disabled=value;$('progress').hidden=!value;
+  state.busy=value;window.CrateIdleWork.setBusy('analysis',value);if(value){rightScroll?.cancel();camera.stop();}state.activityText='';$('mapFile').disabled=value;$('progress').hidden=!value;
   syncModeAvailability();
   globalThis.CrateResourceUI?.setAnalyzing(value);
   $('retryMod').disabled=value;
-  $('resourcesOpen').disabled=$('version').disabled=value;if($('loadLocalMap'))$('loadLocalMap').disabled=value;
+  $('resourcesOpen').disabled=$('version').disabled=value;
   $('reanalyzeResources').disabled=value||!state.data;
   $('retryApprox').disabled=value;
   if(value)$('progress').value=0;
   simulation?.sync();
+  if(!value)mapAvailability.dispatchEvent(new Event('ready'));
  }
- const jobResult=job=>{const ticket=loadingPreviewRevision;return CrateLocalAPI.waitForMapJob(job,{pollInterval:250,onProgress:status=>{
+ const jobResult=(job,signal,accepted)=>{const ticket=loadingPreviewRevision;if(job.url&&!signal?.aborted)accepted?.();return CrateLocalAPI.waitForMapJob(job,{signal,cancelOnAbort:!!signal,pollInterval:250,onProgress:status=>{
+  if(!status.queued)accepted?.();
   if(ticket!==loadingPreviewRevision)return;
   message(status.done?_t('正在准备完整结果…'):(_i18n?.message(status.message)||_t('正在分析地图…')));$('progress').value=status.progress;
   showLoadingPreview(status,ticket);
@@ -558,8 +562,25 @@
  function numerator(c){return display.get(c).numerator;}
  function thresholdPass(c){return display.meetsThreshold(c,minimumMultiplier());}
  const multiplier=c=>display.get(c).multiplier;
- function frameBounds(){const bounds=state.data?.metadata.viewRanges&&state.data.rendering.cameraRect;if(bounds){const [x,y,w,h]=bounds;return {x,y,w,h};}const r=minimap.terrainRendering(state);return {x:r.offsetX||0,y:r.offsetY||0,w:r.width,h:r.height};}
- function frame(){camera.stop();const b=frameBounds();state.scale=Math.min(area.w/b.w,area.h/b.h);state.x=area.x+area.w/2-(b.x+b.w/2)*state.scale;state.y=area.y+area.h/2-(b.y+b.h/2)*state.scale;camera.clamp();schedule();}
+ function visibleFrameBounds(){
+  const rect=state.data?.rendering.cameraRect;
+  if(!rect||rect.length!==4||!rect.every(Number.isFinite))return null;
+  const [x,y,w,h]=rect;
+  return w>0&&h>0?{x,y,w,h}:null;
+ }
+ function frameBounds(){
+  const stage=state.data?.metadata.viewRanges&&visibleFrameBounds();
+  if(stage)return stage;
+  const r=minimap.terrainRendering(state);
+  return {x:r.offsetX||0,y:r.offsetY||0,w:r.width,h:r.height};
+ }
+ function fitScale(b){return Math.min(area.w/b.w,area.h/b.h);}
+ function frame(b=frameBounds()){
+  state.scale=fitScale(b);
+  state.x=area.x+area.w/2-(b.x+b.w/2)*state.scale;
+  state.y=area.y+area.h/2-(b.y+b.h/2)*state.scale;
+  camera.clamp(b);schedule();
+ }
  function zoom(factor,px=area.x+area.w/2,py=area.y+area.h/2){
   camera.stop();const next=camera.zoom(state.scale*factor);navigationMotion(400);
   state.x=px-(px-state.x)*next/state.scale;state.y=py-(py-state.y)*next/state.scale;state.scale=next;
@@ -1227,17 +1248,23 @@
   if(!canvasChanged){if(terrain3d.active)alignTerrainStage();positionMapSwitch();schedule();return;}
   rightScroll?.cancel();
   const center=state.data?{x:(area.x+area.w/2-state.x)/state.scale,y:(area.y+area.h/2-state.y)/state.scale}:null;
-  const fittedBounds=layoutChanged&&state.data?frameBounds():null,oldFit=fittedBounds?Math.min(area.w/fittedBounds.w,area.h/fittedBounds.h):0;
-  const fitted=oldFit>0&&Math.abs(state.scale/oldFit-1)<.01;
+  let fitted;
+  if(layoutChanged&&center){
+   const visible=visibleFrameBounds();
+   const atOpeningView=visible&&Math.abs(state.scale/fitScale(visible)-1)<.01
+    &&Math.hypot(center.x-visible.x-visible.w/2,center.y-visible.y-visible.h/2)*state.scale<1;
+   const bounds=atOpeningView?visible:frameBounds();
+   if(Math.abs(state.scale/fitScale(bounds)-1)<.01)fitted=bounds;
+  }
   W=nextW;H=nextH;compact=nextCompact;pixelRatio=ratio;
   canvas.width=Math.round(W*ratio);canvas.height=Math.round(H*ratio);
   Object.assign(area,{x:0,y:compact?8:3,w:W,h:compact?H-16:878});controlsKey='';
   if(center){
    // A fitted overview follows the new viewport. Deliberately zoomed views keep
    // their scale and center when rotating or opening/closing full-screen view.
-   if(fitted)state.scale=Math.min(area.w/fittedBounds.w,area.h/fittedBounds.h);
+   if(fitted)state.scale=fitScale(fitted);
    state.x=area.x+area.w/2-center.x*state.scale;state.y=area.y+area.h/2-center.y*state.scale;
-   camera.clamp();
+   camera.clamp(fitted);
   }
   if(terrain3d.active)alignTerrainStage();positionMapSwitch();schedule();
  }
@@ -1521,7 +1548,7 @@
    Object.assign(state,{x:previous.x,y:previous.y,scale:previous.scale});miniState.position=previous.position;miniState.minimized=previous.minimized;
    camera.clamp();const c=previous.selected&&coordinateAt(...previous.selected);if(c)select(c);else deselect();schedule();
    if(previous.threeD)openTerrain(previous.angles);
-  }else{resizeViewport();frame();const c=state.lookup.get('99,105')||state.cells.find(c=>c.marked)||state.cells[Math.floor(state.cells.length/2)];select(c);}
+  }else{resizeViewport();frame(visibleFrameBounds()||frameBounds());const c=state.lookup.get('99,105')||state.cells.find(c=>c.marked)||state.cells[Math.floor(state.cells.length/2)];select(c);}
   history.replaceState(null,'','maps.html?result='+encodeURIComponent(url));
   if(data.metadata.previewOnly||data.metadata.approximate||!state.busy||fromJob)message(CrateMapDetails.completion(data));
   window.CrateMapViewer={state,draw,focus,frame,loadResult,numerator,thresholdPass,display,probabilityPolicy,thresholdControl,legendControl,mapOptions,simulation,unitBuffs:buffs,buffExpectation:buffField,interaction,navigation:camera,navigationTuning,displayTuning,paletteTuning,selectionTuning,seaLand,get transferStatus(){return mapViewCache.transferStatus;},get regionRefresh(){return regions.refreshStatus;},get regionsActive(){return regions.active;},get area(){return area;},get viewport(){return {width:W,height:H,pixelRatio};}};
@@ -1771,28 +1798,61 @@
   if(e.repeat||!Object.hasOwn(modes,e.key)||!state.data||state.busy||state.data.metadata.previewOnly&&modes[e.key])return;
   e.preventDefault();e.stopImmediatePropagation();canvas.focus({preventScroll:true});chooseEditMode(modes[e.key]);
  },true);
- async function analyze(file,official=null,sourceResult='',fileVersion=null){
-  if(state.busy)return;const finishSwitch=beginMapSwitch();resultLoader.invalidate();setBusy(true);message('',true);message(_t('准备读取地图'));
-  try{if(platform){
+ async function waitForMapSlot(signal){
+  while(state.busy){
+   signal.throwIfAborted();
+   await new Promise((resolve,reject)=>{
+    const ready=()=>{signal.removeEventListener('abort',abort);resolve();};
+    const abort=()=>{mapAvailability.removeEventListener('ready',ready);reject(signal.reason);};
+    mapAvailability.addEventListener('ready',ready,{once:true});
+    signal.addEventListener('abort',abort,{once:true});
+   });
+  }
+  signal.throwIfAborted();
+ }
+ async function analyze(file,official=null,sourceResult='',fileVersion=null,command=null){
+  const controller=new AbortController(),signal=controller.signal,abort=()=>controller.abort();
+  command?.signal.addEventListener('abort',abort,{once:true});
+  let finishSwitch,switched=false;
+  try{
+   command?.signal.throwIfAborted();
+   latestAnalysis?.abort();latestAnalysis=controller;
+   while(state.busy)await waitForMapSlot(signal);
+   signal.throwIfAborted();
+   activeAnalysis=controller;finishSwitch=beginMapSwitch();resultLoader.invalidate();setBusy(true);
+   // Stop the old editor's preview and exact job before requesting the new map.
+   simulation?.beforeLoad();message('',true);message(_t('准备读取地图'));
+   const interrupt=()=>{resultLoader.invalidate();platform?.cancel?.();};
+   signal.addEventListener('abort',interrupt,{once:true});
+   const commit=async url=>{signal.throwIfAborted();await loadResult(url,true,{commitIf:()=>!signal.aborted});signal.throwIfAborted();switched=true;};
+   if(platform){
     if(file&&platform.upload){
      const version=fileVersion||(importVersion.choice==='auto'?(importVersion.suggest(file.name)||'yr'):importVersion.choice);importVersion.show(version);
-     await loadResult(await platform.upload(file,version,true,status=>{message(status.progress>=80?_t('正在绘制地图…'):_t('正在分析地图…'));$('progress').value=status.progress;}),true);return;
+     await commit(await platform.upload(file,version,true,status=>{message(status.progress>=80?_t('正在绘制地图…'):_t('正在分析地图…'));$('progress').value=status.progress;}));return;
     }
     if(!official)throw Error(_t('此地图版本不在当前预计算列表中。'));
     importVersion.show(official.version);
     message(_t('正在加载地图…'));
-    await loadResult(await platform.official(official.id,official.version,true,official.sourceVersion),true);return;
+    await commit(await platform.official(official.id,official.version,true,official.sourceVersion,signal,command?.accepted));return;
    }
-   const choice=official?.version||fileVersion||importVersion.choice,version=await CrateResourceUI.resolve(choice,importVersion.suggest(file?.name)||'yr');if(!version){const error=_t('请检查资源提示后重新开始分析。');message(error);return error;}importVersion.show(version);const endpoint=official?.local?'/api/maps/local/analyze?'+new URLSearchParams({id:official.id,catalog:official.catalog,version}):official?'/api/maps/official?'+new URLSearchParams({version,id:official.id,...(official.sourceVersion?{sourceVersion:official.sourceVersion}:{})}):file?'/api/maps/analyze?version='+version+'&filename='+encodeURIComponent(file.name):'/api/maps/heck?version='+version;
+   const choice=official?.version||fileVersion||importVersion.choice,version=official?.version||await CrateResourceUI.resolve(choice,importVersion.suggest(file?.name)||'yr');signal.throwIfAborted();if(!version){const error=_t('请检查资源提示后重新开始分析。');message(error);return error;}importVersion.show(version);const endpoint=official?.local?'/api/maps/local/analyze?'+new URLSearchParams({id:official.id,catalog:official.catalog,version}):official?'/api/maps/official?'+new URLSearchParams({version,id:official.id,...(official.sourceVersion?{sourceVersion:official.sourceVersion}:{})}):file?'/api/maps/analyze?version='+version+'&filename='+encodeURIComponent(file.name):'/api/maps/heck?version='+version;
    const options=new URLSearchParams({minerals:'1',lighting:lightingControl.checked?'1':'0'});
    if(sourceResult)options.set('sourceResult',sourceResult);
-   const job=await CrateLocalAPI.json(endpoint+'&'+options,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file||null});
-   await loadResult(await jobResult(job),true);
-  }catch(e){message(e.message,true);message(_t('分析未完成；之前的结果保留。'));return e.message;}
-  finally{finishSwitch();setBusy(false);$('mapFile').value='';}
+   const job=await CrateLocalAPI.submitMapJob(endpoint+'&'+options,{method:'POST',priority:'high',headers:{'Content-Type':'application/octet-stream'},body:file||null},signal);
+   await commit(await jobResult(job,signal,command?.accepted));
+  }catch(e){if(signal.aborted)return;if(e.name==='AbortError')return _t('任务已取消');message(e.message,true);message(_t('分析未完成；之前的结果保留。'));return e.message;}
+  finally{
+   command?.signal.removeEventListener('abort',abort);
+   if(latestAnalysis===controller)latestAnalysis=null;
+   if(activeAnalysis===controller){
+    activeAnalysis=null;if(!switched)simulation?.loadFailed();
+    finishSwitch?.();setBusy(false);$('mapFile').value='';
+   }
+  }
  }
- CrateOfficialMaps.create({onAnalyze:official=>analyze(null,official),...(platform?{loadCatalog:platform.catalog,precomputed:true}:{})});
- if(!platform&&globalThis.CrateLocalMaps)CrateLocalMaps.create({onAnalyze:entry=>analyze(null,entry)});
+ const openPickedMap=(choice,command)=>analyze(null,choice,'',null,command);
+ CrateOfficialMaps.create({onAnalyze:openPickedMap,...(platform?{loadCatalog:platform.catalog,precomputed:true}:{})});
+ if(!platform&&globalThis.CrateLocalMaps)CrateLocalMaps.create({onAnalyze:openPickedMap});
  function rangeView(){
   if(terrain3d.active)syncFlatCamera();
   return {cx:(area.x+area.w/2-state.x)/state.scale,cy:(area.y+area.h/2-state.y)/state.scale,scale:state.scale,selected:state.selected&&[state.selected.x,state.selected.y]};
@@ -1920,7 +1980,7 @@
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&questionTarget)dismissVersionQuestion();});
  async function analyzeSaved(version,preserveChoice=false){
   if(state.busy||!state.data)return;
-  const finishSwitch=beginMapSwitch();setBusy(true);message('',true);
+  const finishSwitch=beginMapSwitch();let delegated=false;setBusy(true);message('',true);
   try{
    const sourceResult=state.prepared.url;
    if(platform?.reanalyzeVersion){
@@ -1931,8 +1991,9 @@
    const file=new File([await response.blob()],state.data.metadata.filename);
    const selected=version==='shikong'?'directory':version;
    if(!preserveChoice)importVersion.use(selected);
-   setBusy(false);await analyze(file,null,sourceResult,selected);
-  }catch(error){message(error.message,true);}finally{finishSwitch();setBusy(false);}
+   if(latestAnalysis)return;
+   delegated=true;setBusy(false);await analyze(file,null,sourceResult,selected);
+  }catch(error){message(error.message,true);}finally{finishSwitch();if(!delegated)setBusy(false);}
  }
  $('retryMod').onclick=()=>analyzeSaved('directory');
  let reanalyzing=false;

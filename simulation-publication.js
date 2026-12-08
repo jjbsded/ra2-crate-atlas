@@ -4,6 +4,7 @@
  */
 (function(root){
  'use strict';
+ const viewer=globalThis.crypto?.randomUUID?.()||Math.random().toString(36).slice(2);
  const Session=root.CrateSimulationSession||(typeof require==='function'?require('./simulation-session.js'):null);
  const I=root.CrateI18n,_t=I?.t||((s,...v)=>Array.isArray(s)?s.reduce((a,p,i)=>a+(i?v[i-1]:'')+p,''):s),M=()=>root.CrateSimulationModel;
  const geometry=new Set(['px','py','surface','visibleSurface','surfaceVisibility','labelOffset','cameraCoverage','visibleBand']);
@@ -355,7 +356,7 @@
       setStatus('');
      }
     };
-    if(lifecycle.model.count||fresh)url=root.CrateMapPlatform?.simulate?await root.CrateMapPlatform.simulate(lifecycle.sourceUrl,ticket.plan,progress,fresh,{baseRevision:getState().data.probabilityRevision||getState().prepared.url}):await CrateLocalAPI.waitForMapJob(await CrateLocalAPI.json('/api/maps/simulation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({result:lifecycle.sourceUrl,plan:ticket.plan,force:fresh,publishPreview:lifecycle.probabilityApplied!==ticket.revision,baseRevision:getState().data.probabilityRevision||getState().prepared.url})}),{onProgress:progress,signal:ticket.controller.signal,pollInterval:80});
+    if(lifecycle.model.count||fresh)url=root.CrateMapPlatform?.simulate?await root.CrateMapPlatform.simulate(lifecycle.sourceUrl,ticket.plan,progress,fresh,{baseRevision:getState().data.probabilityRevision||getState().prepared.url}):await CrateLocalAPI.waitForMapJob(await CrateLocalAPI.json('/api/maps/simulation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({viewer,result:lifecycle.sourceUrl,plan:ticket.plan,force:fresh,publishPreview:lifecycle.probabilityApplied!==ticket.revision,baseRevision:getState().data.probabilityRevision||getState().prepared.url})}),{onProgress:progress,signal:ticket.controller.signal,cancelOnAbort:true,pollInterval:80});
     else {url=lifecycle.baseline.url;prepared=lifecycle.baseline;}
     if(!valid())return;
     if(root.CrateMapPlatform?.simulate&&root.CrateMapPlatform.readJSON&&applyProbability){

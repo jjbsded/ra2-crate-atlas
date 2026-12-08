@@ -42,6 +42,16 @@ class ModShadowTests(unittest.TestCase):
         return dict(type='TEST', house='NEUTRAL', category=category, health=256,
                     facing=0, mission='Guard', upgrades=[])
 
+    def test_optional_airborne_shadow_preserves_the_body(self):
+        original = {'image': object(), 'shadowStatus': 'no paired shadow'}
+        for files in ({'test.shp': b''}, {'infshdw.shp': b''}):
+            self.assertIs(self.painter(files=files).airborne_infantry_part(original), original)
+        painter = self.painter(files={'infshdw.shp': shape([31, 1])})
+        result = painter.airborne_infantry_part(original)
+        self.assertIs(result['image'], original['image'])
+        self.assertEqual(result['shadowSource'], 'infshdw.shp')
+        self.assertIsNotNone(result['shadow'].getbbox())
+
     def test_shadow_coverage_is_independent_of_palette_index(self):
         for index in (1, 16, 53, 149, 204, 255):
             mask, info = shadow_frame(shape([31, index]), 0, {}, {}, paired=True)

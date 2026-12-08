@@ -8,7 +8,7 @@ Toy analyzes official multiplayer and custom maps in the browser. It renders sce
 
 ## Run
 
-[Download v0.7.0 Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Toy-Web.zip) · [Release notes and checksums](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.7.0).
+[Download v0.7.1 Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.1/CrateAtlas-v0.7.1-Toy-Web.zip) · [Release notes and checksums](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.7.1).
 
 Double-click `D:/Ra2/Work/启动箱子Toy.cmd`, or `启动Toy网页版.cmd` in the source project. Both select the same latest package through the `toy` key in `output/latest-release.json`. To distribute, fully extract the release ZIP and double-click `Start Toy.cmd`: it uses Windows PowerShell/.NET and needs no Python, Node.js or game installation. Alternatively deploy to Toy or an HTTPS static host. Opening HTML with file:// is unsupported.
 

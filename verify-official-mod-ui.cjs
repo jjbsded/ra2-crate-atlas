@@ -12,8 +12,12 @@ const catalog=require('./official-maps/catalog.json'),toy=process.env.SIM_EDITIO
   await p.route('**/api/maps/compatibility?*',r=>{checks++;return r.fulfill({json:{theater:'TEMPERATE',missing:{directory:[],ra2:[],yr:[]}}});});
   const sent=[];await p.route('**/api/maps/official?*',r=>{sent.push(new URL(r.request().url()));return r.fulfill({status:400,json:{error:'MOD route verified '+sent.length}});});
   const waitForAnalysis=n=>p.waitForFunction(n=>document.getElementById('error').textContent.includes('MOD route verified '+n),n);
+  async function openPicker(){
+   if(await p.locator('#officialMapsDialog').isVisible())await p.locator('#officialMapClose').click();
+   await p.locator('#loadHeck').click();
+  }
   await p.goto(base+'maps.html');
-  await p.locator('#loadHeck').click();await p.waitForSelector('.official-map-row');
+  await openPicker();await p.waitForSelector('.official-map-row');
   const rules=p.locator('#officialMapAnalysisVersion'),entry=catalog.maps.find(e=>e.shared);
   const search=p.locator('#officialMapSearch'),first=p.locator('#officialMapList .official-map-row').first();
   await search.fill(entry.variants.ra2.file);await search.press('Enter');
@@ -28,12 +32,12 @@ const catalog=require('./official-maps/catalog.json'),toy=process.env.SIM_EDITIO
     await rules.selectOption(source);await rules.selectOption('directory');assert.equal(await p.locator('#officialMapAnalyze').isEnabled(),true);
     await p.locator('#officialMapAnalyze').click();await waitForAnalysis(source==='ra2'?1:2);
     assert.equal(sent.at(-1).searchParams.get('version'),'directory');assert.equal(sent.at(-1).searchParams.get('sourceVersion'),source);
-    await p.locator('#loadHeck').click();
+    await openPicker();
    }
    await p.locator('#officialMapVersion').selectOption('yr');await rules.selectOption('directory');await p.locator('.official-map-row').first().dblclick();await waitForAnalysis(3);assert.equal(sent.length,3);assert.equal(sent.at(-1).searchParams.get('version'),'directory','Double-click keeps MOD even with a version filter');
-   await p.locator('#loadHeck').click();await p.locator('#officialMapVersion').selectOption('all');await p.locator('#officialMapSearch').fill('不列兹然湖');const row=p.locator('.official-map-row').last();await row.click();await rules.selectOption('directory');await row.dblclick();
+   await openPicker();await p.locator('#officialMapVersion').selectOption('all');await p.locator('#officialMapSearch').fill('不列兹然湖');const row=p.locator('.official-map-row').last();await row.click();await rules.selectOption('directory');await row.dblclick();
    await waitForAnalysis(4);assert.equal(sent.length,4);assert.equal(sent.at(-1).searchParams.get('sourceVersion'),'ra2','Double-click retains an explicit MOD choice on a RA2-only menu entry');
-   await p.locator('#loadHeck').click();await p.locator('#officialMapVersion').selectOption('ra2');assert.equal(await rules.inputValue(),'auto');assert.match(await rules.locator('option:checked').textContent(),/MOD/,'Filtering maps keeps the configured MOD in automatic mode');
+   await openPicker();await p.locator('#officialMapVersion').selectOption('ra2');assert.equal(await rules.inputValue(),'auto');assert.match(await rules.locator('option:checked').textContent(),/MOD/,'Filtering maps keeps the configured MOD in automatic mode');
   }
   await p.locator('#officialMapVersion').selectOption('all');
   await p.locator('#officialMapSearch').fill('');

@@ -8,7 +8,7 @@ Toy 在浏览器中计算官方遭遇战地图和自定义地图的概率。官�
 
 ## 使用
 
-[下载 v0.7.0 Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.0/CrateAtlas-v0.7.0-Toy-Web.zip) · [发布说明与校验文件](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.7.0)。
+[下载 v0.7.1 Toy ZIP](https://github.com/jjbsded/ra2-crate-atlas/releases/download/v0.7.1/CrateAtlas-v0.7.1-Toy-Web.zip) · [发布说明与校验文件](https://github.com/jjbsded/ra2-crate-atlas/releases/tag/v0.7.1)。
 
 工作区双击 `D:/Ra2/Work/启动箱子Toy.cmd`；源码目录的 `启动Toy网页版.cmd` 指向同一个最新包。解压发布 ZIP 后双击 `Start Toy.cmd`，使用 Windows 自带 PowerShell/.NET 启动本地静态服务，不依赖 Python、Node.js 或游戏安装。保留整个解压目录；也可以把 ZIP 部署到 Toy 或普通 HTTPS 静态站点。不要直接双击 HTML。
 

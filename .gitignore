@@ -534,6 +534,7 @@ Thumbs.db
 !/local-maps-ui.js
 !/verify-local-game-maps.py
 !/verify-local-maps-ui.cjs
+!/verify-picker-open-ui.cjs
 !/docs/mod-directory-compatibility.md
 
 !/opening-probability.js

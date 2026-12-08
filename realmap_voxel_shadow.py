@@ -1,6 +1,6 @@
 """Static RA2/YR section-footprint shadows; body rasterization stays in the DLL.
 
-Project only ShadowIndex (default 0), using the section's bottom face and HVA
+Project ShadowIndex (default 0) or the Phobos ShadowIndices, using each bottom face and HVA
 transform, 8.8 fixed-point stepping and a two-pixel stamp. This avoids treating
 rotors and elevated turret components as independent ground casters.
 Algorithm reference: CNCMaps 56712d7, VxlRenderer.DrawShadow (GPLv3).
@@ -8,12 +8,35 @@ Algorithm reference: CNCMaps 56712d7, VxlRenderer.DrawShadow (GPLv3).
 import math
 import struct
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageChops
 
 MODEL = 'ra2-section-footprint-v1'
 
 
+def shadow_sections(art):
+    from realmap_format import ini_integer
+    values = art.get('SHADOWINDICES', '').strip()
+    if values:
+        return tuple(dict.fromkeys(ini_integer(s) for s in values.split(',') if s.strip()))
+    return ini_integer(art.get('SHADOWINDEX', '0'))
+
+
 def footprint(vxl, hva, facing, offsets=(0,0,0), angle=0, section=0, scale_factor=1.0, *, tilt=0., direction=0.):
+    if isinstance(section, tuple):
+        parts = [footprint(vxl, hva, facing, offsets, angle, index, scale_factor,
+                           tilt=tilt, direction=direction) for index in section]
+        parts = [(mask, x, y) for mask, x, y in parts if mask is not None]
+        if not parts:
+            return None, 0, 0
+        left = min(x for _, x, _ in parts)
+        top = min(y for _, _, y in parts)
+        right = max(x + mask.width for mask, x, _ in parts)
+        bottom = max(y + mask.height for mask, _, y in parts)
+        combined = Image.new('L', (right - left, bottom - top))
+        for mask, x, y in parts:
+            box = (x - left, y - top, x - left + mask.width, y - top + mask.height)
+            combined.paste(ImageChops.lighter(combined.crop(box), mask), box)
+        return combined, left, top
     if section is None or section < 0:
         return None, 0, 0
     if len(vxl) < 802 or not vxl.startswith(b'Voxel Animation'):

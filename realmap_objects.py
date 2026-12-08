@@ -8,7 +8,7 @@ import math
 import re
 import struct
 from collections import Counter
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 from PIL import Image, ImageDraw
 from realmap_parser import object_records as records  # Legacy import compatibility.
@@ -236,6 +236,27 @@ class ObjectPainter:
         cfg = self.rules.get(kind.upper(), {})
         image = cfg.get('IMAGE', kind).upper()
         return cfg, image, self.art.get(image, {})
+
+    @cached_property
+    def infantry_flight_shadow(self):
+        from realmap_sprites import shadow_frame
+        try:
+            raw = self.res.get(['cachemd.mix', 'cache.mix'], 'infshdw.shp')
+            return shadow_frame(raw, 0, {}, {}, paired=True)
+        except (ValueError, OSError, struct.error):
+            return None
+
+    def airborne_infantry_part(self, part):
+        if part.get('shadowStatus') in ('NoShadow', 'Shadow=no'):
+            return part
+        if self.infantry_flight_shadow is None:
+            return part
+        mask, info = self.infantry_flight_shadow
+        if mask is None:
+            return part
+        result = {**part, **info, 'shadow': mask, 'shadowSource': 'infshdw.shp'}
+        result.update(shadowX=-(mask.width//2), shadowY=-(mask.height//2))
+        return result
 
     def colors(self, art, house, default='unit', remap=True):
         from realmap_format import yes, ini_integer
@@ -480,7 +501,10 @@ class ObjectPainter:
             seqkey = 'DEPLOYED' if deployment_mission(category, cfg, image, obj['mission']) and 'DEPLOYED' in seq else 'GUARD'
             f = [ini_integer(v) for v in seq.get(seqkey, '0,1,1').split(',')]
             frame = f[0] + ((7-obj['facing']//32) % 8)*(f[2] if len(f)>2 else 1)
-            parts.append(shp(image, art, cfg, house, frame))
+            part = shp(image, art, cfg, house, frame)
+            if yes(cfg.get('JUMPJET', 'no')) and yes(cfg.get('BALLOONHOVER', 'no')):
+                part = self.airborne_infantry_part(part)
+            parts.append(part)
         elif yes(art.get('VOXEL', 'no')):
             if deployment_mission(category, cfg, image, obj['mission']):
                 target = deployed_voxel_type(category, cfg, image)
@@ -528,7 +552,7 @@ class ObjectPainter:
     def voxel_parts(self, obj, cfg, image, art, turret=None):
         from realmap_voxel import VoxelRenderer
         from realmap_voxel_lighting import MODEL
-        from realmap_voxel_shadow import MODEL as SHADOW_MODEL
+        from realmap_voxel_shadow import MODEL as SHADOW_MODEL, shadow_sections
         from realmap_format import yes, ini_integer
         if self.voxel_error:
             raise ValueError(self.voxel_error)
@@ -564,7 +588,7 @@ class ObjectPainter:
             # Vehicle turrets/barrels are not separate casters by default.
             if turret or i > 0:
                 casts = False  # UseTurretShadow applies to SHP turrets, not VXL.
-            shadow_section = ini_integer(art.get('SHADOWINDEX', '0')) if casts else None
+            shadow_section = shadow_sections(art) if casts else None
             shadow_scale = .5 if yes(cfg.get('CONSIDEREDAIRCRAFT', 'no')) else 1.0
             dx = ini_integer(cfg.get('TURRETANIMX', '0')) if turret else 0
             dy = ini_integer(cfg.get('TURRETANIMY', '0'))-15 if turret else 0
